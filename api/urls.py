@@ -1,0 +1,78 @@
+from django.urls import path, re_path
+from api.views import (
+    api_status,
+    SaludView,
+    ConfiguracionWABAView,
+    WABATestConnectionView,
+    InvitadoListCreateView,
+    InvitadoDetailView,
+    InvitadoByTokenView,
+    EnviarInvitacionWABAView,
+    EnviarMasivoWABAView,
+    EnviarInvitacionCorreoView,
+    EnviarMasivoCorreoView,
+    ConfiguracionCorreoView,
+    CorreoTestView,
+    EnvioListView,
+    InvitadoMensajesView,
+    SimularRespuestaInvitadoView,
+    MetaWebhookView,
+    ChatAssistantView,
+    LoginView,
+    LogoutView,
+    RefreshView,
+    InvitacionPublicaView,
+    InvitacionOtpView,
+    InvitacionOtpVerificarView,
+    RespuestaInvitacionView,
+)
+
+urlpatterns = [
+    # Invitación pública (sin sesión; verificación por OTP)
+    path('invitacion/<str:token>/', InvitacionPublicaView.as_view(), name='invitacion-publica'),
+    path('invitacion/<str:token>/otp/', InvitacionOtpView.as_view(), name='invitacion-otp'),
+    path('invitacion/<str:token>/otp/verificar/', InvitacionOtpVerificarView.as_view(), name='invitacion-otp-verificar'),
+    path('respuestas/', RespuestaInvitacionView.as_view(), name='respuestas'),
+
+    # Sesión del panel
+    re_path(r'^auth/login/?$', LoginView.as_view(), name='auth-login'),
+    re_path(r'^auth/logout/?$', LogoutView.as_view(), name='auth-logout'),
+    re_path(r'^auth/refresh/?$', RefreshView.as_view(), name='auth-refresh'),
+
+    # Estado general
+    path('status/', api_status, name='api-status'),
+    path('salud/', SaludView.as_view(), name='api-salud'),
+
+    # Configuración Meta WhatsApp Business Cloud API
+    path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
+    path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
+
+    # Gestión de Participantes / Invitados
+    path('invitados/', InvitadoListCreateView.as_view(), name='invitados-list-create'),
+    path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
+    # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
+    path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
+    path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),
+    path('invitados/enviar-masivo-waba/', EnviarMasivoWABAView.as_view(), name='invitados-enviar-masivo-waba'),
+
+    # Configuración de correo (Mailtrap)
+    path('correo/config/', ConfiguracionCorreoView.as_view(), name='correo-config'),
+    path('correo/test/', CorreoTestView.as_view(), name='correo-test'),
+
+    # Envío por correo electrónico (Mailtrap)
+    path('invitados/<int:pk>/enviar-correo/', EnviarInvitacionCorreoView.as_view(), name='invitado-enviar-correo'),
+    path('invitados/enviar-masivo-correo/', EnviarMasivoCorreoView.as_view(), name='invitados-enviar-masivo-correo'),
+
+    # Chat y Mensajería con Participantes (WhatsApp)
+    path('invitados/<int:pk>/mensajes/', InvitadoMensajesView.as_view(), name='invitado-mensajes'),
+    path('invitados/<int:pk>/simular-respuesta/', SimularRespuestaInvitadoView.as_view(), name='invitado-simular-respuesta'),
+
+    # Historial de Envíos
+    path('envios/', EnvioListView.as_view(), name='envios-list'),
+
+    # Webhook Oficial de Meta
+    path('webhook/whatsapp/', MetaWebhookView.as_view(), name='meta-webhook-whatsapp'),
+
+    # Asistente de Consulta
+    path('chat/', ChatAssistantView.as_view(), name='api-chat'),
+]

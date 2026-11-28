@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invitación — XV de {{ nombre_quinceanera }}</title>
+</head>
+<body style="margin:0;padding:0;background:#FBF6EF;font-family:Jost,Helvetica,Arial,sans-serif;color:#2B0F24;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FBF6EF;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #ECE3D9;">
+          <tr>
+            <td>
+              <img src="https://res.cloudinary.com/dtg0w0v8v/image/upload/v1795647159/unnamed_igk5l2.jpg"
+                   alt="XV de {{ nombre_quinceanera }}" width="560"
+                   style="display:block;width:100%;max-width:560px;height:auto;border:0;">
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 28px 8px 28px;text-align:center;">
+              <p style="margin:0 0 6px 0;font-size:12px;letter-spacing:4px;color:#B8893B;font-weight:600;">— INVITACIÓN —</p>
+              <h1 style="margin:0 0 14px 0;font-family:'Cormorant Garamond',Georgia,serif;font-style:italic;font-weight:600;font-size:32px;line-height:1.1;color:#4A1D3F;">Mis Quince Años — {{ nombre_quinceanera }}</h1>
+              <p style="margin:0;font-size:16px;line-height:1.5;">
+                Hola <strong>{{ invitado.nombre_completo }}</strong>, estás cordialmente invitado(a) a celebrar este momento tan especial.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FDFAF6;border:1px solid #ECE3D9;border-radius:14px;">
+                <tr><td style="padding:12px 16px;font-size:14px;">🎟️ <strong>Pases asignados:</strong> {{ invitado.pases_asignados }}</td></tr>
+                {% if evento.fecha %}<tr><td style="padding:0 16px 12px 16px;font-size:14px;">📅 <strong>Fecha:</strong> {{ evento.fecha|date:"l j \d\e F \d\e Y" }}{% if evento.hora %} · {{ evento.hora|time:"g:i A" }}{% endif %}</td></tr>{% endif %}
+                {% if evento.lugar_nombre %}<tr><td style="padding:0 16px 12px 16px;font-size:14px;">📍 <strong>Lugar:</strong> {{ evento.lugar_nombre }}{% if evento.lugar_direccion %} — {{ evento.lugar_direccion }}{% endif %}</td></tr>{% endif %}
+                {% if evento.codigo_vestimenta %}<tr><td style="padding:0 16px 12px 16px;font-size:14px;">👗 <strong>Vestimenta:</strong> {{ evento.codigo_vestimenta }}</td></tr>{% endif %}
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:8px 28px 28px 28px;text-align:center;">
+              <a href="{{ enlace_confirmacion }}"
+                 style="display:inline-block;background:#4A1D3F;color:#FBF6EF;text-decoration:none;font-weight:600;font-size:16px;padding:14px 32px;border-radius:999px;">
+                Confirmar mi asistencia
+              </a>
+              <p style="margin:14px 0 0 0;font-size:12px;color:#7D6774;line-height:1.5;">
+                Si el botón no funciona, copia este enlace en tu navegador:<br>
+                <a href="{{ enlace_confirmacion }}" style="color:#4A1D3F;word-break:break-all;">{{ enlace_confirmacion }}</a>
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;border-top:1px solid #ECE3D9;text-align:center;font-size:11px;color:#A8939F;line-height:1.5;">
+              Este enlace es personal; por favor no lo compartas. Tus datos serán tratados conforme a la Ley N.º 29733
+              de Protección de Datos Personales y solo se usarán para la organización del evento.
+              <div style="margin-top:12px;font-family:'Cormorant Garamond',Georgia,serif;font-size:20px;font-weight:600;color:#4A1D3F;letter-spacing:0;">X<span style="color:#B8893B;">V</span>als</div>
+              <div style="font-size:10px;letter-spacing:3px;color:#7D6774;">TUS QUINCE, A TU RITMO</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

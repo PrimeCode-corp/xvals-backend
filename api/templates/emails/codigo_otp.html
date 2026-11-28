@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tu código — XV de {{ nombre_quinceanera }}</title>
+</head>
+<body style="margin:0;padding:0;background:#FBF6EF;font-family:Jost,Helvetica,Arial,sans-serif;color:#2B0F24;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FBF6EF;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:20px;border:1px solid #ECE3D9;">
+          <tr>
+            <td style="padding:28px;text-align:center;">
+              <p style="margin:0 0 6px 0;font-size:12px;letter-spacing:4px;color:#B8893B;font-weight:600;">— XV DE {{ nombre_quinceanera|upper }} —</p>
+              <p style="margin:0 0 18px 0;font-size:16px;line-height:1.5;">Hola <strong>{{ nombres }}</strong>, este es tu código para abrir tu invitación:</p>
+              <p style="margin:0 0 18px 0;font-family:'Cormorant Garamond',Georgia,serif;font-size:40px;font-weight:600;letter-spacing:10px;color:#4A1D3F;">{{ codigo }}</p>
+              <p style="margin:0;font-size:13px;color:#6B5A64;">Vence en {{ minutos }} minutos. Si no lo pediste, ignora este correo.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

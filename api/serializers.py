@@ -1,0 +1,451 @@
+import re
+from datetime import date
+
+from rest_framework import serializers
+from api.models import (
+    ConfiguracionWABA, ConfiguracionCorreo, Evento, Invitado, Envio, Pase, MensajeChat,
+    EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TipoDocumento, ParentescoTutor, Asistencia,
+    separar_nombre_completo,
+)
+from api.services.waba_service import normalizar_telefono_e164
+from api.services.confirmacion_service import calcular_edad
+
+NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
+
+
+def _validar_dni(value):
+    value = (value or "").strip()
+    if value and not re.match(DNI_PERU, value):
+        raise serializers.ValidationError("El DNI debe tener 8 dígitos.")
+    return value
+
+
+def _validar_fecha_nacimiento(value):
+    if value is None:
+        return value
+    if value > date.today():
+        raise serializers.ValidationError("La fecha de nacimiento no puede ser futura.")
+    if calcular_edad(value) > 120:
+        raise serializers.ValidationError("La fecha de nacimiento no es válida.")
+    return value
+
+
+class PaseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Pase
+        fields = ['numero', 'es_titular', 'nombre_completo', 'dni', 'fecha_nacimiento', 'edad', 'ingreso_en']
+        read_only_fields = fields
+
+
+class AcompananteSerializer(serializers.Serializer):
+    """Datos opcionales de cada acompañante (pases 2..N)."""
+    nombre_completo = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    dni = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
+
+    def validate_dni(self, value):
+        return _validar_dni(value)
+
+    def validate_fecha_nacimiento(self, value):
+        return _validar_fecha_nacimiento(value)
+
+
+class ConfirmacionInvitadoSerializer(serializers.Serializer):
+    """
+    Valida la respuesta enviada desde el formulario público (/i/<token>).
+    Requiere `context={"invitado": invitado}` para validar el tope de pases.
+    """
+    estado = serializers.ChoiceField(choices=[EstadoInvitado.CONFIRMADO, EstadoInvitado.RECHAZADO])
+    pases_confirmados = serializers.IntegerField(required=False, min_value=1, max_value=20)
+    mensaje = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+    dni = serializers.CharField(required=False, allow_blank=True, max_length=8, default="")
+    fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
+    restricciones_alimentarias = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
+    consentimiento = serializers.BooleanField(required=False, default=False)
+    acompanantes = AcompananteSerializer(many=True, required=False, default=list)
+
+    def validate_dni(self, value):
+        return _validar_dni(value)
+
+    def validate_fecha_nacimiento(self, value):
+        return _validar_fecha_nacimiento(value)
+
+    def validate(self, attrs):
+        if attrs["estado"] != EstadoInvitado.CONFIRMADO:
+            return attrs
+
+        invitado = self.context["invitado"]
+        errores = {}
+        pases = attrs.get("pases_confirmados") or invitado.pases_asignados
+        if pases > invitado.pases_asignados:
+            errores["pases_confirmados"] = f"Solo tienes {invitado.pases_asignados} pase(s) asignado(s)."
+        if not attrs.get("dni"):
+            errores["dni"] = "Ingresa tu DNI para confirmar."
+        if not attrs.get("fecha_nacimiento"):
+            errores["fecha_nacimiento"] = "Ingresa tu fecha de nacimiento."
+        if not attrs.get("consentimiento"):
+            errores["consentimiento"] = "Debes aceptar el tratamiento de tus datos personales para confirmar."
+        if errores:
+            raise serializers.ValidationError(errores)
+
+        attrs["pases_confirmados"] = pases
+        return attrs
+
+class ConfiguracionWABASerializer(serializers.ModelSerializer):
+    """
+    Serializador de credenciales y configuración de WhatsApp Business Cloud API.
+    """
+    access_token_masked = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = ConfiguracionWABA
+        fields = [
+            'id',
+            'waba_id',
+            'phone_number_id',
+            'access_token',
+            'access_token_masked',
+            'template_name',
+            'language_code',
+            'plantilla_otp',
+            'plantilla_confirmacion',
+            'verificado',
+            'ultimo_mensaje_prueba',
+            'actualizado_en',
+        ]
+        extra_kwargs = {
+            'access_token': {'write_only': False}
+        }
+
+    def get_access_token_masked(self, obj):
+        token = obj.access_token or ""
+        if len(token) > 12:
+            return f"{token[:6]}...{token[-4:]}"
+        elif token:
+            return "******"
+        return ""
+
+
+class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
+    """
+    Credenciales de Mailtrap. El token es de solo escritura: nunca se devuelve completo.
+    Enviar `api_token` vacío u omitirlo conserva el token ya guardado.
+    """
+    api_token = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=True)
+    api_token_masked = serializers.SerializerMethodField(read_only=True)
+    has_token = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = ConfiguracionCorreo
+        fields = [
+            'api_token',
+            'api_token_masked',
+            'has_token',
+            'sender_email',
+            'sender_name',
+            'use_sandbox',
+            'inbox_id',
+            'verificado',
+            'ultimo_mensaje_prueba',
+            'actualizado_en',
+        ]
+        read_only_fields = ['verificado', 'ultimo_mensaje_prueba', 'actualizado_en']
+
+    def get_api_token_masked(self, obj):
+        token = obj.api_token or ""
+        if len(token) > 10:
+            return f"{token[:4]}…{token[-4:]}"
+        return "••••••" if token else ""
+
+    def get_has_token(self, obj):
+        return bool(obj.api_token)
+
+    def validate_inbox_id(self, value):
+        value = (value or "").strip()
+        if value and not value.isdigit():
+            raise serializers.ValidationError("El Inbox ID es numérico (lo ves en la URL del inbox en Mailtrap).")
+        return value
+
+    def validate(self, attrs):
+        instance = self.instance
+        token = attrs.get('api_token') or (instance.api_token if instance else '')
+        sandbox = attrs.get('use_sandbox', instance.use_sandbox if instance else True)
+        inbox = attrs.get('inbox_id', instance.inbox_id if instance else '')
+        sender = attrs.get('sender_email', instance.sender_email if instance else '')
+        errores = {}
+        if not token:
+            errores['api_token'] = "Ingresa el token de API de Mailtrap."
+        if not sender:
+            errores['sender_email'] = "Ingresa el correo remitente."
+        if sandbox and not inbox:
+            errores['inbox_id'] = "En modo Sandbox se necesita el Inbox ID."
+        if errores:
+            raise serializers.ValidationError(errores)
+        return attrs
+
+    def update(self, instance, validated_data):
+        if not validated_data.get('api_token'):
+            validated_data.pop('api_token', None)
+        # Cualquier cambio de credenciales invalida la verificación anterior
+        instance.verificado = False
+        instance.ultimo_mensaje_prueba = ''
+        return super().update(instance, validated_data)
+
+
+class EventoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Evento
+        fields = '__all__'
+
+
+class InvitadoSerializer(serializers.ModelSerializer):
+    """
+    Invitado para el panel. `nombre_completo` y `dni` se mantienen por compatibilidad:
+    al escribir `nombre_completo` (sin `nombres`) se separa en nombres y apellidos;
+    `dni` equivale a `tipo_doc="DNI"` + `documento`.
+    """
+    nombre_completo = serializers.CharField(max_length=150, required=False)
+    dni = serializers.CharField(max_length=8, required=False, allow_blank=True)
+    enlace_invitacion = serializers.SerializerMethodField(read_only=True)
+    ultimo_envio = serializers.SerializerMethodField(read_only=True)
+    ultimo_envio_correo = serializers.SerializerMethodField(read_only=True)
+    pases = PaseSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Invitado
+        fields = [
+            'id',
+            'evento',
+            'nombre_completo',
+            'nombres',
+            'ap_paterno',
+            'ap_materno',
+            'telefono',
+            'correo',
+            'pases_asignados',
+            'token',
+            'estado',
+            'pases_confirmados',
+            'consentimiento',
+            'consentimiento_en',
+            'dni',
+            'tipo_doc',
+            'documento',
+            'fecha_nacimiento',
+            'edad',
+            'restricciones_alimentarias',
+            'mensaje_para_quinceanera',
+            'respondido_en',
+            'tutor_parentesco',
+            'tutor_nombre',
+            'tutor_dni',
+            'activa',
+            'vence',
+            'pases',
+            'origen',
+            'notas_internas',
+            'enlace_invitacion',
+            'ultimo_envio',
+            'ultimo_envio_correo',
+            'creado_en',
+        ]
+        read_only_fields = [
+            'token', 'creado_en', 'consentimiento_en', 'respondido_en',
+            'tutor_parentesco', 'tutor_nombre', 'tutor_dni',
+        ]
+        extra_kwargs = {'nombres': {'required': False}}
+
+    def validate_dni(self, value):
+        return _validar_dni(value)
+
+    def validate(self, attrs):
+        # Compatibilidad: nombre_completo → partes; dni → documento
+        completo = attrs.pop('nombre_completo', None)
+        if completo is not None and not attrs.get('nombres'):
+            attrs['nombres'], attrs['ap_paterno'], attrs['ap_materno'] = separar_nombre_completo(completo)
+        dni = attrs.pop('dni', None)
+        if dni is not None and 'documento' not in attrs:
+            attrs['tipo_doc'], attrs['documento'] = TipoDocumento.DNI, dni
+
+        if self.instance is None and not (attrs.get('nombres') or '').strip():
+            raise serializers.ValidationError({'nombres': 'Ingresa el nombre del invitado.'})
+
+        if 'documento' in attrs or 'tipo_doc' in attrs:
+            tipo = attrs.get('tipo_doc', self.instance.tipo_doc if self.instance else TipoDocumento.DNI)
+            documento = (attrs.get('documento', self.instance.documento if self.instance else '') or '').strip()
+            if documento:
+                patron = DNI_PERU if tipo == TipoDocumento.DNI else DOCUMENTO_OTRO
+                if not re.match(patron, documento):
+                    mensaje = ("El DNI debe tener 8 dígitos." if tipo == TipoDocumento.DNI
+                               else "El documento debe tener de 6 a 15 letras o números.")
+                    raise serializers.ValidationError({'documento': mensaje})
+            attrs['documento'] = documento
+        return attrs
+
+    def validate_fecha_nacimiento(self, value):
+        return _validar_fecha_nacimiento(value)
+
+    def validate_estado(self, value):
+        from api.models import EstadoInvitado
+        if value not in EstadoInvitado.values:
+            raise serializers.ValidationError(f"Estado no válido. Opciones: {EstadoInvitado.values}")
+        return value
+
+    def validate_pases_asignados(self, value):
+        if value < 1 or value > 20:
+            raise serializers.ValidationError("Los pases asignados deben estar entre 1 y 20.")
+        return value
+
+    def validate_telefono(self, value):
+        if value:
+            norm = normalizar_telefono_e164(value)
+            return norm
+        return value
+
+    def get_enlace_invitacion(self, obj):
+        # Enlace para la interfaz de confirmación del invitado
+        return f"/i/{obj.token}"
+
+    def get_ultimo_envio(self, obj):
+        """Último envío por WhatsApp (columna 'Estado WABA' del panel)."""
+        return self._resumen_envio(obj, Canal.WHATSAPP)
+
+    def get_ultimo_envio_correo(self, obj):
+        return self._resumen_envio(obj, Canal.CORREO)
+
+    def _resumen_envio(self, obj, canal):
+        envio = obj.envios.filter(canal=canal).order_by('-creado_en').first()
+        if envio:
+            return {
+                "id": envio.id,
+                "estado": envio.estado,
+                "proveedor_id": envio.proveedor_id,
+                "error_detalle": envio.error_detalle,
+                "enviado_en": envio.enviado_en,
+            }
+        return None
+
+
+class EnvioSerializer(serializers.ModelSerializer):
+    invitado_nombre = serializers.ReadOnlyField(source='invitado.nombre_completo')
+
+    class Meta:
+        model = Envio
+        fields = [
+            'id',
+            'invitado',
+            'invitado_nombre',
+            'canal',
+            'destino',
+            'estado',
+            'proveedor_id',
+            'error_codigo',
+            'error_detalle',
+            'intentos',
+            'enviado_en',
+            'creado_en',
+        ]
+
+
+
+class MensajeChatSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MensajeChat
+        fields = [
+            'id',
+            'invitado',
+            'remitente',
+            'texto',
+            'tipo',
+            'proveedor_id',
+            'estado',
+            'error_detalle',
+            'creado_en',
+        ]
+
+
+# --------------------------------------------------------------------------- Invitación pública
+
+class SolicitudOtpSerializer(serializers.Serializer):
+    canal = serializers.ChoiceField(choices=Canal.values, error_messages={"invalid_choice": "Canal no válido."})
+
+
+class VerificacionOtpSerializer(SolicitudOtpSerializer):
+    otp = serializers.CharField(max_length=12, trim_whitespace=True)
+
+
+def _texto(max_length=None):
+    kwargs = {"required": False, "allow_blank": True, "default": "", "trim_whitespace": True}
+    if max_length:
+        kwargs["max_length"] = max_length
+    return serializers.CharField(**kwargs)
+
+
+def _validar_nombre(valor: str, minimo: int, maximo: int, campo: str) -> str:
+    valor = " ".join(valor.split())
+    if not (minimo <= len(valor) <= maximo) or not re.match(NOMBRE_PERSONA, valor):
+        raise serializers.ValidationError(
+            {campo: f"Usa solo letras, espacios, ' o - ({minimo} a {maximo} caracteres)."}
+        )
+    return valor
+
+
+class RespuestaInvitacionSerializer(serializers.Serializer):
+    """
+    Respuesta desde la invitación pública (`POST /api/respuestas/`). Todos los valores llegan
+    como texto y solo los que tienen valor. Requiere `context={"invitado": invitado}`.
+    """
+    codigo = serializers.CharField()
+    asistencia = serializers.ChoiceField(choices=Asistencia.values)
+    edad = _texto()
+    nombres = _texto()
+    ap_paterno = _texto()
+    ap_materno = _texto()
+    alergias = _texto(120)
+    mensaje = _texto(150)
+    consentimiento = _texto()
+    tutor_parentesco = _texto()
+    tutor_nombre = _texto()
+    tutor_dni = _texto()
+
+    def validate(self, attrs):
+        if attrs["asistencia"] == Asistencia.NO:
+            # Si no asiste, el mensaje es el único dato que se acepta
+            return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"]}
+
+        invitado = self.context["invitado"]
+        datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"]}
+
+        edad = attrs["edad"]
+        if not edad.isdigit() or not 1 <= int(edad) <= 120:
+            raise serializers.ValidationError({"edad": "Ingresa una edad entre 1 y 120."})
+        datos["edad"] = int(edad)
+
+        for campo, maximo in (("nombres", 60), ("ap_paterno", 40), ("ap_materno", 40)):
+            if getattr(invitado, campo):
+                continue  # si el invitado ya lo tiene, se ignora
+            if attrs[campo]:
+                datos[campo] = _validar_nombre(attrs[campo], 2, maximo, campo)
+            elif campo == "ap_materno":
+                raise serializers.ValidationError({"ap_materno": "Ingresa tu apellido materno."})
+
+        esperado = "on" if datos["edad"] >= 14 else "tutor"
+        if attrs["consentimiento"] != esperado:
+            raise serializers.ValidationError({
+                "consentimiento": "Acepta el tratamiento de tus datos." if esperado == "on"
+                else "Para menores de 14 se necesita el consentimiento de madre, padre o tutor."
+            })
+        datos["consentimiento"] = esperado
+
+        if esperado == "tutor":
+            if attrs["tutor_parentesco"] not in ParentescoTutor.values:
+                raise serializers.ValidationError({"tutor_parentesco": "Elige Madre, Padre o Tutor legal."})
+            nombre = _validar_nombre(attrs["tutor_nombre"], 2, 80, "tutor_nombre")
+            if len(nombre.split()) < 2:
+                raise serializers.ValidationError({"tutor_nombre": "Ingresa nombre y apellido."})
+            if not re.match(DNI_PERU, attrs["tutor_dni"]):
+                raise serializers.ValidationError({"tutor_dni": "El DNI debe tener 8 dígitos."})
+            datos.update(
+                tutor_parentesco=attrs["tutor_parentesco"], tutor_nombre=nombre, tutor_dni=attrs["tutor_dni"]
+            )
+        return datos

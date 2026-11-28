@@ -1,0 +1,13 @@
+{% autoescape off %}Invitación Oficial — XV de {{ nombre_quinceanera }}
+
+Hola {{ invitado.nombre_completo }}, estás cordialmente invitado(a) a celebrar este momento tan especial.
+
+Pases asignados: {{ invitado.pases_asignados }}{% if evento.fecha %}
+Fecha: {{ evento.fecha|date:"j/m/Y" }}{% if evento.hora %} {{ evento.hora|time:"g:i A" }}{% endif %}{% endif %}{% if evento.lugar_nombre %}
+Lugar: {{ evento.lugar_nombre }}{% if evento.lugar_direccion %} — {{ evento.lugar_direccion }}{% endif %}{% endif %}
+
+Confirma tu asistencia aquí:
+{{ enlace_confirmacion }}
+
+Este enlace es personal; por favor no lo compartas.
+{% endautoescape %}

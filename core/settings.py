@@ -1,0 +1,224 @@
+"""
+Django settings for core project.
+"""
+
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+import os
+from dotenv import load_dotenv
+
+# Build paths inside the project like this: BASE_DIR / 'subdir'.
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Cargar variables de entorno desde .env
+load_dotenv(BASE_DIR / '.env')
+
+# SECURITY WARNING: don't run with debug turned on in production!
+DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 't')
+
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = os.getenv('SECRET_KEY', '')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise RuntimeError('Define SECRET_KEY en las variables de entorno (obligatoria con DEBUG=False).')
+    SECRET_KEY = 'django-insecure-tf98p@o8%b!1v=btydf68-4^cd&d#2(w(96^7g!_i7bzr--vz%'
+
+ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,*').split(',') if host.strip()]
+
+# Railway: el dominio público del servicio se agrega solo
+RAILWAY_PUBLIC_DOMAIN = os.getenv('RAILWAY_PUBLIC_DOMAIN', '')
+if RAILWAY_PUBLIC_DOMAIN and RAILWAY_PUBLIC_DOMAIN not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)
+
+# Orígenes de confianza para formularios con CSRF (admin de Django)
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
+if RAILWAY_PUBLIC_DOMAIN:
+    CSRF_TRUSTED_ORIGINS.append(f'https://{RAILWAY_PUBLIC_DOMAIN}')
+
+# Detrás del proxy HTTPS de Railway
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
+
+# Application definition
+
+INSTALLED_APPS = [
+    'django.contrib.admin',
+    'django.contrib.auth',
+    'django.contrib.contenttypes',
+    'django.contrib.sessions',
+    'django.contrib.messages',
+    'django.contrib.staticfiles',
+
+    # Third-party libraries
+    'rest_framework',
+    'corsheaders',
+
+    # Local apps
+    'api',
+]
+
+MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',  # Debe ir lo más arriba posible
+    'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # Archivos estáticos (admin) en producción
+    'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.common.CommonMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+]
+
+ROOT_URLCONF = 'core.urls'
+
+TEMPLATES = [
+    {
+        'BACKEND': 'django.template.backends.django.DjangoTemplates',
+        'DIRS': [],
+        'APP_DIRS': True,
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.request',
+                'django.contrib.auth.context_processors.auth',
+                'django.contrib.messages.context_processors.messages',
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = 'core.wsgi.application'
+
+
+# Database Configuration (PostgreSQL por defecto, con soporte para SQLite si se desea)
+# https://docs.djangoproject.com/en/6.1/ref/settings/#databases
+
+USE_SQLITE = os.getenv('USE_SQLITE', 'False').lower() in ('true', '1', 't')
+
+if USE_SQLITE:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
+elif os.getenv('DATABASE_URL'):
+    # Railway inyecta DATABASE_URL (postgresql://usuario:clave@host:puerto/base)
+    _db = urlparse(os.environ['DATABASE_URL'])
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': unquote(_db.path.lstrip('/')),
+            'USER': unquote(_db.username or ''),
+            'PASSWORD': unquote(_db.password or ''),
+            'HOST': _db.hostname or '',
+            'PORT': str(_db.port or 5432),
+            'CONN_MAX_AGE': 60,
+            'CONN_HEALTH_CHECKS': True,
+        }
+    }
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.getenv('DB_NAME', 'xvals_db'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
+            'HOST': os.getenv('DB_HOST', 'localhost'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+        }
+    }
+
+
+# Password validation
+AUTH_PASSWORD_VALIDATORS = [
+    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+]
+
+
+# Internationalization
+LANGUAGE_CODE = 'es-es'
+TIME_ZONE = 'UTC'
+USE_I18N = True
+USE_TZ = True
+
+
+# Static files (CSS, JavaScript, Images)
+STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+# CORS Configuration
+CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True').lower() in ('true', '1', 't')
+CORS_ALLOWED_ORIGINS = [
+    origin.strip() for origin in os.getenv(
+        'CORS_ALLOWED_ORIGINS',
+        'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
+    ).split(',') if origin.strip()
+]
+CORS_ALLOW_CREDENTIALS = True
+
+
+# Panel de administración: exige sesión (`POST /api/auth/login` → `Authorization: Bearer <token>`).
+# Por defecto se exige cuando DEBUG=False. La invitación pública y el webhook de Meta siempre son públicos.
+PANEL_REQUIERE_AUTH = os.getenv('PANEL_REQUIERE_AUTH', str(not DEBUG)).lower() in ('true', '1', 't')
+
+# Tokens del panel: access token JWT (HS256) firmado con JWT_SECRET + refresh token guardado como HMAC.
+# JWT_SECRET es distinto de SECRET_KEY: cambiarlo cierra todas las sesiones del panel.
+JWT_SECRET = os.getenv('JWT_SECRET', '')
+if not JWT_SECRET:
+    if not DEBUG:
+        raise RuntimeError('Define JWT_SECRET en el .env (python -c "import secrets; print(secrets.token_urlsafe(64))").')
+    JWT_SECRET = 'dev-solo-local-' + SECRET_KEY
+JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
+JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
+
+# Django REST Framework Configuration
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'api.authentication.BearerTokenAuthentication',
+    ],
+    'DEFAULT_PERMISSION_CLASSES': [
+        'api.permissions.PermisoPanel',
+    ],
+    'DEFAULT_RENDERER_CLASSES': [
+        'rest_framework.renderers.JSONRenderer',
+        'rest_framework.renderers.BrowsableAPIRenderer',
+    ],
+    # Límites por IP: invitación pública (evita probar tokens al azar) y login del panel
+    'DEFAULT_THROTTLE_RATES': {
+        'invitacion': os.getenv('THROTTLE_INVITACION', '30/min'),
+        'login': os.getenv('THROTTLE_LOGIN', '10/min'),
+    },
+}
+
+
+# Invitación pública: OTP y permiso firmado
+OTP_VALIDEZ_SEGUNDOS = 10 * 60        # el código vence a los 10 min
+OTP_REENVIO_SEGUNDOS = 30             # espera mínima entre envíos
+OTP_MAX_ENVIOS_HORA = 5               # envíos por invitado por hora
+OTP_MAX_INTENTOS = 5                  # intentos fallidos antes de bloquear el código
+PERMISO_INVITACION_SEGUNDOS = 30 * 60 # validez del permiso devuelto tras verificar el OTP
+
+# Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
+CATERING_CORREO = os.getenv('CATERING_CORREO', '')
+
+
+# Mailtrap (envío de invitaciones por correo)
+# - Sandbox (pruebas): MAILTRAP_USE_SANDBOX=True + MAILTRAP_INBOX_ID → los correos llegan al inbox de Mailtrap.
+# - Producción: MAILTRAP_USE_SANDBOX=False → Email Sending API (remitente de un dominio verificado).
+MAILTRAP_API_TOKEN = os.getenv('MAILTRAP_API_TOKEN', '')
+MAILTRAP_SENDER_EMAIL = os.getenv('MAILTRAP_SENDER_EMAIL', '')
+MAILTRAP_SENDER_NAME = os.getenv('MAILTRAP_SENDER_NAME', 'XVals Invitaciones')
+MAILTRAP_USE_SANDBOX = os.getenv('MAILTRAP_USE_SANDBOX', 'True').lower() in ('true', '1', 't')
+MAILTRAP_INBOX_ID = os.getenv('MAILTRAP_INBOX_ID', '')

@@ -1,0 +1,5 @@
+Hola {{ nombres }},
+
+Tu código para abrir tu invitación a los XV de {{ nombre_quinceanera }} es: {{ codigo }}
+
+Vence en {{ minutos }} minutos. Si no lo pediste, ignora este correo.

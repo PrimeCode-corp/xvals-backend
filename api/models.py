@@ -1,0 +1,390 @@
+import secrets
+from django.conf import settings
+from django.db import models
+from django.db.models import Q
+from django.db.models.functions import Lower
+
+def generar_token() -> str:
+    """Genera un token seguro para el enlace único del invitado (RF-024)."""
+    return secrets.token_urlsafe(16)
+
+TELEFONO_E164 = r"^\+[1-9][0-9]{7,14}$"
+DNI_PERU = r"^[0-9]{8}$"
+DOCUMENTO_OTRO = r"^[A-Za-z0-9]{6,15}$"
+
+
+def separar_nombre_completo(texto: str) -> tuple[str, str, str]:
+    """
+    Separa un nombre completo en (nombres, ap_paterno, ap_materno).
+    Con 3 o más palabras, las dos últimas se toman como apellidos.
+    """
+    partes = (texto or "").split()
+    if not partes:
+        return "", "", ""
+    if len(partes) == 1:
+        return partes[0], "", ""
+    if len(partes) == 2:
+        return partes[0], partes[1], ""
+    return " ".join(partes[:-2]), partes[-2], partes[-1]
+
+
+class TipoDocumento(models.TextChoices):
+    DNI = "DNI", "DNI"
+    CARNE_EXTRANJERIA = "Carné ext.", "Carné de extranjería"
+    PASAPORTE = "Pasaporte", "Pasaporte"
+
+
+class ParentescoTutor(models.TextChoices):
+    MADRE = "Madre", "Madre"
+    PADRE = "Padre", "Padre"
+    TUTOR_LEGAL = "Tutor legal", "Tutor legal"
+
+
+class RegaloModo(models.TextChoices):
+    NINGUNO = "ninguno", "Sin regalo"
+    OPCIONAL = "opcional", "Opcional"
+    OBLIGATORIO = "obligatorio", "Obligatorio"
+
+
+class EstadoInvitado(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente"
+    CONFIRMADO = "confirmado", "Confirmado"
+    RECHAZADO = "rechazado", "No asistirá"
+    CANCELADO = "cancelado", "Cancelado"
+
+
+class OrigenInvitado(models.TextChoices):
+    IMPORTACION = "importacion", "Importación"
+    MANUAL = "manual", "Manual"
+
+
+class Canal(models.TextChoices):
+    WHATSAPP = "whatsapp", "WhatsApp"
+    CORREO = "correo", "Correo"
+
+
+class TipoLote(models.TextChoices):
+    INVITACION = "invitacion", "Invitación"
+    RECORDATORIO = "recordatorio", "Recordatorio"
+    AVISO_CAMBIO = "aviso_cambio", "Aviso de cambio"
+    PRUEBA = "prueba", "Prueba"
+
+
+class EstadoLote(models.TextChoices):
+    BORRADOR = "borrador", "Borrador"
+    EN_CURSO = "en_curso", "En curso"
+    COMPLETADO = "completado", "Completado"
+    CANCELADO = "cancelado", "Cancelado"
+
+
+class EstadoEnvio(models.TextChoices):
+    EN_COLA = "en_cola", "En cola"
+    ENVIADO = "enviado", "Enviado"
+    ENTREGADO = "entregado", "Entregado"
+    LEIDO = "leido", "Leído"
+    FALLIDO = "fallido", "Fallido"
+
+
+class ConfiguracionWABA(models.Model):
+    """
+    Credenciales y configuración oficial de Meta WhatsApp Business Cloud API (WABA).
+    """
+    waba_id = models.CharField(max_length=100, blank=True, help_text="WhatsApp Business Account ID")
+    phone_number_id = models.CharField(max_length=100, blank=True, help_text="ID del número de teléfono en Meta")
+    access_token = models.TextField(blank=True, help_text="Token de acceso permanente o de sistema de Meta")
+    template_name = models.CharField(max_length=100, default="invitacion_quince", help_text="Nombre de la plantilla aprobada")
+    language_code = models.CharField(max_length=10, default="es", help_text="Código de idioma de la plantilla (ej. es, es_LA)")
+    plantilla_otp = models.CharField(
+        max_length=100, default="codigo_verificacion",
+        help_text="Plantilla de autenticación aprobada en Meta para enviar el código OTP",
+    )
+    plantilla_confirmacion = models.CharField(
+        max_length=100, blank=True,
+        help_text="Plantilla para confirmar la respuesta al invitado ({{1}} = nombres). Vacío = no se envía por WhatsApp.",
+    )
+    verificado = models.BooleanField(default=False, help_text="Indica si la conexión con Meta fue probada con éxito")
+    ultimo_mensaje_prueba = models.TextField(blank=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "configuracion_waba"
+        verbose_name = "Configuración WABA"
+        verbose_name_plural = "Configuraciones WABA"
+
+    def __str__(self):
+        return f"WABA Config ({self.phone_number_id or 'Sin configurar'})"
+
+
+class ConfiguracionCorreo(models.Model):
+    """
+    Credenciales de Mailtrap para el envío de invitaciones por correo.
+    Si hay un token guardado aquí, tiene prioridad sobre las variables MAILTRAP_* del .env.
+    """
+    api_token = models.TextField(blank=True, help_text="Token de API de Mailtrap")
+    sender_email = models.EmailField(max_length=254, blank=True, help_text="Correo remitente")
+    sender_name = models.CharField(max_length=120, blank=True, default="XVals Invitaciones")
+    use_sandbox = models.BooleanField(default=True, help_text="True = Email Testing (inbox de pruebas)")
+    inbox_id = models.CharField(max_length=40, blank=True, help_text="ID del inbox (solo Sandbox)")
+    verificado = models.BooleanField(default=False, help_text="Último correo de prueba enviado con éxito")
+    ultimo_mensaje_prueba = models.TextField(blank=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "configuracion_correo"
+        verbose_name = "Configuración de correo (Mailtrap)"
+        verbose_name_plural = "Configuración de correo (Mailtrap)"
+
+    def __str__(self):
+        return f"Mailtrap ({self.sender_email or 'Sin configurar'})"
+
+
+class Evento(models.Model):
+    """Datos de la fiesta de quince años (RF-012, RF-023)."""
+    slug = models.SlugField(max_length=80, unique=True, default="xv-amanda")
+    nombre_quinceanera = models.CharField(max_length=150, default="Amanda")
+    fecha = models.DateField(null=True, blank=True)
+    hora = models.TimeField(null=True, blank=True)
+    zona_horaria = models.CharField(max_length=40, default="America/Lima")
+    lugar_nombre = models.CharField(max_length=150, default="Local Principal")
+    lugar_direccion = models.CharField(max_length=255, blank=True)
+    lugar_maps_url = models.URLField(max_length=500, blank=True)
+    codigo_vestimenta = models.CharField(max_length=150, blank=True, default="Elegante")
+    regalo_modo = models.CharField(max_length=12, choices=RegaloModo.choices, default=RegaloModo.OPCIONAL)
+    regalo_texto = models.TextField(blank=True)
+    yape_titular = models.CharField(max_length=150, blank=True)
+    plantilla_diseno = models.CharField(max_length=80, default="librito")
+    es_prueba = models.BooleanField(default=False)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "evento"
+        ordering = ["fecha"]
+
+    def __str__(self):
+        return f"XV {self.nombre_quinceanera}"
+
+
+class Invitado(models.Model):
+    """Participante / Invitado a la fiesta (RF-013, RF-014, RF-024)."""
+    evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="invitados", null=True, blank=True)
+    nombres = models.CharField(max_length=60)
+    ap_paterno = models.CharField(max_length=40, blank=True)
+    ap_materno = models.CharField(max_length=40, blank=True, help_text="Si está vacío, el invitado lo completa en la invitación")
+    telefono = models.CharField(max_length=20, blank=True, help_text="Formato E.164 (+51...)")
+    correo = models.EmailField(max_length=254, blank=True)
+    pases_asignados = models.PositiveSmallIntegerField(default=1)
+
+    token = models.CharField(max_length=43, unique=True, default=generar_token, editable=False)
+
+    estado = models.CharField(max_length=12, choices=EstadoInvitado.choices, default=EstadoInvitado.PENDIENTE)
+    pases_confirmados = models.PositiveSmallIntegerField(default=0)
+    edad = models.PositiveSmallIntegerField(null=True, blank=True)
+    tipo_doc = models.CharField(max_length=12, choices=TipoDocumento.choices, default=TipoDocumento.DNI)
+    documento = models.CharField(max_length=15, blank=True, help_text="Documento del titular (8 dígitos si es DNI)")
+    fecha_nacimiento = models.DateField(null=True, blank=True)
+    restricciones_alimentarias = models.CharField(
+        max_length=255, blank=True, help_text="Alergias, restricciones alimentarias o necesidades especiales"
+    )
+    mensaje_para_quinceanera = models.TextField(blank=True)
+    respondido_en = models.DateTimeField(null=True, blank=True)
+
+    consentimiento = models.BooleanField(default=False)
+    consentimiento_en = models.DateTimeField(null=True, blank=True)
+    # Consentimiento de madre, padre o tutor para menores de 14 (Ley 29733)
+    tutor_parentesco = models.CharField(max_length=12, choices=ParentescoTutor.choices, blank=True)
+    tutor_nombre = models.CharField(max_length=80, blank=True)
+    tutor_dni = models.CharField(max_length=8, blank=True)
+
+    activa = models.BooleanField(default=True, help_text="False = invitación anulada (el enlace responde 404)")
+    vence = models.DateTimeField(
+        null=True, blank=True, help_text="Vencida → el enlace responde 410. Vacío = fin del día del evento."
+    )
+
+    origen = models.CharField(max_length=12, choices=OrigenInvitado.choices, default=OrigenInvitado.MANUAL)
+    notas_internas = models.TextField(blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "invitado"
+        ordering = ["-creado_en"]
+
+    def __str__(self):
+        return f"{self.nombre_completo} ({self.telefono or 'Sin teléfono'})"
+
+    @property
+    def nombre_completo(self) -> str:
+        return " ".join(p for p in (self.nombres, self.ap_paterno, self.ap_materno) if p)
+
+    @nombre_completo.setter
+    def nombre_completo(self, valor: str):
+        self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
+
+    @property
+    def dni(self) -> str:
+        """Compatibilidad: el documento solo si es un DNI."""
+        return self.documento if self.tipo_doc == TipoDocumento.DNI else ""
+
+
+class Pase(models.Model):
+    """Pases asignados y control de ingreso."""
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="pases")
+    numero = models.PositiveSmallIntegerField()
+    es_titular = models.BooleanField(default=False)
+    nombre_completo = models.CharField(max_length=150, blank=True)
+    dni = models.CharField(max_length=8, blank=True)
+    fecha_nacimiento = models.DateField(null=True, blank=True)
+    edad = models.PositiveSmallIntegerField(null=True, blank=True)
+    ingreso_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "pase"
+        ordering = ["invitado", "numero"]
+
+
+class LoteEnvio(models.Model):
+    """Lote de envío masivo."""
+    evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="lotes", null=True, blank=True)
+    tipo = models.CharField(max_length=14, choices=TipoLote.choices, default=TipoLote.INVITACION)
+    canal = models.CharField(max_length=10, choices=Canal.choices, default=Canal.WHATSAPP)
+    plantilla = models.CharField(max_length=100, blank=True)
+    descripcion = models.CharField(max_length=255, blank=True)
+    estado = models.CharField(max_length=12, choices=EstadoLote.choices, default=EstadoLote.BORRADOR)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    iniciado_en = models.DateTimeField(null=True, blank=True)
+    terminado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "lote_envio"
+        ordering = ["-creado_en"]
+
+
+class Envio(models.Model):
+    """Registro de cada envío individual realizado por canal."""
+    lote = models.ForeignKey(LoteEnvio, on_delete=models.SET_NULL, null=True, blank=True, related_name="envios")
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="envios")
+    canal = models.CharField(max_length=10, choices=Canal.choices, default=Canal.WHATSAPP)
+    destino = models.CharField(max_length=254)
+    estado = models.CharField(max_length=10, choices=EstadoEnvio.choices, default=EstadoEnvio.EN_COLA)
+    proveedor_id = models.CharField(max_length=128, null=True, blank=True, help_text="wamid devuelto por WhatsApp")
+    error_codigo = models.CharField(max_length=50, blank=True)
+    error_detalle = models.TextField(blank=True)
+    intentos = models.PositiveSmallIntegerField(default=0)
+    enviado_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "envio"
+        ordering = ["-creado_en"]
+
+    def __str__(self):
+        return f"{self.destino} - {self.estado} ({self.proveedor_id or 'Sin ID'})"
+
+
+class WebhookWhatsapp(models.Model):
+    """Almacén crudo de webhooks recibidos de Meta."""
+    payload = models.JSONField()
+    recibido_en = models.DateTimeField(auto_now_add=True)
+    procesado_en = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "webhook_whatsapp"
+        ordering = ["-recibido_en"]
+
+
+
+class RemitenteMensaje(models.TextChoices):
+    ANFITRION = "anfitrion", "Anfitrión / Sistema"
+    INVITADO = "invitado", "Invitado"
+
+
+class MensajeChat(models.Model):
+    """
+    Mensajes bidireccionales del chat con cada participante (conversaciones WhatsApp).
+    """
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="mensajes_chat")
+    remitente = models.CharField(max_length=12, choices=RemitenteMensaje.choices, default=RemitenteMensaje.ANFITRION)
+    texto = models.TextField()
+    tipo = models.CharField(max_length=20, default="texto")  # 'texto', 'plantilla'
+    proveedor_id = models.CharField(max_length=128, blank=True, null=True, help_text="WAMID devuelto por Meta")
+    estado = models.CharField(max_length=10, choices=EstadoEnvio.choices, default=EstadoEnvio.ENVIADO)
+    error_detalle = models.TextField(blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "mensaje_chat"
+        ordering = ["creado_en"]
+
+    def __str__(self):
+        return f"{self.remitente} -> {self.invitado.nombre_completo}: {self.texto[:30]}"
+
+
+class CodigoVerificacion(models.Model):
+    """Código OTP de 6 dígitos que el invitado recibe para abrir sus datos y responder."""
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="codigos_verificacion")
+    canal = models.CharField(max_length=10, choices=Canal.choices)
+    hash = models.CharField(max_length=128, help_text="HMAC del código; el código nunca se guarda en claro")
+    intentos = models.PositiveSmallIntegerField(default=0)
+    creado = models.DateTimeField(auto_now_add=True)
+    expira = models.DateTimeField()
+    usado = models.BooleanField(default=False, help_text="Usado o reemplazado por uno nuevo")
+
+    class Meta:
+        db_table = "codigo_verificacion"
+        ordering = ["-creado"]
+        indexes = [models.Index(fields=["invitado", "canal", "-creado"])]
+
+
+class SesionPanel(models.Model):
+    """
+    Sesión del panel (login). El access token (JWT) lleva el id de esta sesión; el refresh token
+    solo se guarda como HMAC-SHA256 (nunca en claro). Revocar la sesión invalida ambos tokens.
+    """
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sesiones_panel")
+    refresh_hash = models.CharField(max_length=64, unique=True)
+    creado = models.DateTimeField(auto_now_add=True)
+    renovado = models.DateTimeField(null=True, blank=True)
+    expira = models.DateTimeField(help_text="Vencimiento del refresh token")
+    revocado = models.DateTimeField(null=True, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        db_table = "sesion_panel"
+        ordering = ["-creado"]
+
+    def __str__(self):
+        return f"Sesión {self.pk} de {self.usuario}"
+
+
+class Asistencia(models.TextChoices):
+    SI = "si", "Asistirá"
+    NO = "no", "No asistirá"
+
+
+class RespuestaInvitado(models.Model):
+    """
+    Historial de respuestas desde la invitación pública (no se sobrescribe; la última es la vigente).
+    Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha.
+    """
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="respuestas")
+    asistencia = models.CharField(max_length=2, choices=Asistencia.choices)
+    edad = models.PositiveSmallIntegerField(null=True, blank=True)
+    alergias = models.CharField(max_length=120, blank=True)
+    mensaje = models.CharField(max_length=150, blank=True)
+    consentimiento = models.CharField(max_length=5, blank=True, help_text='"on" (titular) o "tutor"')
+    tutor_parentesco = models.CharField(max_length=12, choices=ParentescoTutor.choices, blank=True)
+    tutor_nombre = models.CharField(max_length=80, blank=True)
+    tutor_dni = models.CharField(max_length=8, blank=True)
+    verificado_por = models.CharField(max_length=10, choices=Canal.choices)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=500, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "respuesta_invitado"
+        ordering = ["-creado_en"]
