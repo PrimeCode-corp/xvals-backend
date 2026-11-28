@@ -132,16 +132,17 @@ def _registrar_fallo(invitado, destino: str, codigo: str, detalle: str) -> dict:
 
 
 def construir_contenido_invitacion(invitado, base_url: str) -> dict:
-    """Arma asunto, HTML y texto plano de la invitación."""
+    """Arma asunto, HTML y texto plano de la invitación (plantillas emails/invitacion.*)."""
     evento = invitado.evento
     contexto = {
         "invitado": invitado,
         "evento": evento,
         "nombre_quinceanera": (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO,
         "enlace_confirmacion": f"{base_url.rstrip('/')}/i/{invitado.token}",
+        "imagen_cabecera": settings.CORREO_IMAGEN_CABECERA_URL,
     }
     return {
-        "subject": f"✨ Invitación — XV de {contexto['nombre_quinceanera']}",
+        "subject": f"✨ {contexto['nombre_quinceanera']} te invita a sus XV años",
         "html": render_to_string("emails/invitacion.html", contexto),
         "text": render_to_string("emails/invitacion.txt", contexto),
     }

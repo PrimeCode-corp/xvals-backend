@@ -212,13 +212,22 @@ OTP_VALIDEZ_SEGUNDOS = 5 * 60         # sin usar, el código vence a los 5 min (
 OTP_REENVIO_SEGUNDOS = 30             # espera mínima entre envíos
 OTP_MAX_ENVIOS_HORA = 5               # envíos por invitado por hora
 OTP_MAX_INTENTOS = 5                  # intentos fallidos antes de bloquear el código
-PERMISO_INVITACION_SEGUNDOS = 30 * 60 # validez del permiso devuelto tras verificar el OTP
+# Cuánto tiempo, después de verificar el OTP, puede enviar su respuesta (asistiré / no asistiré).
+# Pasado ese tiempo, /api/respuestas/ responde 401 "Tu código OTP ya venció" y hay que pedir otro.
+PERMISO_INVITACION_SEGUNDOS = int(os.getenv('PERMISO_INVITACION_MINUTOS', '30')) * 60
 
 # WhatsApp (API de Prime Code) para el envío del código OTP. Ver WHATSAPP-OTP.md
 WHATSAPP_API_URL = os.getenv('WHATSAPP_API_URL', 'https://api-whatsapp.prime-code.net')
 WHATSAPP_API_KEY = os.getenv('WHATSAPP_API_KEY', '')
 WHATSAPP_INSTANCE = os.getenv('WHATSAPP_INSTANCE', '')
 WHATSAPP_OTP_APP = os.getenv('WHATSAPP_OTP_APP', 'XVals')  # "tu código para ingresar a *XVals*"
+
+# Imagen de cabecera del correo de invitación (correo-cabecera.jpg, 1120×640, en un hosting público)
+CORREO_IMAGEN_CABECERA_URL = (
+    os.getenv('CORREO_IMAGEN_CABECERA_URL')
+    # Cabecera "Érase una vez…" (1120×640). f_jpg: Cloudinary la entrega en JPG, que Outlook sí muestra (WebP no)
+    or 'https://res.cloudinary.com/dtg0w0v8v/image/upload/f_jpg/v1795845259/unnamed_v82g6v.webp'
+)
 
 # Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
 CATERING_CORREO = os.getenv('CATERING_CORREO', '')

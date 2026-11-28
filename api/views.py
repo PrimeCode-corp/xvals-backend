@@ -729,6 +729,24 @@ class InvitacionOtpVerificarView(InvitacionPublicaBaseView):
         return Response(invitacion_service.verificar_otp(invitado, datos["canal"], datos["otp"]))
 
 
+def _permiso_de(request) -> str:
+    cabecera = request.META.get("HTTP_AUTHORIZATION", "")
+    return cabecera[7:].strip() if cabecera.startswith("Bearer ") else ""
+
+
+class InvitacionPermisoView(InvitacionPublicaBaseView):
+    """
+    `GET /api/invitacion/<token>/permiso/` con `Authorization: Bearer <permiso>`:
+    200 {valido, canal, expira_en} o 401 {motivo, pedir_otp, contacto}. Sirve para revisar
+    el permiso antes de enviar la respuesta y, si venció, pedir otro código.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, token):
+        return Response(invitacion_service.estado_permiso(_permiso_de(request), token))
+
+
 def _ip_cliente(request):
     reenviada = request.META.get("HTTP_X_FORWARDED_FOR", "")
     ip = reenviada.split(",")[0].strip() if reenviada else request.META.get("REMOTE_ADDR", "")
@@ -744,9 +762,10 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        cabecera = request.META.get("HTTP_AUTHORIZATION", "")
-        permiso = cabecera[7:].strip() if cabecera.startswith("Bearer ") else ""
-        invitado, canal = invitacion_service.validar_permiso(permiso, str(request.data.get("codigo", "")))
+        # Se valida en cada respuesta (asistiré y no asistiré): vencido o ya usado → 401 con pedir_otp
+        invitado, canal, _, permiso_id = invitacion_service.validar_permiso(
+            _permiso_de(request), str(request.data.get("codigo", "")),
+        )
 
         serializer = RespuestaInvitacionSerializer(data=request.data, context={"invitado": invitado})
         if not serializer.is_valid():
@@ -756,5 +775,7 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
         invitacion_service.registrar_respuesta_publica(
             invitado, serializer.validated_data, canal,
             ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
+            permiso_id=permiso_id,
         )
-        return Response({"success": True}, status=status.HTTP_201_CREATED)
+        # El permiso ya no sirve: otra respuesta necesita un OTP nuevo
+        return Response({"success": True, "otp_vigente": False}, status=status.HTTP_201_CREATED)

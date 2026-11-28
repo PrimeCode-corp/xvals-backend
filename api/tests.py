@@ -123,6 +123,10 @@ class MailtrapServiceTests(TestCase):
         body = mock_post.call_args.kwargs["json"]
         self.assertEqual(body["to"][0]["email"], "juan@example.com")
         self.assertIn(f"https://xvals.test/i/{self.invitado.token}", body["html"])
+        self.assertEqual(body["subject"], "✨ Tamara Sangama Juruntu te invita a sus XV años")
+        self.assertIn("Hola, Juan Perez", body["html"])
+        self.assertIn("ABRIR MI INVITACIÓN", body["html"])
+        self.assertIn("Hola, Juan Perez", body["text"])
 
         envio = Envio.objects.get()
         self.assertEqual(envio.canal, Canal.CORREO)
@@ -262,6 +266,12 @@ class InvitacionPublicaTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         return res.data
 
+    def otp_nuevo(self):
+        """Pide y verifica otro OTP (saltando la espera de 30 s entre envíos)."""
+        cache.clear()
+        CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+        return self.verificar()["token"]
+
     def responder(self, permiso, **datos):
         cuerpo = {"codigo": self.invitado.token, **datos}
         # Cliente aparte: en /respuestas/ el único Bearer es el permiso del OTP
@@ -350,7 +360,8 @@ class InvitacionPublicaTests(TestCase):
         r = RespuestaInvitado.objects.get()
         self.assertEqual((r.verificado_por, r.consentimiento), ("whatsapp", "on"))
 
-        # Volver a confirmar → 409; rechazar → solo borra el pase 1
+        # Con un OTP nuevo: volver a confirmar → 409; rechazar → solo borra el pase 1
+        permiso = self.otp_nuevo()
         self.assertEqual(self.responder(permiso, asistencia="si", edad="25", consentimiento="on").status_code, 409)
         self.assertEqual(self.responder(permiso, asistencia="no").status_code, 201)
         self.assertEqual(list(self.invitado.pases.values_list("numero", flat=True)), [2])
@@ -400,6 +411,72 @@ class InvitacionPublicaTests(TestCase):
         self.verificar()
         res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 410)
+
+    def test_permiso_vencido_en_asistire_y_no_asistire(self, *mocks):
+        import time as _time
+        permiso = self.verificar()["token"]
+        mas_tarde = _time.time() + 1801  # el permiso dura 30 min
+        with patch("django.core.signing.time.time", return_value=mas_tarde):
+            for datos in ({"asistencia": "si", "edad": "25", "ap_materno": "Gómez", "consentimiento": "on"},
+                          {"asistencia": "no"}):
+                res = self.responder(permiso, **datos)
+                self.assertEqual(res.status_code, 401, datos)
+                self.assertEqual(res.data["motivo"], "permiso_vencido")
+                self.assertEqual(res.data["advertencia"], "Tu código OTP ya venció. Pide uno nuevo para enviar tu respuesta.")
+                self.assertTrue(res.data["pedir_otp"])
+                self.assertEqual(res.data["contacto"]["whatsapp"], "*** *** 321")
+        self.assertFalse(RespuestaInvitado.objects.exists())  # no se guardó nada
+
+        # Con un OTP nuevo vuelve a funcionar
+        nuevo = self.otp_nuevo()
+        self.assertEqual(self.responder(nuevo, asistencia="no").status_code, 201)
+
+    def test_el_otp_vence_al_enviar_la_respuesta(self, *mocks):
+        permiso = self.verificar()["token"]
+        res = self.responder(permiso, asistencia="no", mensaje="¡Felicidades!")
+        self.assertEqual(res.status_code, 201)
+        self.assertFalse(res.data["otp_vigente"])
+
+        # El mismo permiso ya no sirve, ni para "si" ni para "no"
+        for datos in ({"asistencia": "no"},
+                      {"asistencia": "si", "edad": "25", "ap_materno": "Gómez", "consentimiento": "on"}):
+            res = self.responder(permiso, **datos)
+            self.assertEqual(res.status_code, 401, datos)
+            self.assertEqual(res.data["motivo"], "permiso_usado")
+            self.assertTrue(res.data["pedir_otp"])
+        self.assertEqual(RespuestaInvitado.objects.count(), 1)
+
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {permiso}")
+        self.assertEqual(c.get(self.base + "permiso/").data["motivo"], "permiso_usado")
+
+        # Con un OTP nuevo puede cambiar su respuesta
+        nuevo = self.otp_nuevo()
+        res = self.responder(nuevo, asistencia="si", edad="25", ap_materno="Gómez", consentimiento="on")
+        self.assertEqual(res.status_code, 201, res.data)
+
+    def test_error_de_validacion_no_gasta_el_otp(self, *mocks):
+        permiso = self.verificar()["token"]
+        self.assertEqual(self.responder(permiso, asistencia="si").status_code, 400)  # falta edad, etc.
+        res = self.responder(permiso, asistencia="si", edad="25", ap_materno="Gómez", consentimiento="on")
+        self.assertEqual(res.status_code, 201, res.data)
+
+    def test_motivos_de_permiso(self, *mocks):
+        self.assertEqual(self.responder("", asistencia="no").data["motivo"], "permiso_falta")
+        self.assertEqual(self.responder("abc:def", asistencia="no").data["motivo"], "permiso_invalido")
+
+    def test_consultar_permiso_antes_de_enviar(self, *mocks):
+        import time as _time
+        permiso = self.verificar()["token"]
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {permiso}")
+        res = c.get(self.base + "permiso/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["valido"], res.data["canal"]), (True, "whatsapp"))
+        self.assertGreater(res.data["expira_en"], 1790)
+        with patch("django.core.signing.time.time", return_value=_time.time() + 1801):
+            res = c.get(self.base + "permiso/")
+        self.assertEqual((res.status_code, res.data["motivo"]), (401, "permiso_vencido"))
 
     def test_respuesta_guarda_consentimiento_en_tutor(self, *mocks):
         permiso = self.verificar()["token"]

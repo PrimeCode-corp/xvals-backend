@@ -438,6 +438,8 @@ class RespuestaInvitado(models.Model):
     verificado_por = models.CharField(max_length=10, choices=Canal.choices)
     ip = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=500, blank=True)
+    # Id del permiso del OTP con el que se respondió: cada permiso sirve para UNA respuesta
+    permiso_id = models.CharField(max_length=32, null=True, blank=True, unique=True)
     creado_en = models.DateTimeField(auto_now_add=True)
 
     class Meta:

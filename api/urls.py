@@ -25,6 +25,7 @@ from api.views import (
     InvitacionPublicaView,
     InvitacionOtpView,
     InvitacionOtpVerificarView,
+    InvitacionPermisoView,
     RespuestaInvitacionView,
 )
 
@@ -33,6 +34,7 @@ urlpatterns = [
     path('invitacion/<str:token>/', InvitacionPublicaView.as_view(), name='invitacion-publica'),
     path('invitacion/<str:token>/otp/', InvitacionOtpView.as_view(), name='invitacion-otp'),
     path('invitacion/<str:token>/otp/verificar/', InvitacionOtpVerificarView.as_view(), name='invitacion-otp-verificar'),
+    path('invitacion/<str:token>/permiso/', InvitacionPermisoView.as_view(), name='invitacion-permiso'),
     path('respuestas/', RespuestaInvitacionView.as_view(), name='respuestas'),
 
     # Sesión del panel

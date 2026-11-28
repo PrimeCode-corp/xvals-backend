@@ -271,44 +271,91 @@ def verificar_otp(invitado: Invitado, canal: str, otp: str) -> dict:
     if bloqueado is False:
         raise InvitacionError(400, {"intentos_restantes": restantes, "error": "El código no es correcto."})
 
+    vida = _cfg("PERMISO_INVITACION_SEGUNDOS", 1800)
     permiso = signing.TimestampSigner(salt=SALT_PERMISO).sign_object(
-        {"i": invitado.pk, "c": canal, "t": invitado.token}
+        # "e" = vencimiento (epoch); "n" = id único: el permiso sirve para una sola respuesta
+        {"i": invitado.pk, "c": canal, "t": invitado.token, "e": int(timezone.now().timestamp()) + vida,
+         "n": secrets.token_hex(16)}
     )
-    return {"token": permiso, "expira_en": _cfg("PERMISO_INVITACION_SEGUNDOS", 1800), **datos_completos(invitado)}
+    return {"token": permiso, "expira_en": vida, **datos_completos(invitado)}
 
 
-def validar_permiso(permiso: str, codigo: str):
-    """Devuelve (invitado, canal). 401 si falta, venció o es de otra invitación."""
-    no_autorizado = InvitacionError(401, {"error": "Verifica tu código otra vez."})
+MOTIVOS_PERMISO = {
+    "permiso_falta": "Primero verifica tu código OTP para enviar tu respuesta.",
+    "permiso_vencido": "Tu código OTP ya venció. Pide uno nuevo para enviar tu respuesta.",
+    "permiso_usado": "Tu código OTP ya se usó para enviar una respuesta. Pide uno nuevo para cambiarla.",
+    "permiso_invalido": "Tu código OTP no es válido. Pide uno nuevo para enviar tu respuesta.",
+    "permiso_otra_invitacion": "Tu código OTP es de otra invitación. Pide uno nuevo para enviar tu respuesta.",
+}
+
+
+def _sin_permiso(motivo: str, codigo: str = "") -> InvitacionError:
+    """
+    401 que le dice al frontend por qué y que pida un OTP nuevo. Incluye los contactos
+    enmascarados de la invitación para mostrar a dónde se enviará el código.
+    """
+    # `advertencia` es el texto para mostrarle al invitado; `error` se mantiene por compatibilidad
+    data = {"error": MOTIVOS_PERMISO[motivo], "advertencia": MOTIVOS_PERMISO[motivo], "motivo": motivo, "pedir_otp": True}
+    invitado = Invitado.objects.filter(token=codigo).first() if codigo else None
+    if invitado and invitado.activa:
+        data["contacto"] = datos_publicos(invitado)["contacto"]
+    return InvitacionError(401, data)
+
+
+def validar_permiso(permiso: str, codigo: str) -> tuple:
+    """
+    Valida el permiso del OTP en **cada** respuesta (asistiré y no asistiré).
+    Devuelve (invitado, canal, segundos_restantes, permiso_id). 401 con `motivo` y `pedir_otp: true`
+    si falta, venció, ya se usó para una respuesta, es inválido o es de otra invitación.
+    """
     if not permiso:
-        raise no_autorizado
+        raise _sin_permiso("permiso_falta", codigo)
+    vida = _cfg("PERMISO_INVITACION_SEGUNDOS", 1800)
+    signer = signing.TimestampSigner(salt=SALT_PERMISO)
     try:
-        datos = signing.TimestampSigner(salt=SALT_PERMISO).unsign_object(
-            permiso, max_age=_cfg("PERMISO_INVITACION_SEGUNDOS", 1800)
-        )
-    except signing.BadSignature:  # incluye SignatureExpired
-        raise no_autorizado
+        datos = signer.unsign_object(permiso, max_age=vida)
+    except signing.SignatureExpired:
+        raise _sin_permiso("permiso_vencido", codigo)
+    except signing.BadSignature:
+        raise _sin_permiso("permiso_invalido", codigo)
     if not codigo or datos.get("t") != codigo:
-        raise no_autorizado
+        raise _sin_permiso("permiso_otra_invitacion", codigo)
     invitado = obtener_invitacion(codigo)
     if invitado.pk != datos.get("i") or datos.get("c") not in Canal.values:
-        raise no_autorizado
-    return invitado, datos["c"]
+        raise _sin_permiso("permiso_otra_invitacion", codigo)
+    permiso_id = datos.get("n")
+    if not permiso_id:
+        raise _sin_permiso("permiso_invalido", codigo)
+    if RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
+        raise _sin_permiso("permiso_usado", codigo)
+    restantes = int(datos["e"] - timezone.now().timestamp()) if "e" in datos else vida
+    return invitado, datos["c"], max(0, restantes), permiso_id
+
+
+def estado_permiso(permiso: str, codigo: str) -> dict:
+    """Para consultar antes de enviar: si sigue vigente y cuántos segundos le quedan."""
+    _, canal, restantes, _ = validar_permiso(permiso, codigo)
+    return {"valido": True, "canal": canal, "expira_en": restantes}
 
 
 # --------------------------------------------------------------------------- Respuesta
 
-def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = ""):
+def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = "",
+                                permiso_id: str = None):
     """
     Guarda la respuesta (historial en `RespuestaInvitado`, la última es la vigente) y
     actualiza al invitado. Solo toca el pase 1 (titular); los pases 2..N y
     `pases_confirmados` se gestionan desde el panel. 409 si confirma cuando ya estaba confirmado.
+    Al guardarse, el permiso (`permiso_id`) queda usado: para otra respuesta hace falta un OTP nuevo.
     """
     ahora = timezone.now()
     asiste = datos["asistencia"] == Asistencia.SI
 
     with transaction.atomic():
         invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+        # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
+        if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
+            raise _sin_permiso("permiso_usado", invitado.token)
         if asiste and invitado.estado == EstadoInvitado.CONFIRMADO:
             raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada."})
 
@@ -325,6 +372,7 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
             verificado_por=canal,
             ip=ip,
             user_agent=(user_agent or "")[:500],
+            permiso_id=permiso_id,
         )
 
         invitado.respondido_en = ahora
