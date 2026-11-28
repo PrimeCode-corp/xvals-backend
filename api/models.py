@@ -403,6 +403,8 @@ class ClienteApi(models.Model):
     auth_token = models.CharField(max_length=64, unique=True)
     secret_hash = models.CharField(max_length=64)
     activo = models.BooleanField(default=True)
+    # Bearers emitidos antes de esta fecha ya no sirven (se fija al rotar el SECRET TOKEN)
+    tokens_validos_desde = models.DateTimeField(null=True, blank=True)
     creado = models.DateTimeField(auto_now_add=True)
     ultimo_uso = models.DateTimeField(null=True, blank=True)
 

@@ -11,6 +11,7 @@ Sesión del panel con access token (JWT HS256) + refresh token.
   SECRET TOKEN que se canjean por un Bearer (`type: cliente`, `JWT_CLIENTE_MINUTOS`).
 """
 import hashlib
+import math
 import hmac
 import secrets
 from datetime import timedelta
@@ -149,10 +150,14 @@ def crear_cliente(nombre: str, acceso: str = "invitacion") -> tuple[ClienteApi, 
 
 
 def rotar_secret(cliente: ClienteApi) -> str:
-    """Genera un SECRET TOKEN nuevo (el anterior deja de servir) y lo devuelve."""
+    """
+    Genera un SECRET TOKEN nuevo y lo devuelve. El anterior deja de servir, y también **todos los
+    Bearer emitidos hasta ahora** (incluidos los de larga duración), aunque no hayan vencido.
+    """
     secret_token = PREFIJO_SECRET + secrets.token_urlsafe(48)
     cliente.secret_hash = hash_secret(secret_token)
-    cliente.save(update_fields=["secret_hash"])
+    cliente.tokens_validos_desde = timezone.now()
+    cliente.save(update_fields=["secret_hash", "tokens_validos_desde"])
     return secret_token
 
 
@@ -174,7 +179,8 @@ def token_cliente(auth_token: str, secret_token: str, vida_segundos: int | None 
         "sub": f"cliente:{cliente.pk}",
         "cid": cliente.pk,
         "type": "cliente",
-        "iat": int(ahora.timestamp()),
+        # En milisegundos: así un Bearer emitido justo después de rotar no se confunde con uno anterior
+        "iat": math.ceil(ahora.timestamp() * 1000) / 1000,
         "exp": int((ahora + timedelta(seconds=vida)).timestamp()),
         "jti": secrets.token_hex(8),
     }
@@ -196,9 +202,12 @@ def validar_token(token: str):
         raise TokenInvalido("Token no válido.")
 
     if payload.get("type") == "cliente":
-        cliente = ClienteApi.objects.filter(pk=payload.get("cid"), activo=True).only("acceso").first()
+        cliente = (ClienteApi.objects.filter(pk=payload.get("cid"), activo=True)
+                   .only("acceso", "tokens_validos_desde").first())
         if not cliente:
             raise TokenInvalido("El cliente de la API fue revocado.")
+        if cliente.tokens_validos_desde and payload["iat"] < cliente.tokens_validos_desde.timestamp():
+            raise TokenInvalido("Este token fue reemplazado. Pide uno nuevo.")
         # El acceso se lee de la base: cambiarlo surte efecto sin esperar a que venza el Bearer
         return AnonymousUser(), {**payload, "acceso": cliente.acceso}
     return validar_access_token(token)

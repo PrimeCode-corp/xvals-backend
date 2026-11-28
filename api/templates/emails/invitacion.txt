@@ -1,6 +1,6 @@
 {% autoescape off %}MIS XV AÑOS — {{ nombre_quinceanera }}
 
-Hola, {% if invitado.nombres %}{{ invitado.nombres.split.0 }} {{ invitado.ap_paterno }}{% else %}{{ invitado.nombre_completo }}{% endif %}
+Hola, {{ invitado.nombre_completo }}
 
 Con mucha ilusión, {{ nombre_quinceanera }} y su familia te invitan a celebrar sus quince años. Tu presencia hará de esa noche un cuento inolvidable.
 

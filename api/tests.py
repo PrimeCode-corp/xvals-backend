@@ -722,6 +722,27 @@ class BearerLargoTests(TestCase):
             res = APIClient().post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
 
+    def test_rotar_invalida_los_bearer_emitidos(self):
+        from io import StringIO
+        from django.core.management import call_command
+        cliente, auth, secret = auth_service.crear_cliente("rotable", "panel")
+        out = StringIO()
+        call_command("cliente_api", "bearer", "--auth", auth, "--secret", secret, "--dias", "365", stdout=out)
+        viejo = out.getvalue().split("BEARER=")[1].strip()
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {viejo}")
+        self.assertEqual(c.get("/api/invitados/").status_code, 200)
+
+        nuevo_secret = auth_service.rotar_secret(cliente)
+        self.assertEqual(c.get("/api/invitados/").status_code, 401)  # el Bearer de un año ya no sirve
+        # El secret viejo tampoco; el nuevo sí, y su Bearer funciona al instante
+        self.assertEqual(APIClient().post("/api/auth/token", {"auth_token": auth, "secret_token": secret},
+                                          format="json").status_code, 401)
+        r = APIClient().post("/api/auth/token", {"auth_token": auth, "secret_token": nuevo_secret}, format="json")
+        self.assertEqual(r.status_code, 200)
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {r.data['access_token']}")
+        self.assertEqual(c.get("/api/invitados/").status_code, 200)
+
     def test_bearer_con_secret_incorrecto(self):
         from django.core.management import call_command
         from django.core.management.base import CommandError

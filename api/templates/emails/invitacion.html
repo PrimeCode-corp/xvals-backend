@@ -11,7 +11,7 @@
             dibujado, por eso toda la imagen va dentro de un enlace a enlace_confirmacion.
   Título:   el nombre de la quinceañera siempre en una línea: el tamaño (nombre_px / nombre_px_movil) lo
             calcula mailtrap_service.tamano_nombre según su largo, y white-space:nowrap evita el salto.
-  Nombres:  solo el primero (`nombres.split.0`): "Jhosep Marcelo" + "Gómez" → "Hola, Jhosep Gómez".
+  Saludo:   nombre completo del invitado ("Hola, Sofía Valentina Mendoza Rojas").
   Estilo:   el de la invitación (rosa, frambuesa y oro; Pinyon Script, Cinzel y Cormorant Garamond).
             Los clientes que no cargan fuentes web (Gmail, Outlook) usan Georgia: el diseño se mantiene.
 {% endcomment %}<!doctype html>
@@ -83,7 +83,7 @@
                 <tr>
                   <td class="contenido" align="center" style="padding:18px 40px 4px 40px;text-align:center;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;color:#4A2235;">
                     <p style="margin:0;font-size:21px;line-height:1.35;font-style:italic;font-weight:600;color:#6B2B45;">
-                      Hola, {% if invitado.nombres %}{{ invitado.nombres.split.0 }} {{ invitado.ap_paterno }}{% else %}{{ invitado.nombre_completo }}{% endif %}
+                      Hola, {{ invitado.nombre_completo }}
                     </p>
                     <p style="margin:10px 0 0 0;font-size:18px;line-height:1.5;">
                       Con mucha ilusión, {{ nombre_quinceanera }} y su familia te invitan a celebrar sus quince años.
