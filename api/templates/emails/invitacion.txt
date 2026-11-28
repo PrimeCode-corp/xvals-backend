@@ -3,11 +3,6 @@
 Hola, {% if invitado.nombres %}{{ invitado.nombres.split.0 }} {{ invitado.ap_paterno }}{% else %}{{ invitado.nombre_completo }}{% endif %}
 
 Con mucha ilusión, {{ nombre_quinceanera }} y su familia te invitan a celebrar sus quince años. Tu presencia hará de esa noche un cuento inolvidable.
-{% if evento.fecha %}
-Cuándo: {{ evento.fecha|date:"l j \d\e F \d\e Y"|capfirst }}{% if evento.hora %} · {{ evento.hora|time:"g:i A" }}{% endif %}{% endif %}{% if evento.lugar_nombre %}
-Dónde: {{ evento.lugar_nombre }}{% if evento.lugar_direccion %} — {{ evento.lugar_direccion }}{% endif %}{% if evento.lugar_maps_url %}
-Cómo llegar: {{ evento.lugar_maps_url }}{% endif %}{% endif %}{% if evento.codigo_vestimenta %}
-Vestimenta: {{ evento.codigo_vestimenta }}{% endif %}
 
 Abre tu invitación y confirma tu asistencia:
 {{ enlace_confirmacion }}
