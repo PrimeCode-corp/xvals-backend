@@ -1,7 +1,7 @@
 {% comment %}
   Correo de invitación · XVals (lo renderiza Django al enviar: mailtrap_service.construir_contenido_invitacion).
 
-  Asunto:   ✨ {{ nombre_quinceanera }} te invita a sus XV años
+  Asunto:   {{ nombre_quinceanera }} 👑 te invita a sus XV años ✨
   Contexto: invitado (nombres, ap_paterno, nombre_completo), nombre_quinceanera, enlace_confirmacion,
             imagen_cabecera (settings.CORREO_IMAGEN_CABECERA_URL).
   Sin datos del evento (fecha, lugar, vestimenta): el correo solo lleva a abrir la invitación,
@@ -9,6 +9,8 @@
   Imagen:   correo-cabecera.jpg (1120×640, se muestra a 542 px: nítida en pantallas retina). Súbanla a un
             hosting público y pongan su URL en CORREO_IMAGEN_CABECERA_URL. Trae un botón "Confirmar asistencia"
             dibujado, por eso toda la imagen va dentro de un enlace a enlace_confirmacion.
+  Título:   el nombre de la quinceañera siempre en una línea: el tamaño (nombre_px / nombre_px_movil) lo
+            calcula mailtrap_service.tamano_nombre según su largo, y white-space:nowrap evita el salto.
   Nombres:  solo el primero (`nombres.split.0`): "Jhosep Marcelo" + "Gómez" → "Hola, Jhosep Gómez".
   Estilo:   el de la invitación (rosa, frambuesa y oro; Pinyon Script, Cinzel y Cormorant Garamond).
             Los clientes que no cargan fuentes web (Gmail, Outlook) usan Georgia: el diseño se mantiene.
@@ -27,7 +29,7 @@
     a { color: #8E2A55; }
     @media (max-width: 600px) {
       .contenido { padding-left: 22px !important; padding-right: 22px !important; }
-      .nombre { font-size: 36px !important; }
+      .nombre { font-size: {{ nombre_px_movil }}px !important; }
       .boton a { display: block !important; }
     }
   </style>
@@ -70,7 +72,7 @@
                     <p style="margin:0;font-family:Cinzel,Georgia,'Times New Roman',serif;font-size:12px;font-weight:700;letter-spacing:5px;color:#8A5A12;">
                       MIS XV AÑOS
                     </p>
-                    <h1 class="nombre" style="margin:4px 0 0 0;font-family:'Pinyon Script',Georgia,'Times New Roman',serif;font-weight:400;font-size:42px;line-height:1.15;color:#8E2A55;">
+                    <h1 class="nombre" style="margin:4px 0 0 0;font-family:'Pinyon Script',Georgia,'Times New Roman',serif;font-weight:400;font-size:{{ nombre_px }}px;line-height:1.15;color:#8E2A55;white-space:nowrap;">
                       {{ nombre_quinceanera }}
                     </h1>
                     <p style="margin:2px 0 0 0;font-size:16px;line-height:1;color:#B8862F;letter-spacing:10px;">&#10022;&nbsp;&#10087;&nbsp;&#10022;</p>

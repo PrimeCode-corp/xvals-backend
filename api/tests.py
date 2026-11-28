@@ -123,15 +123,28 @@ class MailtrapServiceTests(TestCase):
         body = mock_post.call_args.kwargs["json"]
         self.assertEqual(body["to"][0]["email"], "juan@example.com")
         self.assertIn(f"https://xvals.test/i/{self.invitado.token}", body["html"])
-        self.assertEqual(body["subject"], "✨ Tamara Sangama Juruntu te invita a sus XV años")
+        self.assertEqual(body["subject"], "Amanda Claribel 👑 te invita a sus XV años ✨")
         self.assertIn("Hola, Juan Perez", body["html"])
         self.assertIn("ABRIR MI INVITACIÓN", body["html"])
         self.assertIn("Hola, Juan Perez", body["text"])
+        self.assertIn("white-space:nowrap", body["html"])
 
         envio = Envio.objects.get()
         self.assertEqual(envio.canal, Canal.CORREO)
         self.assertEqual(envio.estado, EstadoEnvio.ENVIADO)
         self.assertEqual(envio.proveedor_id, "abc-123")
+
+    def test_nombre_de_la_quinceanera_en_una_linea(self):
+        from api.services.mailtrap_service import tamano_nombre, ANCHO_TITULO_PX, ANCHO_TITULO_MOVIL_PX
+        corto, _ = tamano_nombre("Amanda")
+        self.assertEqual(corto, 42)  # nombres cortos: tamaño máximo
+        for nombre in ("Amanda", "Tamara Sangama Juruntu", "María de los Ángeles Fernández Quispe"):
+            escritorio, movil = tamano_nombre(nombre)
+            # con el ancho de letra estimado, el nombre entra en el ancho disponible
+            self.assertLessEqual(len(nombre) * 0.52 * escritorio, ANCHO_TITULO_PX)
+            self.assertLessEqual(len(nombre) * 0.52 * movil, ANCHO_TITULO_MOVIL_PX)
+        self.assertLess(tamano_nombre("Tamara Sangama Juruntu")[0], 42)
+
 
     @patch("api.services.mailtrap_service.requests.post")
     def test_error_de_mailtrap(self, mock_post):

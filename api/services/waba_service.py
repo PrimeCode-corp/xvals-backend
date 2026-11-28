@@ -124,7 +124,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
         "Content-Type": "application/json"
     }
     
-    nombre_quinceanera = invitado.evento.nombre_quinceanera if (invitado.evento and invitado.evento.nombre_quinceanera) else "Tamara Sangama Juruntu"
+    nombre_quinceanera = invitado.evento.nombre_quinceanera if (invitado.evento and invitado.evento.nombre_quinceanera) else "Amanda Claribel"
     enlace_confirmacion = f"{base_url}/i/{invitado.token}"
     
     cuerpo_texto = (

@@ -273,7 +273,7 @@ class InvitadoByTokenView(APIView):
             "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
             "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True).data,
             "evento": {
-                "nombre_quinceanera": evento.nombre_quinceanera if evento else "Tamara Sangama Juruntu",
+                "nombre_quinceanera": evento.nombre_quinceanera if evento else "Amanda Claribel",
                 "fecha": evento.fecha if evento else None,
                 "hora": str(evento.hora) if evento and evento.hora else None,
                 "lugar_nombre": evento.lugar_nombre if evento else "Local Principal",

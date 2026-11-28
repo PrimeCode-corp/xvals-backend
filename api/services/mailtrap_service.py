@@ -23,7 +23,7 @@ from api.models import ConfiguracionCorreo, Envio, EstadoEnvio, Canal
 
 MAILTRAP_SEND_URL = "https://send.api.mailtrap.io/api/send"
 MAILTRAP_SANDBOX_URL = "https://sandbox.api.mailtrap.io/api/send/{inbox_id}"
-NOMBRE_QUINCEANERA_DEFECTO = "Tamara Sangama Juruntu"
+NOMBRE_QUINCEANERA_DEFECTO = "Amanda Claribel"
 REMITENTE_DEFECTO = "XVals Invitaciones"
 
 
@@ -131,6 +131,27 @@ def _registrar_fallo(invitado, destino: str, codigo: str, detalle: str) -> dict:
     return {"success": False, "envio_id": envio.id, "error": detalle, "code": codigo}
 
 
+# Ancho útil del título en el correo (tarjeta de 542 px menos márgenes) y en un celular de 320 px
+ANCHO_TITULO_PX = 470
+ANCHO_TITULO_MOVIL_PX = 250
+# Ancho promedio de una letra en "em". Pinyon Script es angosta, pero si el cliente no carga la fuente
+# usa Georgia, que es más ancha: con 0.52 cabe en una línea con cualquiera de las dos.
+ANCHO_LETRA_EM = 0.52
+
+
+def tamano_nombre(nombre: str) -> tuple[int, int]:
+    """
+    Tamaño (px) del nombre de la quinceañera para que siempre quepa en UNA línea:
+    (escritorio, celular). Los correos no admiten JavaScript ni CSS de "ajustar al ancho",
+    así que se calcula aquí según la cantidad de letras.
+    """
+    letras = max(len((nombre or "").strip()), 1)
+    escritorio = int(ANCHO_TITULO_PX / (ANCHO_LETRA_EM * letras))
+    movil = int(ANCHO_TITULO_MOVIL_PX / (ANCHO_LETRA_EM * letras))
+    # Mínimos bajos para que incluso un nombre muy largo quepa (hasta ~45 letras)
+    return max(14, min(42, escritorio)), max(11, min(36, movil))
+
+
 def construir_contenido_invitacion(invitado, base_url: str) -> dict:
     """Arma asunto, HTML y texto plano de la invitación (plantillas emails/invitacion.*)."""
     evento = invitado.evento
@@ -141,8 +162,9 @@ def construir_contenido_invitacion(invitado, base_url: str) -> dict:
         "enlace_confirmacion": f"{base_url.rstrip('/')}/i/{invitado.token}",
         "imagen_cabecera": settings.CORREO_IMAGEN_CABECERA_URL,
     }
+    contexto["nombre_px"], contexto["nombre_px_movil"] = tamano_nombre(contexto["nombre_quinceanera"])
     return {
-        "subject": f"✨ {contexto['nombre_quinceanera']} te invita a sus XV años",
+        "subject": f"{contexto['nombre_quinceanera']} 👑 te invita a sus XV años ✨",
         "html": render_to_string("emails/invitacion.html", contexto),
         "text": render_to_string("emails/invitacion.txt", contexto),
     }
