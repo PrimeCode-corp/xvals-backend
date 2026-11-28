@@ -2,15 +2,15 @@ from django.conf import settings
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
 
-from api.services.auth_service import TokenInvalido, validar_access_token
+from api.services.auth_service import TokenInvalido, validar_token
 
 
 class BearerTokenAuthentication(BaseAuthentication):
     """
-    Access token del panel (JWT HS256) en `Authorization: Bearer <access_token>`.
-    `request.auth` queda con el payload del JWT (incluye `sid`, la sesión).
-    Sin `PANEL_REQUIERE_AUTH`, un token no válido (p. ej. el `mock-token` del login emulado
-    del panel) se ignora en lugar de responder 401.
+    `Authorization: Bearer <token>`: access token de un usuario del panel (login) o de un
+    cliente de la API (AUTH TOKEN + SECRET TOKEN canjeados en `/api/auth/token`).
+    `request.auth` queda con el payload del JWT (`type` = "access" o "cliente").
+    Solo con `API_REQUIERE_TOKEN=False` (desarrollo) un token no válido se ignora.
     """
     keyword = "Bearer"
 
@@ -21,9 +21,9 @@ class BearerTokenAuthentication(BaseAuthentication):
         try:
             if len(partes) != 2:
                 raise TokenInvalido("Cabecera Authorization mal formada.")
-            return validar_access_token(partes[1].decode())
+            return validar_token(partes[1].decode())
         except (TokenInvalido, UnicodeError) as exc:
-            if getattr(settings, "PANEL_REQUIERE_AUTH", False):
+            if getattr(settings, "API_REQUIERE_TOKEN", True):
                 raise AuthenticationFailed(str(exc))
             return None
 

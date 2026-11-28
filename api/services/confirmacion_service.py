@@ -9,7 +9,7 @@ from datetime import date
 from django.db import transaction
 from django.utils import timezone
 
-from api.models import Invitado, Pase, EstadoInvitado
+from api.models import Invitado, Pase, EstadoInvitado, Tutor
 
 
 def calcular_edad(fecha_nacimiento, hoy=None):
@@ -49,10 +49,12 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
     invitado.fecha_nacimiento = datos["fecha_nacimiento"]
     invitado.edad = calcular_edad(datos["fecha_nacimiento"])
     invitado.restricciones_alimentarias = (datos.get("restricciones_alimentarias") or "").strip()
-    if not invitado.consentimiento:
-        invitado.consentimiento = True
-        invitado.consentimiento_en = ahora
     invitado.save()
+    tutor, _ = Tutor.objects.get_or_create(invitado=invitado)
+    if not tutor.consentimiento:
+        tutor.consentimiento = True
+        tutor.consentimiento_en = ahora
+        tutor.save(update_fields=["consentimiento", "consentimiento_en"])
 
     # Pase 1: titular
     Pase.objects.update_or_create(

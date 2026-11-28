@@ -189,12 +189,7 @@ class Invitado(models.Model):
     mensaje_para_quinceanera = models.TextField(blank=True)
     respondido_en = models.DateTimeField(null=True, blank=True)
 
-    consentimiento = models.BooleanField(default=False)
-    consentimiento_en = models.DateTimeField(null=True, blank=True)
-    # Consentimiento de madre, padre o tutor para menores de 14 (Ley 29733)
-    tutor_parentesco = models.CharField(max_length=12, choices=ParentescoTutor.choices, blank=True)
-    tutor_nombre = models.CharField(max_length=80, blank=True)
-    tutor_dni = models.CharField(max_length=8, blank=True)
+    # El consentimiento (Ley 29733) y los datos del tutor están en `Tutor` (1 a 1: `invitado.tutor`)
 
     activa = models.BooleanField(default=True, help_text="False = invitación anulada (el enlace responde 404)")
     vence = models.DateTimeField(
@@ -225,6 +220,36 @@ class Invitado(models.Model):
     def dni(self) -> str:
         """Compatibilidad: el documento solo si es un DNI."""
         return self.documento if self.tipo_doc == TipoDocumento.DNI else ""
+
+    @property
+    def tutor_o_none(self):
+        """El registro `Tutor` del invitado, o None si todavía no respondió."""
+        try:
+            return self.tutor
+        except Tutor.DoesNotExist:
+            return None
+
+
+class Tutor(models.Model):
+    """
+    Consentimiento del tratamiento de datos (Ley 29733), en relación 1 a 1 con `Invitado`.
+    Si el invitado tiene menos de 14 años, también guarda quién da el consentimiento
+    (madre, padre o tutor legal); si es mayor, `dni`, `nombre` y `parentesco` quedan vacíos.
+    """
+    invitado = models.OneToOneField(Invitado, on_delete=models.CASCADE, related_name="tutor")
+    consentimiento = models.BooleanField(default=False)
+    consentimiento_en = models.DateTimeField(null=True, blank=True)
+    dni = models.CharField(max_length=8, blank=True)
+    nombre = models.CharField(max_length=80, blank=True)
+    parentesco = models.CharField(max_length=12, choices=ParentescoTutor.choices, blank=True)
+
+    class Meta:
+        db_table = "tutor"
+        verbose_name = "Tutor / consentimiento"
+        verbose_name_plural = "Tutores / consentimientos"
+
+    def __str__(self):
+        return f"Consentimiento de {self.invitado.nombre_completo}"
 
 
 class Pase(models.Model):
@@ -359,6 +384,29 @@ class SesionPanel(models.Model):
 
     def __str__(self):
         return f"Sesión {self.pk} de {self.usuario}"
+
+
+class ClienteApi(models.Model):
+    """
+    Aplicación que consume la API sin usuario (p. ej. la invitación pública).
+    Canjea su AUTH TOKEN (público) + SECRET TOKEN en `POST /api/auth/token` por un Bearer.
+    El secret solo se guarda como HMAC-SHA256; se muestra una única vez al crearlo.
+    """
+    nombre = models.CharField(max_length=80, unique=True)
+    auth_token = models.CharField(max_length=64, unique=True)
+    secret_hash = models.CharField(max_length=64)
+    activo = models.BooleanField(default=True)
+    creado = models.DateTimeField(auto_now_add=True)
+    ultimo_uso = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "cliente_api"
+        ordering = ["nombre"]
+        verbose_name = "Cliente de la API"
+        verbose_name_plural = "Clientes de la API"
+
+    def __str__(self):
+        return f"{self.nombre} ({'activo' if self.activo else 'revocado'})"
 
 
 class Asistencia(models.TextChoices):

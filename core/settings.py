@@ -169,9 +169,12 @@ CORS_ALLOWED_ORIGINS = [
 CORS_ALLOW_CREDENTIALS = True
 
 
-# Panel de administración: exige sesión (`POST /api/auth/login` → `Authorization: Bearer <token>`).
-# Por defecto se exige cuando DEBUG=False. La invitación pública y el webhook de Meta siempre son públicos.
-PANEL_REQUIERE_AUTH = os.getenv('PANEL_REQUIERE_AUTH', str(not DEBUG)).lower() in ('true', '1', 't')
+# Toda la API exige `Authorization: Bearer <token>`:
+# - panel: login de usuario (`POST /api/auth/login`);
+# - invitación pública y otros sistemas: AUTH TOKEN + SECRET TOKEN (`POST /api/auth/token`).
+# Sin Bearer solo responden: auth/login, auth/token, auth/refresh, salud/ y webhook/whatsapp/.
+# API_REQUIERE_TOKEN=False abre todo (solo para desarrollo). Acepta el nombre viejo PANEL_REQUIERE_AUTH.
+API_REQUIERE_TOKEN = os.getenv('API_REQUIERE_TOKEN', os.getenv('PANEL_REQUIERE_AUTH', 'True')).lower() in ('true', '1', 't')
 
 # Tokens del panel: access token JWT (HS256) firmado con JWT_SECRET + refresh token guardado como HMAC.
 # JWT_SECRET es distinto de SECRET_KEY: cambiarlo cierra todas las sesiones del panel.
@@ -182,6 +185,7 @@ if not JWT_SECRET:
     JWT_SECRET = 'dev-solo-local-' + SECRET_KEY
 JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
 JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
+JWT_CLIENTE_MINUTOS = int(os.getenv('JWT_CLIENTE_MINUTOS', '60'))
 
 # Django REST Framework Configuration
 REST_FRAMEWORK = {
@@ -204,11 +208,17 @@ REST_FRAMEWORK = {
 
 
 # Invitación pública: OTP y permiso firmado
-OTP_VALIDEZ_SEGUNDOS = 10 * 60        # el código vence a los 10 min
+OTP_VALIDEZ_SEGUNDOS = 5 * 60         # sin usar, el código vence a los 5 min (usado, vence al instante)
 OTP_REENVIO_SEGUNDOS = 30             # espera mínima entre envíos
 OTP_MAX_ENVIOS_HORA = 5               # envíos por invitado por hora
 OTP_MAX_INTENTOS = 5                  # intentos fallidos antes de bloquear el código
 PERMISO_INVITACION_SEGUNDOS = 30 * 60 # validez del permiso devuelto tras verificar el OTP
+
+# WhatsApp (API de Prime Code) para el envío del código OTP. Ver WHATSAPP-OTP.md
+WHATSAPP_API_URL = os.getenv('WHATSAPP_API_URL', 'https://api-whatsapp.prime-code.net')
+WHATSAPP_API_KEY = os.getenv('WHATSAPP_API_KEY', '')
+WHATSAPP_INSTANCE = os.getenv('WHATSAPP_INSTANCE', '')
+WHATSAPP_OTP_APP = os.getenv('WHATSAPP_OTP_APP', 'XVals')  # "tu código para ingresar a *XVals*"
 
 # Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
 CATERING_CORREO = os.getenv('CATERING_CORREO', '')

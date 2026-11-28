@@ -21,6 +21,7 @@ from api.views import (
     LoginView,
     LogoutView,
     RefreshView,
+    TokenClienteView,
     InvitacionPublicaView,
     InvitacionOtpView,
     InvitacionOtpVerificarView,
@@ -28,7 +29,7 @@ from api.views import (
 )
 
 urlpatterns = [
-    # Invitación pública (sin sesión; verificación por OTP)
+    # Invitación pública (Bearer de cliente de la API; datos sensibles tras el OTP)
     path('invitacion/<str:token>/', InvitacionPublicaView.as_view(), name='invitacion-publica'),
     path('invitacion/<str:token>/otp/', InvitacionOtpView.as_view(), name='invitacion-otp'),
     path('invitacion/<str:token>/otp/verificar/', InvitacionOtpVerificarView.as_view(), name='invitacion-otp-verificar'),
@@ -38,6 +39,8 @@ urlpatterns = [
     re_path(r'^auth/login/?$', LoginView.as_view(), name='auth-login'),
     re_path(r'^auth/logout/?$', LogoutView.as_view(), name='auth-logout'),
     re_path(r'^auth/refresh/?$', RefreshView.as_view(), name='auth-refresh'),
+    # Clientes sin usuario: AUTH TOKEN + SECRET TOKEN → Bearer
+    re_path(r'^auth/token/?$', TokenClienteView.as_view(), name='auth-token'),
 
     # Estado general
     path('status/', api_status, name='api-status'),

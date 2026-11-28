@@ -6,6 +6,7 @@ import math
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
+from api.permissions import PermisoCliente
 from rest_framework.throttling import ScopedRateThrottle
 from django.contrib.auth import authenticate
 from django.db.models import Value
@@ -192,7 +193,7 @@ class InvitadoListCreateView(APIView):
     """
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        queryset = Invitado.objects.all().order_by('-creado_en')
+        queryset = Invitado.objects.select_related('tutor').prefetch_related('pases').order_by('-creado_en')
         if search:
             queryset = queryset.annotate(
                 nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
@@ -265,7 +266,7 @@ class InvitadoByTokenView(APIView):
             "fecha_nacimiento": invitado.fecha_nacimiento,
             "edad": invitado.edad,
             "restricciones_alimentarias": invitado.restricciones_alimentarias,
-            "consentimiento": invitado.consentimiento,
+            "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
             "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True).data,
             "evento": {
                 "nombre_quinceanera": evento.nombre_quinceanera if evento else "Tamara Sangama Juruntu",
@@ -624,6 +625,25 @@ class LoginView(APIView):
         ))
 
 
+class TokenClienteView(APIView):
+    """
+    `POST /api/auth/token` con {auth_token, secret_token} → {access_token, token_type: "Bearer", expira_en}.
+    Para clientes sin usuario (invitación pública, otros sistemas).
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request):
+        try:
+            return Response(auth_service.token_cliente(
+                str(request.data.get("auth_token", "")), str(request.data.get("secret_token", "")),
+            ))
+        except auth_service.TokenInvalido as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_401_UNAUTHORIZED)
+
+
 class RefreshView(APIView):
     """`POST /api/auth/refresh` con {refresh_token} → tokens nuevos (el refresh anterior deja de servir)."""
     authentication_classes = []
@@ -657,11 +677,10 @@ class LimiteExcedido(APIException):
 
 class InvitacionPublicaBaseView(APIView):
     """
-    Base de los endpoints públicos: sin autenticación del panel, con límite por IP
-    (`DEFAULT_THROTTLE_RATES["invitacion"]`) y `InvitacionError` → respuesta HTTP.
+    Base de los endpoints de la invitación: exigen un Bearer de cliente de la API (o de usuario),
+    con límite por IP (`DEFAULT_THROTTLE_RATES["invitacion"]`) y `InvitacionError` → respuesta HTTP.
     """
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    permission_classes = [PermisoCliente]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "invitacion"
 
@@ -713,7 +732,12 @@ def _ip_cliente(request):
 
 
 class RespuestaInvitacionView(InvitacionPublicaBaseView):
-    """`POST /api/respuestas/` con `Authorization: Bearer <permiso>`: registra la respuesta."""
+    """
+    `POST /api/respuestas/` con `Authorization: Bearer <permiso>`: registra la respuesta.
+    El Bearer aquí es el permiso firmado que entrega `otp/verificar/` (lo valida la vista).
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
     def post(self, request):
         cabecera = request.META.get("HTTP_AUTHORIZATION", "")

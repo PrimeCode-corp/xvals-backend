@@ -25,7 +25,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import (
-    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado,
+    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
 )
 from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, enviar_correo_simple
 from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba
@@ -156,12 +156,12 @@ def _destino(invitado: Invitado, canal: str) -> str:
     return (invitado.telefono if canal == Canal.WHATSAPP else invitado.correo or "").strip()
 
 
-def _enviar_codigo(invitado: Invitado, canal: str, codigo: str) -> dict:
+def _enviar_codigo(invitado: Invitado, canal: str, codigo: str, expira) -> dict:
     if canal == Canal.WHATSAPP:
-        return enviar_codigo_otp_waba(invitado, codigo)
+        return enviar_codigo_otp_waba(invitado, codigo, expira)
     contexto = {
         "codigo": codigo,
-        "minutos": _cfg("OTP_VALIDEZ_SEGUNDOS", 600) // 60,
+        "minutos": max(1, _cfg("OTP_VALIDEZ_SEGUNDOS", 300) // 60),
         "nombres": invitado.nombres,
         "nombre_quinceanera": (invitado.evento.nombre_quinceanera if invitado.evento else None)
         or NOMBRE_QUINCEANERA_DEFECTO,
@@ -186,7 +186,7 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
 
     ahora = timezone.now()
     espera_min = _cfg("OTP_REENVIO_SEGUNDOS", 30)
-    validez = _cfg("OTP_VALIDEZ_SEGUNDOS", 600)
+    validez = _cfg("OTP_VALIDEZ_SEGUNDOS", 300)
     max_hora = _cfg("OTP_MAX_ENVIOS_HORA", 5)
 
     with transaction.atomic():
@@ -217,16 +217,13 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
             expira=ahora + timedelta(seconds=validez),
         )
 
-    resultado = _enviar_codigo(invitado, canal, codigo)
+    resultado = _enviar_codigo(invitado, canal, codigo, registro.expira)
     if not resultado.get("success"):
+        # Nunca se registra el código en los logs
         logger.warning("No se pudo enviar el OTP (invitado %s, %s): %s", invitado.pk, canal, resultado.get("error"))
-        if settings.DEBUG:
-            # Solo en desarrollo: permite probar el flujo sin WABA/Mailtrap configurados
-            logger.warning("[DEBUG] OTP del invitado %s por %s: %s", invitado.pk, canal, codigo)
-        else:
-            registro.usado = True
-            registro.save(update_fields=["usado"])
-            raise InvitacionError(502, {"error": "No pudimos enviar el código. Inténtalo con el otro medio."})
+        registro.usado = True
+        registro.save(update_fields=["usado"])
+        raise InvitacionError(502, {"error": "No pudimos enviar el código. Inténtalo con el otro medio."})
 
     return {"reenviar_en": espera_min, "expira_en": validez}
 
@@ -345,12 +342,18 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
             for campo in ("nombres", "ap_paterno", "ap_materno"):
                 if datos.get(campo):
                     setattr(invitado, campo, datos[campo])
-            invitado.consentimiento = True
-            invitado.consentimiento_en = ahora
-            invitado.tutor_parentesco = datos.get("tutor_parentesco", "")
-            invitado.tutor_nombre = datos.get("tutor_nombre", "")
-            invitado.tutor_dni = datos.get("tutor_dni", "")
             invitado.save()
+            # Consentimiento (Ley 29733) en la tabla 1 a 1 `tutor`; datos del tutor solo si es menor de 14
+            Tutor.objects.update_or_create(
+                invitado=invitado,
+                defaults={
+                    "consentimiento": True,
+                    "consentimiento_en": ahora,
+                    "parentesco": datos.get("tutor_parentesco", ""),
+                    "nombre": datos.get("tutor_nombre", ""),
+                    "dni": datos.get("tutor_dni", ""),
+                },
+            )
             Pase.objects.update_or_create(
                 invitado=invitado, numero=1,
                 defaults={

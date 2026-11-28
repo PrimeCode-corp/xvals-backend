@@ -9,7 +9,7 @@ from api.services.confirmacion_service import calcular_edad
 from api.services.mailtrap_service import enviar_invitacion_correo
 
 
-@override_settings(PANEL_REQUIERE_AUTH=False)
+@override_settings(API_REQUIERE_TOKEN=False)
 class ConfirmacionInvitadoTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -39,8 +39,8 @@ class ConfirmacionInvitadoTests(TestCase):
         self.assertEqual(self.invitado.pases_confirmados, 2)
         self.assertEqual(self.invitado.dni, "12345678")  # el que cargó el anfitrión
         self.assertEqual(self.invitado.edad, calcular_edad(date(1990, 5, 20)))
-        self.assertTrue(self.invitado.consentimiento)
-        self.assertIsNotNone(self.invitado.consentimiento_en)
+        self.assertTrue(self.invitado.tutor.consentimiento)
+        self.assertIsNotNone(self.invitado.tutor.consentimiento_en)
 
         pases = list(self.invitado.pases.order_by("numero"))
         self.assertEqual(len(pases), 2)
@@ -75,7 +75,7 @@ class ConfirmacionInvitadoTests(TestCase):
 
     def test_panel_registra_y_edita_dni(self):
         res = self.client.post("/api/invitados/", {"nombre_completo": "Rosa Diaz", "telefono": "987654321",
-                                                   "dni": "45678912"}, format="json")
+                                                   "correo": "rosa@correo.com", "dni": "45678912"}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual((res.data["dni"], res.data["tipo_doc"]), ("45678912", "DNI"))
         res = self.client.post("/api/invitados/", {"nombre_completo": "X", "dni": "123"}, format="json")
@@ -158,7 +158,7 @@ class MailtrapServiceTests(TestCase):
     MAILTRAP_USE_SANDBOX=True,
     MAILTRAP_INBOX_ID="111",
 )
-@override_settings(PANEL_REQUIERE_AUTH=False)
+@override_settings(API_REQUIERE_TOKEN=False)
 class ConfiguracionCorreoTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -231,12 +231,12 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from api.models import CodigoVerificacion, Pase, RespuestaInvitado
-from api.services import invitacion_service
+from api.services import auth_service, invitacion_service
 
 OTP_FIJO = "123456"
 
 
-@override_settings(PANEL_REQUIERE_AUTH=True, CATERING_CORREO="")
+@override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
 @patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
@@ -251,6 +251,10 @@ class InvitacionPublicaTests(TestCase):
             correo="maria@correo.com", documento="45678912", pases_asignados=3,
         )
         self.base = f"/api/invitacion/{self.invitado.token}/"
+        # Toda petición lleva Bearer: la invitación usa el de un cliente de la API
+        _, auth, secret = auth_service.crear_cliente("invitacion")
+        bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
 
     def verificar(self, canal="whatsapp"):
         self.assertEqual(self.client.post(self.base + "otp/", {"canal": canal}, format="json").status_code, 200)
@@ -260,7 +264,8 @@ class InvitacionPublicaTests(TestCase):
 
     def responder(self, permiso, **datos):
         cuerpo = {"codigo": self.invitado.token, **datos}
-        return self.client.post("/api/respuestas/", cuerpo, format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
+        # Cliente aparte: en /respuestas/ el único Bearer es el permiso del OTP
+        return APIClient().post("/api/respuestas/", cuerpo, format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
 
     def test_get_publico_sin_datos_sensibles(self, *mocks):
         res = self.client.get(self.base)
@@ -282,7 +287,7 @@ class InvitacionPublicaTests(TestCase):
 
     def test_otp_hasheado_y_reenvio_429(self, *mocks):
         res = self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 600})
+        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 300})
         self.assertNotEqual(CodigoVerificacion.objects.get().hash, OTP_FIJO)
         res = self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
         self.assertEqual(res.status_code, 429)
@@ -324,7 +329,7 @@ class InvitacionPublicaTests(TestCase):
         self.assertEqual(self.responder("falso", asistencia="no").status_code, 401)
         otro = Invitado.objects.create(nombres="Otro", telefono="+51911111111")
         permiso = self.verificar()["token"]
-        res = self.client.post("/api/respuestas/", {"codigo": otro.token, "asistencia": "no"}, format="json",
+        res = APIClient().post("/api/respuestas/", {"codigo": otro.token, "asistencia": "no"}, format="json",
                                HTTP_AUTHORIZATION=f"Bearer {permiso}")
         self.assertEqual(res.status_code, 401)
 
@@ -373,18 +378,42 @@ class InvitacionPublicaTests(TestCase):
                              tutor_parentesco="Madre", tutor_nombre="Rosa Gómez", tutor_dni="12345678")
         self.assertEqual(res.status_code, 201, res.data)
         self.invitado.refresh_from_db()
-        self.assertEqual((self.invitado.tutor_parentesco, self.invitado.tutor_dni), ("Madre", "12345678"))
+        tutor = self.invitado.tutor
+        self.assertEqual((tutor.parentesco, tutor.nombre, tutor.dni), ("Madre", "Rosa Gómez", "12345678"))
+        self.assertTrue(tutor.consentimiento)
 
     def test_panel_protegido(self, *mocks):
+        # El Bearer de cliente no alcanza para el panel (403); sin Bearer, 401
+        self.assertEqual(self.client.get("/api/invitados/").status_code, 403)
+        self.assertEqual(self.client.get(f"/api/invitados/token/{self.invitado.token}/").status_code, 403)
+        self.client.credentials()
         self.assertEqual(self.client.get("/api/invitados/").status_code, 401)
-        self.assertEqual(self.client.get(f"/api/invitados/token/{self.invitado.token}/").status_code, 401)
+
+    def test_invitacion_sin_bearer_401(self, *mocks):
+        self.client.credentials()
+        self.assertEqual(self.client.get(self.base).status_code, 401)
+        self.assertEqual(self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json").status_code, 401)
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer inventado")
+        self.assertEqual(self.client.get(self.base).status_code, 401)
+
+    def test_otp_usado_no_sirve_otra_vez(self, *mocks):
+        self.verificar()
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.assertEqual(res.status_code, 410)
+
+    def test_respuesta_guarda_consentimiento_en_tutor(self, *mocks):
+        permiso = self.verificar()["token"]
+        self.responder(permiso, asistencia="si", edad="25", ap_materno="Gómez", consentimiento="on")
+        tutor = self.invitado.tutor
+        self.assertTrue(tutor.consentimiento)
+        self.assertEqual((tutor.dni, tutor.nombre, tutor.parentesco), ("", "", ""))
 
     def test_enmascarado(self, *mocks):
         self.assertEqual(invitacion_service.enmascarar_correo("maria.perez@correo.com"), "ma*********@correo.com")
         self.assertIsNone(invitacion_service.enmascarar_correo(""))
 
 
-@override_settings(PANEL_REQUIERE_AUTH=True)
+@override_settings(API_REQUIERE_TOKEN=True)
 class LoginPanelTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -405,7 +434,7 @@ class LoginPanelTests(TestCase):
     def test_token_desconocido(self):
         self.client.credentials(HTTP_AUTHORIZATION="Bearer mock-token")
         self.assertEqual(self.client.get("/api/invitados/").status_code, 401)
-        with self.settings(PANEL_REQUIERE_AUTH=False):
+        with self.settings(API_REQUIERE_TOKEN=False):
             # Login emulado del panel: el token falso no debe cerrar la sesión
             self.assertEqual(self.client.get("/api/invitados/").status_code, 200)
 
@@ -456,3 +485,87 @@ class LoginPanelTests(TestCase):
         self.client.credentials()
         res = self.client.post("/api/auth/refresh", {"refresh_token": nuevo["refresh_token"]}, format="json")
         self.assertEqual(res.status_code, 401)
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class ClienteApiTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.cliente, self.auth, self.secret = auth_service.crear_cliente("invitacion")
+        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+
+    def test_canje_y_secret_hasheado(self):
+        from api.models import ClienteApi
+        res = self.client.post("/api/auth/token", {"auth_token": self.auth, "secret_token": self.secret}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["token_type"], "Bearer")
+        self.assertNotIn(self.secret, str(ClienteApi.objects.values()))
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
+        self.assertEqual(self.client.get(f"/api/invitacion/{self.inv.token}/").status_code, 200)
+
+    def test_secret_incorrecto_y_revocado(self):
+        res = self.client.post("/api/auth/token", {"auth_token": self.auth, "secret_token": "malo"}, format="json")
+        self.assertEqual(res.status_code, 401)
+        bearer = self.client.post("/api/auth/token", {"auth_token": self.auth, "secret_token": self.secret},
+                                  format="json").data["access_token"]
+        self.cliente.activo = False
+        self.cliente.save()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer}")
+        self.assertEqual(self.client.get(f"/api/invitacion/{self.inv.token}/").status_code, 401)
+
+    def test_rutas_abiertas_sin_bearer(self):
+        self.assertEqual(self.client.get("/api/salud/").status_code, 200)
+        self.assertEqual(self.client.get("/api/status/").status_code, 401)
+
+
+@override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
+                   WHATSAPP_INSTANCE="inst123", WHATSAPP_OTP_APP="XVals")
+class WhatsAppOtpTests(TestCase):
+    @patch("api.services.waba_service.requests.post")
+    def test_envia_por_api_prime_code(self, mock_post):
+        import json as _json
+        from api.services.waba_service import enviar_codigo_otp_waba
+        mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}, "status": "PENDING"})
+        inv = Invitado(nombres="Ana", telefono="+51901981127")
+        res = enviar_codigo_otp_waba(inv, "735581", timezone.now() + timedelta(minutes=5))
+
+        self.assertEqual(res, {"success": True, "wamid": "ABC"})
+        self.assertEqual(mock_post.call_args.args[0], "https://api-whatsapp.test/message/sendText/inst123")
+        self.assertEqual(mock_post.call_args.kwargs["headers"]["apiKey"], "clave")
+        body = _json.loads(mock_post.call_args.kwargs["data"].decode("utf-8"))
+        self.assertEqual(body["number"], "51901981127")
+        self.assertIn("*735581*", body["text"])
+        self.assertIn("Vence en *5 minutos*", body["text"])
+        self.assertIn("*XVals*", body["text"])
+
+    @patch("api.services.waba_service.requests.post")
+    def test_error_de_la_api(self, mock_post):
+        from api.services.waba_service import enviar_codigo_otp_waba
+        mock_post.return_value = MagicMock(
+            status_code=400, json=lambda: {"status": 400, "error": "Bad Request", "response": {"message": ["no existe"]}})
+        res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now() + timedelta(minutes=5))
+        self.assertEqual((res["success"], res["code"], res["error"]), (False, "400", "no existe"))
+
+    @override_settings(WHATSAPP_API_KEY="")
+    def test_sin_configurar(self):
+        from api.services.waba_service import enviar_codigo_otp_waba
+        res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now())
+        self.assertEqual(res["code"], "CONFIG_MISSING")
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class ObligatoriosTests(TestCase):
+    def test_registro_exige_campos(self):
+        res = APIClient().post("/api/invitados/", {"nombres": "Ana"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        for campo in ("ap_paterno", "documento", "correo", "telefono"):
+            self.assertIn(campo, res.data)
+
+    def test_editar_no_deja_vaciar(self):
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="a@b.com", telefono="+51900000000",
+                                      documento="12345678")
+        res = APIClient().patch(f"/api/invitados/{inv.pk}/", {"correo": "", "dni": ""}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("correo", res.data)
+        self.assertIn("dni", res.data)

@@ -4,7 +4,8 @@ from datetime import date
 from rest_framework import serializers
 from api.models import (
     ConfiguracionWABA, ConfiguracionCorreo, Evento, Invitado, Envio, Pase, MensajeChat,
-    EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TipoDocumento, ParentescoTutor, Asistencia,
+    EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
+    Tutor,
     separar_nombre_completo,
 )
 from api.services.waba_service import normalizar_telefono_e164
@@ -193,14 +194,39 @@ class EventoSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class TutorSerializer(serializers.ModelSerializer):
+    """Consentimiento (Ley 29733) y datos del tutor; lo llena la invitación, el panel solo lo lee."""
+
+    class Meta:
+        model = Tutor
+        fields = ['consentimiento', 'consentimiento_en', 'dni', 'nombre', 'parentesco']
+        read_only_fields = fields
+
+
+# Obligatorios al registrar (y no se pueden dejar vacíos al editar). La clave es el campo del error.
+CAMPOS_OBLIGATORIOS = {
+    'nombres': 'Ingresa los nombres.',
+    'ap_paterno': 'Ingresa el apellido paterno.',
+    'documento': 'Ingresa el DNI.',
+    'correo': 'Ingresa el correo electrónico.',
+    'telefono': 'Ingresa el celular.',
+}
+
+
 class InvitadoSerializer(serializers.ModelSerializer):
     """
-    Invitado para el panel. `nombre_completo` y `dni` se mantienen por compatibilidad:
+    Invitado para el panel. Obligatorios: nombres, ap_paterno, DNI (`dni` o `documento`),
+    correo y telefono. `nombre_completo` y `dni` se mantienen por compatibilidad:
     al escribir `nombre_completo` (sin `nombres`) se separa en nombres y apellidos;
     `dni` equivale a `tipo_doc="DNI"` + `documento`.
+    El consentimiento está en `tutor` (tabla 1 a 1); `consentimiento` y `consentimiento_en`
+    se repiten arriba (solo lectura) por compatibilidad.
     """
     nombre_completo = serializers.CharField(max_length=150, required=False)
     dni = serializers.CharField(max_length=8, required=False, allow_blank=True)
+    tutor = serializers.SerializerMethodField(read_only=True)
+    consentimiento = serializers.SerializerMethodField(read_only=True)
+    consentimiento_en = serializers.SerializerMethodField(read_only=True)
     enlace_invitacion = serializers.SerializerMethodField(read_only=True)
     ultimo_envio = serializers.SerializerMethodField(read_only=True)
     ultimo_envio_correo = serializers.SerializerMethodField(read_only=True)
@@ -231,9 +257,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'restricciones_alimentarias',
             'mensaje_para_quinceanera',
             'respondido_en',
-            'tutor_parentesco',
-            'tutor_nombre',
-            'tutor_dni',
+            'tutor',
             'activa',
             'vence',
             'pases',
@@ -244,11 +268,20 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'ultimo_envio_correo',
             'creado_en',
         ]
-        read_only_fields = [
-            'token', 'creado_en', 'consentimiento_en', 'respondido_en',
-            'tutor_parentesco', 'tutor_nombre', 'tutor_dni',
-        ]
+        read_only_fields = ['token', 'creado_en', 'respondido_en']
         extra_kwargs = {'nombres': {'required': False}}
+
+    def get_tutor(self, obj):
+        tutor = obj.tutor_o_none
+        return TutorSerializer(tutor).data if tutor else None
+
+    def get_consentimiento(self, obj):
+        tutor = obj.tutor_o_none
+        return bool(tutor and tutor.consentimiento)
+
+    def get_consentimiento_en(self, obj):
+        tutor = obj.tutor_o_none
+        return tutor.consentimiento_en if tutor else None
 
     def validate_dni(self, value):
         return _validar_dni(value)
@@ -266,8 +299,20 @@ class InvitadoSerializer(serializers.ModelSerializer):
         if dni is not None and 'documento' not in attrs and not conserva_otro_doc:
             attrs['tipo_doc'], attrs['documento'] = TipoDocumento.DNI, dni
 
-        if self.instance is None and not (attrs.get('nombres') or '').strip():
-            raise serializers.ValidationError({'nombres': 'Ingresa el nombre del invitado.'})
+        # Obligatorios: al crear deben venir; al editar, si vienen, no pueden quedar vacíos.
+        # El error del documento sale como `dni` si así lo envió el panel.
+        errores = {}
+        for campo, mensaje in CAMPOS_OBLIGATORIOS.items():
+            if self.instance is not None and campo not in attrs:
+                continue
+            if not str(attrs.get(campo) or '').strip():
+                clave = 'dni' if campo == 'documento' and dni is not None else campo
+                if campo in ('nombres', 'ap_paterno') and completo is not None and not self.initial_data.get(campo):
+                    clave = 'nombre_completo'
+                    mensaje = 'Ingresa nombres y apellido paterno.'
+                errores[clave] = mensaje
+        if errores:
+            raise serializers.ValidationError(errores)
 
         if 'documento' in attrs or 'tipo_doc' in attrs:
             tipo = attrs.get('tipo_doc', self.instance.tipo_doc if self.instance else TipoDocumento.DNI)
@@ -277,7 +322,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
                 if not re.match(patron, documento):
                     mensaje = ("El DNI debe tener 8 dígitos." if tipo == TipoDocumento.DNI
                                else "El documento debe tener de 6 a 15 letras o números.")
-                    raise serializers.ValidationError({'documento': mensaje})
+                    raise serializers.ValidationError({'dni' if dni is not None else 'documento': mensaje})
             attrs['documento'] = documento
         return attrs
 
@@ -298,6 +343,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
     def validate_telefono(self, value):
         if value:
             norm = normalizar_telefono_e164(value)
+            if not re.match(TELEFONO_E164, norm):
+                raise serializers.ValidationError("Número de celular no válido.")
             return norm
         return value
 
