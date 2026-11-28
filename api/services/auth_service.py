@@ -126,34 +126,49 @@ def validar_access_token(token: str):
 # --------------------------------------------------------------------------- Clientes de la API
 
 PREFIJO_AUTH = "xva_"   # AUTH TOKEN (público, identifica al cliente)
-PREFIJO_SECRET = "xvs_"  # SECRET TOKEN (privado, solo se guarda su HMAC)
+PREFIJO_SECRET = "xvs_"  # SECRET TOKEN (privado, solo se guarda su hash)
 
 
-def crear_cliente(nombre: str) -> tuple[ClienteApi, str, str]:
+def hash_secret(secret_token: str) -> str:
+    """
+    SHA-256 del SECRET TOKEN. No depende de JWT_SECRET: un cliente creado en cualquier entorno
+    sirve en todos, y cambiar JWT_SECRET no invalida los secrets. (El secret es aleatorio de
+    48 bytes, así que no necesita sal.)
+    """
+    return hashlib.sha256(secret_token.encode()).hexdigest()
+
+
+def crear_cliente(nombre: str, acceso: str = "invitacion") -> tuple[ClienteApi, str, str]:
     """Crea un cliente y devuelve (cliente, auth_token, secret_token). El secret no se puede volver a ver."""
     auth_token = PREFIJO_AUTH + secrets.token_urlsafe(24)
     secret_token = PREFIJO_SECRET + secrets.token_urlsafe(48)
-    cliente = ClienteApi.objects.create(nombre=nombre, auth_token=auth_token, secret_hash=hash_refresh(secret_token))
+    cliente = ClienteApi.objects.create(
+        nombre=nombre, acceso=acceso, auth_token=auth_token, secret_hash=hash_secret(secret_token),
+    )
     return cliente, auth_token, secret_token
 
 
 def rotar_secret(cliente: ClienteApi) -> str:
     """Genera un SECRET TOKEN nuevo (el anterior deja de servir) y lo devuelve."""
     secret_token = PREFIJO_SECRET + secrets.token_urlsafe(48)
-    cliente.secret_hash = hash_refresh(secret_token)
+    cliente.secret_hash = hash_secret(secret_token)
     cliente.save(update_fields=["secret_hash"])
     return secret_token
 
 
-def token_cliente(auth_token: str, secret_token: str) -> dict:
-    """Canjea AUTH TOKEN + SECRET TOKEN por un Bearer (JWT `type: cliente`)."""
+def token_cliente(auth_token: str, secret_token: str, vida_segundos: int | None = None) -> dict:
+    """
+    Canjea AUTH TOKEN + SECRET TOKEN por un Bearer (JWT `type: cliente`).
+    `vida_segundos` solo lo usa el comando `cliente_api bearer` (Bearer de larga duración);
+    el endpoint siempre emite `JWT_CLIENTE_MINUTOS`.
+    """
     cliente = ClienteApi.objects.filter(auth_token=auth_token or "", activo=True).first()
-    esperado = cliente.secret_hash if cliente else hash_refresh("no-existe")
-    if not cliente or not hmac.compare_digest(esperado, hash_refresh(secret_token or "")):
+    esperado = cliente.secret_hash if cliente else hash_secret("no-existe")
+    if not cliente or not hmac.compare_digest(esperado, hash_secret(secret_token or "")):
         raise TokenInvalido("AUTH TOKEN o SECRET TOKEN incorrectos.")
     ClienteApi.objects.filter(pk=cliente.pk).update(ultimo_uso=timezone.now())
 
-    vida = int(settings.JWT_CLIENTE_MINUTOS) * 60
+    vida = int(vida_segundos or int(settings.JWT_CLIENTE_MINUTOS) * 60)
     ahora = timezone.now()
     payload = {
         "sub": f"cliente:{cliente.pk}",
@@ -165,7 +180,7 @@ def token_cliente(auth_token: str, secret_token: str) -> dict:
     }
     access = jwt.encode(payload, _secreto(), algorithm=ALGORITMO)
     return {"access_token": access, "token": access, "token_type": "Bearer", "expira_en": vida,
-            "cliente": cliente.nombre}
+            "cliente": cliente.nombre, "acceso": cliente.acceso}
 
 
 def validar_token(token: str):
@@ -181,9 +196,11 @@ def validar_token(token: str):
         raise TokenInvalido("Token no válido.")
 
     if payload.get("type") == "cliente":
-        if not ClienteApi.objects.filter(pk=payload.get("cid"), activo=True).exists():
+        cliente = ClienteApi.objects.filter(pk=payload.get("cid"), activo=True).only("acceso").first()
+        if not cliente:
             raise TokenInvalido("El cliente de la API fue revocado.")
-        return AnonymousUser(), payload
+        # El acceso se lee de la base: cambiarlo surte efecto sin esperar a que venza el Bearer
+        return AnonymousUser(), {**payload, "acceso": cliente.acceso}
     return validar_access_token(token)
 
 

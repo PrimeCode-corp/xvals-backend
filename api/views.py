@@ -101,6 +101,7 @@ class ConfiguracionWABAView(APIView):
     """
     Obtener o actualizar las credenciales oficiales de Meta WABA (WABA ID, Phone Number ID, Token, Plantilla).
     """
+    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
     def get(self, request):
         config, _ = ConfiguracionWABA.objects.get_or_create(id=1)
         serializer = ConfiguracionWABASerializer(config)
@@ -124,6 +125,7 @@ class ConfiguracionCorreoView(APIView):
     GET devuelve la configuración (token enmascarado) y el estado efectivo.
     POST guarda; DELETE borra la configuración del panel y vuelve a usar el .env.
     """
+    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
     def _respuesta(self, config, mensaje=None, http_status=status.HTTP_200_OK):
         data = {
             "config": ConfiguracionCorreoSerializer(config).data if config else None,
@@ -154,6 +156,7 @@ class ConfiguracionCorreoView(APIView):
 
 class CorreoTestView(APIView):
     """Envía un correo de prueba con las credenciales actuales de Mailtrap."""
+    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
     def post(self, request):
         resultado = enviar_correo_prueba(request.data.get('destino', ''))
         resultado["estado"] = estado_configuracion_mailtrap()
@@ -165,6 +168,7 @@ class WABATestConnectionView(APIView):
     """
     Prueba en vivo de las credenciales de Meta Graph API.
     """
+    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
     def post(self, request):
         phone_number_id = request.data.get('phone_number_id')
         access_token = request.data.get('access_token')

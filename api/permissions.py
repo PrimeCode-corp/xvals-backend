@@ -12,15 +12,19 @@ def _tipo_token(request):
 
 class PermisoPanel(BasePermission):
     """
-    Permiso por defecto: Bearer de un **usuario** del panel (login). Un Bearer de cliente
-    de la API no alcanza (403). Con `API_REQUIERE_TOKEN=False` (desarrollo) todo queda abierto.
+    Permiso por defecto: Bearer de un **usuario** del panel (login), o de un cliente de la API
+    con `acceso = "panel"`. Las vistas con `solo_usuarios = True` (credenciales de WABA y
+    Mailtrap) solo aceptan usuarios. Con `API_REQUIERE_TOKEN=False` (desarrollo) todo queda abierto.
     """
 
     def has_permission(self, request, view):
         if not _requiere_token():
             return True
+        tipo = _tipo_token(request)
+        if tipo == "cliente":
+            return request.auth.get("acceso") == "panel" and not getattr(view, "solo_usuarios", False)
         user = request.user
-        return bool(user and user.is_authenticated and user.is_active and _tipo_token(request) == "access")
+        return bool(user and user.is_authenticated and user.is_active and tipo == "access")
 
 
 class PermisoCliente(BasePermission):

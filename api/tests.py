@@ -569,3 +569,72 @@ class ObligatoriosTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("correo", res.data)
         self.assertIn("dni", res.data)
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class AccesoClienteTests(TestCase):
+    def bearer(self, acceso):
+        cache.clear()
+        _, auth, secret = auth_service.crear_cliente(f"front-{acceso}", acceso)
+        c = APIClient()
+        res = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        self.assertEqual(res.data["acceso"], acceso)
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
+        return c
+
+    def test_acceso_panel_usa_endpoints_sin_credenciales(self):
+        c = self.bearer("panel")
+        self.assertEqual(c.get("/api/invitados/").status_code, 200)
+        self.assertEqual(c.get("/api/envios/").status_code, 200)
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        self.assertEqual(c.get(f"/api/invitacion/{inv.token}/").status_code, 200)
+        # Las credenciales de WABA / Mailtrap siempre piden usuario
+        self.assertEqual(c.get("/api/waba/config/").status_code, 403)
+        self.assertEqual(c.get("/api/correo/config/").status_code, 403)
+        self.assertEqual(c.post("/api/waba/test/", {}, format="json").status_code, 403)
+
+    def test_acceso_invitacion_no_entra_al_panel(self):
+        c = self.bearer("invitacion")
+        self.assertEqual(c.get("/api/invitados/").status_code, 403)
+
+    def test_bajar_el_acceso_surte_efecto_al_instante(self):
+        from api.models import ClienteApi
+        c = self.bearer("panel")
+        ClienteApi.objects.filter(nombre="front-panel").update(acceso="invitacion")
+        self.assertEqual(c.get("/api/invitados/").status_code, 403)
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class BearerLargoTests(TestCase):
+    def test_bearer_de_un_anio_y_revocable(self):
+        import jwt
+        from io import StringIO
+        from django.conf import settings
+        from django.core.management import call_command
+        cliente, auth, secret = auth_service.crear_cliente("front-externo", "panel")
+        out = StringIO()
+        call_command("cliente_api", "bearer", "--auth", auth, "--secret", secret, "--dias", "365", stdout=out)
+        bearer = out.getvalue().split("BEARER=")[1].strip()
+        payload = jwt.decode(bearer, settings.JWT_SECRET, algorithms=["HS256"])
+        self.assertAlmostEqual(payload["exp"] - payload["iat"], 365 * 86400, delta=5)
+
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer}")
+        self.assertEqual(c.get("/api/invitados/").status_code, 200)
+        cliente.activo = False
+        cliente.save()
+        self.assertEqual(c.get("/api/invitados/").status_code, 401)
+
+    def test_secret_no_depende_de_jwt_secret(self):
+        # Un cliente creado con un JWT_SECRET sigue sirviendo con otro (local → producción)
+        _, auth, secret = auth_service.crear_cliente("portable", "panel")
+        with self.settings(JWT_SECRET="otro-secreto-de-produccion"):
+            res = APIClient().post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_bearer_con_secret_incorrecto(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        _, auth, _ = auth_service.crear_cliente("x", "panel")
+        with self.assertRaises(CommandError):
+            call_command("cliente_api", "bearer", "--auth", auth, "--secret", "malo")

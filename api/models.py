@@ -386,13 +386,20 @@ class SesionPanel(models.Model):
         return f"Sesión {self.pk} de {self.usuario}"
 
 
+class AccesoCliente(models.TextChoices):
+    INVITACION = "invitacion", "Solo invitación pública"
+    PANEL = "panel", "Invitación + endpoints del panel (sin credenciales)"
+
+
 class ClienteApi(models.Model):
     """
     Aplicación que consume la API sin usuario (p. ej. la invitación pública).
     Canjea su AUTH TOKEN (público) + SECRET TOKEN en `POST /api/auth/token` por un Bearer.
-    El secret solo se guarda como HMAC-SHA256; se muestra una única vez al crearlo.
+    El secret solo se guarda como SHA-256; se muestra una única vez al crearlo.
+    `acceso` limita qué endpoints puede usar (las credenciales de WABA/Mailtrap siempre piden usuario).
     """
     nombre = models.CharField(max_length=80, unique=True)
+    acceso = models.CharField(max_length=12, choices=AccesoCliente.choices, default=AccesoCliente.INVITACION)
     auth_token = models.CharField(max_length=64, unique=True)
     secret_hash = models.CharField(max_length=64)
     activo = models.BooleanField(default=True)
