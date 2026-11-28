@@ -32,6 +32,8 @@ media/
 
 # Environment
 .env
+.env.*
+!.env.example
 .venv
 
 # Archivos estáticos generados (collectstatic)

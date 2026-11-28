@@ -52,20 +52,17 @@ class AcompananteSerializer(serializers.Serializer):
 
 class ConfirmacionInvitadoSerializer(serializers.Serializer):
     """
-    Valida la respuesta enviada desde el formulario público (/i/<token>).
+    Valida la respuesta enviada desde el formulario de confirmación (/i/<token>).
     Requiere `context={"invitado": invitado}` para validar el tope de pases.
+    El DNI del titular ya no se pide: lo registra el anfitrión en el panel.
     """
     estado = serializers.ChoiceField(choices=[EstadoInvitado.CONFIRMADO, EstadoInvitado.RECHAZADO])
     pases_confirmados = serializers.IntegerField(required=False, min_value=1, max_value=20)
     mensaje = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
-    dni = serializers.CharField(required=False, allow_blank=True, max_length=8, default="")
     fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
     restricciones_alimentarias = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
     consentimiento = serializers.BooleanField(required=False, default=False)
     acompanantes = AcompananteSerializer(many=True, required=False, default=list)
-
-    def validate_dni(self, value):
-        return _validar_dni(value)
 
     def validate_fecha_nacimiento(self, value):
         return _validar_fecha_nacimiento(value)
@@ -79,8 +76,6 @@ class ConfirmacionInvitadoSerializer(serializers.Serializer):
         pases = attrs.get("pases_confirmados") or invitado.pases_asignados
         if pases > invitado.pases_asignados:
             errores["pases_confirmados"] = f"Solo tienes {invitado.pases_asignados} pase(s) asignado(s)."
-        if not attrs.get("dni"):
-            errores["dni"] = "Ingresa tu DNI para confirmar."
         if not attrs.get("fecha_nacimiento"):
             errores["fecha_nacimiento"] = "Ingresa tu fecha de nacimiento."
         if not attrs.get("consentimiento"):
@@ -264,7 +259,11 @@ class InvitadoSerializer(serializers.ModelSerializer):
         if completo is not None and not attrs.get('nombres'):
             attrs['nombres'], attrs['ap_paterno'], attrs['ap_materno'] = separar_nombre_completo(completo)
         dni = attrs.pop('dni', None)
-        if dni is not None and 'documento' not in attrs:
+        # `dni` vacío no borra un carné o pasaporte ya cargado (el panel solo edita DNI)
+        conserva_otro_doc = (
+            not dni and self.instance is not None and self.instance.tipo_doc != TipoDocumento.DNI
+        )
+        if dni is not None and 'documento' not in attrs and not conserva_otro_doc:
             attrs['tipo_doc'], attrs['documento'] = TipoDocumento.DNI, dni
 
         if self.instance is None and not (attrs.get('nombres') or '').strip():

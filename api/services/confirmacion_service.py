@@ -9,7 +9,7 @@ from datetime import date
 from django.db import transaction
 from django.utils import timezone
 
-from api.models import Invitado, Pase, EstadoInvitado, TipoDocumento
+from api.models import Invitado, Pase, EstadoInvitado
 
 
 def calcular_edad(fecha_nacimiento, hoy=None):
@@ -45,7 +45,7 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
 
     pases = min(datos["pases_confirmados"], invitado.pases_asignados)
     invitado.pases_confirmados = pases
-    invitado.tipo_doc, invitado.documento = TipoDocumento.DNI, datos["dni"]
+    # El documento del titular lo registra el anfitrión: la confirmación no lo cambia
     invitado.fecha_nacimiento = datos["fecha_nacimiento"]
     invitado.edad = calcular_edad(datos["fecha_nacimiento"])
     invitado.restricciones_alimentarias = (datos.get("restricciones_alimentarias") or "").strip()

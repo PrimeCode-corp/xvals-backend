@@ -15,7 +15,7 @@ class ConfirmacionInvitadoTests(TestCase):
         self.client = APIClient()
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
         self.invitado = Invitado.objects.create(
-            evento=self.evento, nombre_completo="Juan Perez", pases_asignados=3
+            evento=self.evento, nombre_completo="Juan Perez", pases_asignados=3, documento="12345678"
         )
         self.url = f"/api/invitados/token/{self.invitado.token}/"
 
@@ -23,7 +23,6 @@ class ConfirmacionInvitadoTests(TestCase):
         data = {
             "estado": "confirmado",
             "pases_confirmados": 2,
-            "dni": "12345678",
             "fecha_nacimiento": "1990-05-20",
             "consentimiento": True,
             "acompanantes": [{"nombre_completo": "Ana Perez", "dni": "87654321", "fecha_nacimiento": "2012-01-15"}],
@@ -38,7 +37,7 @@ class ConfirmacionInvitadoTests(TestCase):
         self.invitado.refresh_from_db()
         self.assertEqual(self.invitado.estado, EstadoInvitado.CONFIRMADO)
         self.assertEqual(self.invitado.pases_confirmados, 2)
-        self.assertEqual(self.invitado.dni, "12345678")
+        self.assertEqual(self.invitado.dni, "12345678")  # el que cargó el anfitrión
         self.assertEqual(self.invitado.edad, calcular_edad(date(1990, 5, 20)))
         self.assertTrue(self.invitado.consentimiento)
         self.assertIsNotNone(self.invitado.consentimiento_en)
@@ -46,6 +45,7 @@ class ConfirmacionInvitadoTests(TestCase):
         pases = list(self.invitado.pases.order_by("numero"))
         self.assertEqual(len(pases), 2)
         self.assertTrue(pases[0].es_titular)
+        self.assertEqual(pases[0].dni, "12345678")
         self.assertEqual(pases[1].nombre_completo, "Ana Perez")
         self.assertEqual(pases[1].dni, "87654321")
 
@@ -54,16 +54,39 @@ class ConfirmacionInvitadoTests(TestCase):
         self.client.post(self.url, self.payload(pases_confirmados=1, acompanantes=[]), format="json")
         self.assertEqual(self.invitado.pases.count(), 1)
 
-    def test_confirmar_requiere_dni_fecha_y_consentimiento(self):
+    def test_confirmar_requiere_fecha_y_consentimiento_pero_no_dni(self):
         res = self.client.post(self.url, {"estado": "confirmado"}, format="json")
         self.assertEqual(res.status_code, 400)
-        for campo in ("dni", "fecha_nacimiento", "consentimiento"):
+        for campo in ("fecha_nacimiento", "consentimiento"):
             self.assertIn(campo, res.data["errores"])
+        self.assertNotIn("dni", res.data["errores"])
+
+    def test_dni_enviado_no_reemplaza_el_del_anfitrion(self):
+        res = self.client.post(self.url, self.payload(dni="99999999"), format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.documento, "12345678")
 
     def test_dni_invalido(self):
-        res = self.client.post(self.url, self.payload(dni="1234"), format="json")
+        acomp = [{"nombre_completo": "Ana Perez", "dni": "1234", "fecha_nacimiento": None}]
+        res = self.client.post(self.url, self.payload(acompanantes=acomp), format="json")
         self.assertEqual(res.status_code, 400)
-        self.assertIn("dni", res.data["errores"])
+        self.assertIn("acompanantes", res.data["errores"])
+
+    def test_panel_registra_y_edita_dni(self):
+        res = self.client.post("/api/invitados/", {"nombre_completo": "Rosa Diaz", "telefono": "987654321",
+                                                   "dni": "45678912"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual((res.data["dni"], res.data["tipo_doc"]), ("45678912", "DNI"))
+        res = self.client.post("/api/invitados/", {"nombre_completo": "X", "dni": "123"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("dni", res.data)
+
+        pasaporte = Invitado.objects.create(nombres="Ana", tipo_doc="Pasaporte", documento="PE1234567")
+        res = self.client.patch(f"/api/invitados/{pasaporte.pk}/", {"dni": "", "correo": "a@b.com"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        pasaporte.refresh_from_db()
+        self.assertEqual((pasaporte.tipo_doc, pasaporte.documento), ("Pasaporte", "PE1234567"))
 
     def test_no_excede_pases_asignados(self):
         res = self.client.post(self.url, self.payload(pases_confirmados=5), format="json")
