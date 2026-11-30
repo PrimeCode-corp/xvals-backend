@@ -416,6 +416,9 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
     return respuesta
 
 
+AVISO_SIN_PASES_EXTRA = "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
+
+
 def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
     """Confirmación al invitado por el canal verificado y aviso de alergias al catering."""
     try:
@@ -442,7 +445,10 @@ def _confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, can
         evento = invitado.evento
         quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
         if respuesta.asistencia == Asistencia.SI:
-            texto = f"Hola {invitado.nombres}, registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!"
+            texto = (
+                f"Hola {invitado.nombres}, registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!\n\n"
+                f"{AVISO_SIN_PASES_EXTRA}"
+            )
         else:
             texto = f"Hola {invitado.nombres}, registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisar!"
         resultado = enviar_correo_simple(

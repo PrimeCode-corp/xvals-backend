@@ -350,7 +350,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return value
 
     def get_enlace_invitacion(self, obj):
-        # Enlace público completo de la invitación (https://xvals.net/i/<token>)
+        # Enlace público completo de la invitación (https://www.xvals.net/i/<token>)
         return enlace_invitacion(obj.token)
 
     def get_ultimo_envio(self, obj):

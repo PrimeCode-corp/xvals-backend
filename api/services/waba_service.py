@@ -137,26 +137,43 @@ def imagen_cabecera_waba() -> str:
     return getattr(settings, "CORREO_IMAGEN_CABECERA_URL", "")
 
 
-# Plantillas sin fecha, lugar ni vestimenta: cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} enlace
+# Formato del cuerpo según el nombre de la plantilla (las definiciones están en `plantilla_waba`):
+#   oficial  → {{1}} quinceañera, {{2}} invitado, {{3}} enlace ("✨ Invitación Oficial — XV de …")
+#   breve    → {{1}} invitado, {{2}} quinceañera, {{3}} enlace (sin fecha, lugar ni vestimenta)
+#   completa → {{1}} invitado, {{2}} quinceañera, {{3}} fecha, {{4}} lugar, {{5}} vestimenta, {{6}} enlace
+PLANTILLAS_OFICIALES = {"invitacion_xv_oficial"}
 PLANTILLAS_BREVES = {"invitacion_xv_breve"}
 
 
+def formato_plantilla(nombre_plantilla: str) -> str:
+    nombre = (nombre_plantilla or "").strip()
+    if nombre in PLANTILLAS_OFICIALES:
+        return "oficial"
+    if nombre in PLANTILLAS_BREVES:
+        return "breve"
+    return "completa"
+
+
 def es_plantilla_breve(nombre_plantilla: str) -> bool:
-    return (nombre_plantilla or "").strip() in PLANTILLAS_BREVES
+    return formato_plantilla(nombre_plantilla) != "completa"
 
 
-def componentes_invitacion(invitado, enlace: str, breve: bool = False) -> list:
+def componentes_invitacion(invitado, enlace: str, formato="completa") -> list:
     """
-    Breve (`invitacion_xv_breve`): cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} enlace.
-    Componentes de la plantilla `invitacion_xv` (ver wsp/wsp-plantilla.md):
-    cabecera = imagen; cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} fecha, {{4}} lugar,
-    {{5}} vestimenta, {{6}} enlace completo; botón URL dinámico {{1}} = token
-    (Meta lo pega al final de https://xvals.net/i/).
+    Componentes de la plantilla de invitación (ver `formato_plantilla`): cabecera = imagen,
+    cuerpo según el formato y botón URL dinámico {{1}} = token (Meta lo pega al final de
+    {INVITACION_BASE_URL}/i/). `formato` acepta también un bool (True = breve) por compatibilidad.
     """
+    if formato is True:
+        formato = "breve"
+    elif formato is False:
+        formato = "completa"
     evento = invitado.evento
     saludo = _param(nombre_saludo(invitado))
     quinceanera = _param(evento.nombre_quinceanera if evento else "Amanda Claribel")
-    if breve:
+    if formato == "oficial":
+        textos = [quinceanera, saludo, _param(enlace)]
+    elif formato == "breve":
         textos = [saludo, quinceanera, _param(enlace)]
     else:
         textos = [saludo, quinceanera, _param(formatear_fecha_evento(evento)), _param(lugar_evento(evento)),
@@ -174,7 +191,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
     Envía la invitación al participante por Meta WhatsApp Cloud API con la plantilla configurada
     (`invitacion_xv`: imagen, 6 variables y botón "Confirmar asistencia" con el token).
     Endpoint: POST https://graph.facebook.com/v21.0/{phone_number_id}/messages
-    El enlace siempre es https://xvals.net/i/<token> (`INVITACION_BASE_URL`); `base_url` solo para pruebas.
+    El enlace siempre es https://www.xvals.net/i/<token> (`INVITACION_BASE_URL`); `base_url` solo para pruebas.
     """
     if not config:
         config = ConfiguracionWABA.objects.first()
@@ -220,17 +237,27 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
     nombre_quinceanera = (evento.nombre_quinceanera if evento else "") or "Amanda Claribel"
     enlace_confirmacion = enlace_invitacion(invitado.token, base_url)
     plantilla = (config.template_name or "invitacion_xv").strip()
-    breve = es_plantilla_breve(plantilla)
-    detalles = "" if breve else (
+    formato = formato_plantilla(plantilla)
+    detalles = "" if formato != "completa" else (
         f"📅 *Cuándo:* {formatear_fecha_evento(evento)}\n"
         f"📍 *Dónde:* {lugar_evento(evento)}\n"
         f"👗 *Vestimenta:* {_param(evento.codigo_vestimenta if evento else '')}\n\n"
     )
 
     # Mismo texto que la plantilla (también se guarda en el chat del participante)
+    if formato == "oficial":
+        encabezado = (
+            f"✨ Invitación Oficial — XV de {nombre_quinceanera} ✨\n\n"
+            f"Hola, {nombre_saludo(invitado)} 👑\n\n"
+            f"Está por cumplir quince años y quiere que seas parte de su cuento. 🌸\n\n"
+        )
+    else:
+        encabezado = (
+            f"Hola, {nombre_saludo(invitado)} ✨\n\n"
+            f"*{nombre_quinceanera}* está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+        )
     cuerpo_texto = (
-        f"Hola, {nombre_saludo(invitado)} ✨\n\n"
-        f"*{nombre_quinceanera}* está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+        f"{encabezado}"
         f"{detalles}"
         f"Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
         f"Si el botón no funciona, abre este enlace:\n{enlace_confirmacion}\n\n"
@@ -257,7 +284,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
             "template": {
                 "name": plantilla,
                 "language": {"code": (config.language_code or "es").strip()},
-                "components": componentes_invitacion(invitado, enlace_confirmacion, breve),
+                "components": componentes_invitacion(invitado, enlace_confirmacion, formato),
             }
         }
 

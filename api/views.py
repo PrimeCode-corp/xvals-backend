@@ -26,7 +26,9 @@ from api.serializers import (
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
-from api.services import invitacion_service, auth_service
+from api.services import invitacion_service, auth_service, exportacion_service
+from django.http import HttpResponse
+from django.utils import timezone
 from api.services.invitacion_service import InvitacionError
 from api.serializers import SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer
 from api.services.mailtrap_service import (
@@ -191,21 +193,41 @@ class WABATestConnectionView(APIView):
         return Response(resultado, status=status.HTTP_200_OK if resultado["success"] else status.HTTP_400_BAD_REQUEST)
 
 
+def _filtrar_invitados(queryset, search: str):
+    if search:
+        queryset = queryset.annotate(
+            nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
+        ).filter(
+            Q(nombre_busqueda__icontains=search) |
+            Q(telefono__icontains=search) |
+            Q(correo__icontains=search) |
+            Q(documento__icontains=search)
+        )
+    return queryset
+
+
+class ExportarInvitadosExcelView(APIView):
+    """`GET /api/invitados/exportar/[?search=]`: participantes en .xlsx (mismo filtro que la lista)."""
+
+    def get(self, request):
+        search = request.query_params.get('search', '').strip()
+        queryset = _filtrar_invitados(Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search)
+        contenido = exportacion_service.excel_invitados(queryset)
+        nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
+        respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
+        respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
+        respuesta['Access-Control-Expose-Headers'] = 'Content-Disposition'
+        return respuesta
+
+
 class InvitadoListCreateView(APIView):
     """
     Lista y registra participantes (invitados) para la fiesta de quince años.
     """
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        queryset = Invitado.objects.select_related('tutor').prefetch_related('pases').order_by('-creado_en')
-        if search:
-            queryset = queryset.annotate(
-                nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
-            ).filter(
-                Q(nombre_busqueda__icontains=search) |
-                Q(telefono__icontains=search) |
-                Q(correo__icontains=search)
-            )
+        queryset = _filtrar_invitados(
+            Invitado.objects.select_related('tutor').prefetch_related('pases').order_by('-creado_en'), search)
         serializer = InvitadoSerializer(queryset, many=True)
         return Response(serializer.data)
 

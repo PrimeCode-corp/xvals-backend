@@ -879,3 +879,76 @@ class PlantillaBreveTests(TestCase):
         chat = inv.mensajes_chat.get().texto
         self.assertNotIn("Cuándo", chat)
 
+
+@override_settings(INVITACION_BASE_URL="https://www.xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
+class PlantillaOficialTests(TestCase):
+    def test_definicion_empieza_con_invitacion_oficial(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        d = definicion_plantilla("H", "invitacion_xv_oficial", formato="oficial")
+        cuerpo = d["components"][1]
+        self.assertTrue(cuerpo["text"].startswith("✨ Invitación Oficial — XV de {{1}} ✨"))
+        self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), ["1", "2", "3"])
+        for palabra in ("Cuándo", "Dónde", "Vestimenta", "código", "pase"):
+            self.assertNotIn(palabra, cuerpo["text"])
+        self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
+        self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://www.xvals.net/i/{{1}}")
+
+    @patch("api.services.waba_service.requests.post")
+    def test_envio_con_la_oficial(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_invitacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
+                                         template_name="invitacion_xv_oficial", language_code="es")
+        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
+        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
+                                      telefono="+51965938082")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        self.assertTrue(enviar_invitacion_waba(inv)["success"])
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
+                         ["Amanda Claribel", "Jhosep Gómez", f"https://www.xvals.net/i/{inv.token}"])
+        self.assertTrue(inv.mensajes_chat.get().texto.startswith("✨ Invitación Oficial — XV de Amanda Claribel ✨"))
+
+
+class ConfirmacionSinPasesExtraTests(TestCase):
+    @patch("api.services.invitacion_service.enviar_correo_simple")
+    def test_correo_de_confirmacion_avisa_que_no_hay_pases_extra(self, mock_correo):
+        from api.models import Asistencia
+        mock_correo.return_value = {"success": True}
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
+        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+        texto = mock_correo.call_args.args[2]
+        self.assertIn("no incluye pases adicionales", texto)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class ExportarExcelTests(TestCase):
+    def test_exporta_las_columnas_pedidas(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", ap_materno="Paz", documento="01234567",
+                                correo="ana@test.com", telefono="+51987654321")
+        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="7654321", correo="l@test.com",
+                                telefono="+51911111111")
+        res = APIClient().get("/api/invitados/exportar/")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("spreadsheetml", res["Content-Type"])
+        self.assertIn("attachment", res["Content-Disposition"])
+        hoja = load_workbook(BytesIO(res.content)).active
+        filas = [list(f) for f in hoja.iter_rows(values_only=True)]
+        self.assertEqual(filas[0], ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
+        self.assertEqual(filas[1], ["01234567", "Ana", "Ruiz", "Paz", "ana@test.com", "+51987654321"])
+        self.assertEqual(filas[2][3], None)  # sin apellido materno
+
+    def test_filtra_con_search(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="1")
+        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="2")
+        res = APIClient().get("/api/invitados/exportar/?search=soto")
+        self.assertEqual(load_workbook(BytesIO(res.content)).active.max_row, 2)
+
+    @override_settings(API_REQUIERE_TOKEN=True)
+    def test_requiere_bearer(self):
+        self.assertEqual(APIClient().get("/api/invitados/exportar/").status_code, 401)

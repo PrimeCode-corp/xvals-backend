@@ -223,8 +223,8 @@ WHATSAPP_INSTANCE = os.getenv('WHATSAPP_INSTANCE', '')
 WHATSAPP_OTP_APP = os.getenv('WHATSAPP_OTP_APP', 'XVals')  # "tu código para ingresar a *XVals*"
 
 # Dominio público de la invitación: todos los enlaces son {INVITACION_BASE_URL}/i/<token>, siempre https.
-# Debe coincidir con la URL fija del botón de la plantilla de WhatsApp (https://xvals.net/i/{{1}}).
-INVITACION_BASE_URL = os.getenv('INVITACION_BASE_URL') or 'https://xvals.net'
+# Debe coincidir con la URL fija del botón de la plantilla de WhatsApp (https://www.xvals.net/i/{{1}}).
+INVITACION_BASE_URL = os.getenv('INVITACION_BASE_URL') or 'https://www.xvals.net'
 
 # Imagen de cabecera de la plantilla de WhatsApp (wsp-cabecera.jpg, 1200×628). Vacía = la sirve el backend
 # en https://<RAILWAY_PUBLIC_DOMAIN>/static/wsp/wsp-cabecera.jpg

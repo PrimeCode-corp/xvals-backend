@@ -5,6 +5,7 @@ Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
     python manage.py plantilla_waba borrar                       # borra una plantilla rechazada para recrearla
     python manage.py plantilla_waba crear --nombre invitacion_xv_breve --formato breve   # sin fecha/lugar/vestimenta
     python manage.py plantilla_waba activar --nombre invitacion_xv_breve
+    python manage.py plantilla_waba crear --nombre invitacion_xv_oficial --formato oficial   # la que se usa ahora
 
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
@@ -12,7 +13,7 @@ el código de verificación.
     python manage.py plantilla_waba estado [--waba-id <WABA_ID>] # estado de aprobación
     python manage.py plantilla_waba activar                      # si está APPROVED: la usa en los envíos
 
-El botón "Confirmar asistencia" es una URL dinámica: {INVITACION_BASE_URL}/i/{{1}} (https://xvals.net/i/{{1}});
+El botón "Confirmar asistencia" es una URL dinámica: {INVITACION_BASE_URL}/i/{{1}} (https://www.xvals.net/i/{{1}});
 al enviar, el backend pone el token del invitado en {{1}}. La URL base queda fija al aprobarse.
 """
 from pathlib import Path
@@ -54,8 +55,23 @@ CUERPO_BREVE = (
 )
 
 
+# Oficial: empieza con "✨ Invitación Oficial — XV de …", sin fecha, lugar ni vestimenta y sin mencionar
+# pases ({{1}} quinceañera, {{2}} invitado, {{3}} enlace). Va con https://www.xvals.net (sin redirección).
+CUERPO_OFICIAL = (
+    "✨ Invitación Oficial — XV de {{1}} ✨\n\n"
+    "Hola, {{2}} 👑\n\n"
+    "Está por cumplir quince años y quiere que seas parte de su cuento. 🌸\n\n"
+    "Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{3}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+
+
 def _cuerpo(formato: str, base: str) -> dict:
     enlace = f"{base}/i/{TOKEN_EJEMPLO}"
+    if formato == "oficial":
+        return {"type": "BODY", "text": CUERPO_OFICIAL,
+                "example": {"body_text": [["Amanda Claribel", "Jhosep Gómez", enlace]]}}
     if formato == "breve":
         return {"type": "BODY", "text": CUERPO_BREVE,
                 "example": {"body_text": [["Jhosep Gómez", "Amanda Claribel", enlace]]}}
@@ -95,8 +111,9 @@ class Command(BaseCommand):
         parser.add_argument("--waba-id", help="ID de la cuenta de WhatsApp Business (WhatsApp Manager)")
         parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
         parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
-        parser.add_argument("--formato", default="completa", choices=["completa", "breve"],
-                            help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y enlace")
+        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial"],
+                            help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y "
+                                 "enlace; oficial = empieza con 'Invitación Oficial — XV de …'")
 
     def handle(self, *args, accion, waba_id=None, nombre=NOMBRE, categoria="MARKETING", formato="completa", **options):
         self.nombre, self.categoria, self.formato = nombre, categoria, formato
