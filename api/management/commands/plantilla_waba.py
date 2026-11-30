@@ -9,6 +9,13 @@ Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
     python manage.py plantilla_waba crear --nombre confirmacion_xv --formato confirmacion --categoria UTILITY
     python manage.py plantilla_waba activar --nombre confirmacion_xv --formato confirmacion  # → plantilla_confirmacion
 
+Diseño actual (🌹 💫 🤍). La confirmación son dos plantillas hermanas: Meta no admite líneas condicionales.
+    python manage.py plantilla_waba crear --nombre invitacion_xv_elegante --formato elegante
+    python manage.py plantilla_waba crear --nombre confirmacion_asistencia_xv --formato confirmacion_asiste --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre confirmacion_rechazo_xv --formato confirmacion_no_asiste --categoria UTILITY
+    python manage.py plantilla_waba activar --nombre invitacion_xv_elegante --formato elegante
+    python manage.py plantilla_waba activar --nombre confirmacion_asistencia_xv --formato confirmacion_asiste  # exige las dos aprobadas
+
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
 el código de verificación.
@@ -26,7 +33,14 @@ from django.core.management.base import BaseCommand, CommandError
 
 from api.models import ConfiguracionWABA
 from api.services.enlaces import base_invitacion
-from api.services.waba_service import CUERPO_CONFIRMACION
+from api.services.waba_service import (
+    CUERPO_CONFIRMACION,
+    CUERPO_CONFIRMACION_ASISTE,
+    CUERPO_CONFIRMACION_NO_ASISTE,
+    CUERPO_INVITACION_ELEGANTE,
+    PAREJAS_CONFIRMACION,
+    PIE_WHATSAPP,
+)
 
 G = "https://graph.facebook.com/v21.0"
 NOMBRE = "invitacion_xv"
@@ -72,6 +86,9 @@ CUERPO_OFICIAL = (
 
 def _cuerpo(formato: str, base: str) -> dict:
     enlace = f"{base}/i/{TOKEN_EJEMPLO}"
+    if formato == "elegante":
+        return {"type": "BODY", "text": CUERPO_INVITACION_ELEGANTE,
+                "example": {"body_text": [["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", enlace]]}}
     if formato == "oficial":
         return {"type": "BODY", "text": CUERPO_OFICIAL,
                 "example": {"body_text": [["Amanda Claribel", "Jhosep Gómez", enlace]]}}
@@ -110,10 +127,45 @@ def definicion_confirmacion(nombre: str = "confirmacion_xv", categoria: str = "U
     }
 
 
+EJEMPLOS_CONFIRMACION = {
+    "confirmacion_asiste": (CUERPO_CONFIRMACION_ASISTE, [
+        "Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "23 años", "Mariscos",
+        "¡Felices quince, Amanda!",
+    ]),
+    "confirmacion_no_asiste": (CUERPO_CONFIRMACION_NO_ASISTE, [
+        "Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep Marcelo Gómez", "¡Que la pases lindo!",
+    ]),
+}
+
+
+def definicion_confirmacion_diseno(nombre: str, categoria: str, formato: str) -> dict:
+    """Confirmación con el diseño actual: confirmacion_asiste o confirmacion_no_asiste. Sin imagen."""
+    base = base_invitacion()
+    cuerpo, ejemplo = EJEMPLOS_CONFIRMACION[formato]
+    return {
+        "name": nombre,
+        "language": IDIOMA,
+        "category": categoria,
+        "parameter_format": "POSITIONAL",
+        "components": [
+            {"type": "BODY", "text": cuerpo, "example": {"body_text": [ejemplo]}},
+            {"type": "FOOTER", "text": PIE_WHATSAPP},
+            {"type": "BUTTONS", "buttons": [{
+                "type": "URL",
+                "text": "Ver mi invitación",
+                "url": f"{base}/i/{{{{1}}}}",
+                "example": [f"{base}/i/{TOKEN_EJEMPLO}"],
+            }]},
+        ],
+    }
+
+
 def definicion_plantilla(handle: str, nombre: str = NOMBRE, categoria: str = "MARKETING",
                          formato: str = "completa") -> dict:
     if formato == "confirmacion":
         return definicion_confirmacion(nombre, categoria)
+    if formato in EJEMPLOS_CONFIRMACION:
+        return definicion_confirmacion_diseno(nombre, categoria, formato)
     base = base_invitacion()
     return {
         "name": nombre,
@@ -142,10 +194,13 @@ class Command(BaseCommand):
         parser.add_argument("--waba-id", help="ID de la cuenta de WhatsApp Business (WhatsApp Manager)")
         parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
         parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
-        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "confirmacion"],
+        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "elegante", "confirmacion",
+                                                                     "confirmacion_asiste", "confirmacion_no_asiste"],
                             help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y "
                                  "enlace; oficial = empieza con 'Invitación Oficial — XV de …'; "
-                                 "confirmacion = confirmación de respuesta con los datos registrados")
+                                 "elegante = diseño actual de la invitación; confirmacion = confirmación con los datos "
+                                 "registrados (una plantilla); confirmacion_asiste / confirmacion_no_asiste = diseño actual, "
+                                 "una plantilla por respuesta")
 
     def handle(self, *args, accion, waba_id=None, nombre=NOMBRE, categoria="MARKETING", formato="completa", **options):
         self.nombre, self.categoria, self.formato = nombre, categoria, formato
@@ -212,7 +267,7 @@ class Command(BaseCommand):
             self.stdout.write(f"WABA ID guardado en la configuración: {waba_id}")
 
         handle = ""
-        if self.formato != "confirmacion":  # la confirmación no lleva imagen
+        if not self.formato.startswith("confirmacion"):  # la confirmación no lleva imagen
             handle = self._subir_imagen()
             self.stdout.write("Imagen de ejemplo subida a Meta.")
         r = requests.post(f"{G}/{waba_id}/message_templates", headers={"Authorization": f"Bearer {self.token}"},
@@ -242,7 +297,18 @@ class Command(BaseCommand):
         aprobadas = [t for t in self._plantillas(waba_id) if t.get("status") == "APPROVED"]
         if not aprobadas:
             raise CommandError(f"{self.nombre} todavía no está aprobada (ver: plantilla_waba estado).")
-        if self.formato == "confirmacion":
+        if self.formato == "confirmacion_no_asiste":
+            raise CommandError("Se activa la de asistencia (--formato confirmacion_asiste); esta se usa con ella.")
+        if self.formato == "confirmacion_asiste":
+            pareja = PAREJAS_CONFIRMACION.get(self.nombre)
+            if not pareja:
+                raise CommandError(f"{self.nombre} no tiene plantilla hermana de rechazo en PAREJAS_CONFIRMACION.")
+            nombre, self.nombre = self.nombre, pareja
+            aprobada = any(t.get("status") == "APPROVED" for t in self._plantillas(waba_id))
+            self.nombre = nombre
+            if not aprobada:
+                raise CommandError(f"{pareja} (la de 'no podré asistir') todavía no está aprobada.")
+        if self.formato.startswith("confirmacion"):
             config.plantilla_confirmacion = self.nombre
             config.save(update_fields=["plantilla_confirmacion", "actualizado_en"])
             self.stdout.write(self.style.SUCCESS(f"Activada: las confirmaciones por WhatsApp usan {self.nombre}."))

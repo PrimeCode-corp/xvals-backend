@@ -483,6 +483,22 @@ def _validar_nombre(valor: str, minimo: int, maximo: int, campo: str) -> str:
     return valor
 
 
+def datos_de_confirmacion_anterior(anterior, mensaje: str, canal: dict) -> dict:
+    """Datos validados de una confirmación ("si") anterior, para un "si" que llega sin formulario."""
+    datos = {
+        "asistencia": Asistencia.SI,
+        "edad": anterior.edad,
+        "alergias": anterior.alergias,
+        "mensaje": mensaje or anterior.mensaje,
+        "consentimiento": anterior.consentimiento,
+        **canal,
+    }
+    if anterior.consentimiento == "tutor":
+        datos.update(tutor_parentesco=anterior.tutor_parentesco, tutor_nombre=anterior.tutor_nombre,
+                     tutor_dni=anterior.tutor_dni)
+    return datos
+
+
 class RespuestaInvitacionSerializer(serializers.Serializer):
     """
     Respuesta desde la invitación pública (`POST /api/respuestas/`). Todos los valores llegan
@@ -522,6 +538,12 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"], **canal}
 
         invitado = self.context["invitado"]
+        if not attrs["edad"] and not attrs["consentimiento"]:
+            # "Sí" sin formulario (p. ej. "¡Sí podré asistir!" tras un "no"): se reutilizan los datos de su última
+            # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
+            anterior = invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).first()
+            if anterior:
+                return datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal)
         datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal}
 
         edad = attrs["edad"]
@@ -530,8 +552,10 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
         datos["edad"] = int(edad)
 
         for campo, maximo in (("nombres", 60), ("ap_paterno", 40), ("ap_materno", 40)):
-            if getattr(invitado, campo):
-                continue  # si el invitado ya lo tiene, se ignora
+            # Nombres y apellido paterno los registra el anfitrión: si ya están, se ignoran. El apellido
+            # materno lo puede corregir el invitado en cada confirmación.
+            if getattr(invitado, campo) and (campo != "ap_materno" or not attrs[campo]):
+                continue
             if attrs[campo]:
                 datos[campo] = _validar_nombre(attrs[campo], 2, maximo, campo)
             elif campo == "ap_materno":
