@@ -749,3 +749,133 @@ class BearerLargoTests(TestCase):
         _, auth, _ = auth_service.crear_cliente("x", "panel")
         with self.assertRaises(CommandError):
             call_command("cliente_api", "bearer", "--auth", auth, "--secret", "malo")
+
+
+class EnlacesInvitacionTests(TestCase):
+    def test_siempre_https_con_el_dominio_de_la_invitacion(self):
+        from api.services.enlaces import enlace_invitacion
+        with self.settings(INVITACION_BASE_URL="https://xvals.net"):
+            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")
+        with self.settings(INVITACION_BASE_URL="http://xvals.net/"):
+            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")   # http → https
+        with self.settings(INVITACION_BASE_URL="xvals.net"):
+            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")
+        with self.settings(INVITACION_BASE_URL="http://localhost:5173"):
+            self.assertEqual(enlace_invitacion("abc"), "http://localhost:5173/i/abc")  # desarrollo
+
+    @override_settings(API_REQUIERE_TOKEN=False, INVITACION_BASE_URL="https://xvals.net")
+    def test_el_panel_recibe_el_enlace_completo(self):
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        res = APIClient().get(f"/api/invitados/{inv.pk}/")
+        self.assertEqual(res.data["enlace_invitacion"], f"https://xvals.net/i/{inv.token}")
+
+
+@override_settings(INVITACION_BASE_URL="https://xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
+class PlantillaWhatsAppTests(TestCase):
+    def setUp(self):
+        from datetime import date, time as hora
+        from api.models import ConfiguracionWABA
+        ConfiguracionWABA.objects.create(phone_number_id="111", access_token="tok", template_name="invitacion_xv",
+                                         language_code="es")
+        evento = Evento.objects.create(slug="xv-amanda", nombre_quinceanera="Amanda Claribel",
+                                       fecha=date(2026, 12, 20), hora=hora(17, 0),
+                                       lugar_nombre="Villa Paliperro", lugar_direccion="Tarapoto",
+                                       codigo_vestimenta="Elegante")
+        self.inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
+                                           telefono="+51965938082")
+
+    @patch("api.services.waba_service.requests.post")
+    def test_envia_las_6_variables_y_el_boton_con_el_token(self, mock_post):
+        from api.services.waba_service import enviar_invitacion_waba
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
+        # el base_url que manda el panel ya no cambia el dominio
+        res = enviar_invitacion_waba(self.inv)
+        self.assertTrue(res["success"], res)
+
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual((plantilla["name"], plantilla["language"]["code"]), ("invitacion_xv", "es"))
+        cabecera, cuerpo, boton = plantilla["components"]
+        self.assertEqual(cabecera["parameters"][0]["image"]["link"], "https://cdn.test/wsp.jpg")
+        self.assertEqual([p["text"] for p in cuerpo["parameters"]], [
+            "Jhosep Gómez",
+            "Amanda Claribel",
+            "domingo 20 de diciembre de 2026, 5:00 p. m.",
+            "Villa Paliperro, Tarapoto",
+            "Elegante",
+            f"https://xvals.net/i/{self.inv.token}",
+        ])
+        self.assertEqual((boton["type"], boton["sub_type"], boton["index"]), ("button", "url", "0"))
+        self.assertEqual(boton["parameters"][0]["text"], self.inv.token)
+
+    @patch("api.services.waba_service.requests.post")
+    def test_sin_datos_del_evento_no_manda_variables_vacias(self, mock_post):
+        from api.services.waba_service import enviar_invitacion_waba
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
+        evento = self.inv.evento
+        evento.fecha = None
+        evento.lugar_nombre = ""
+        evento.lugar_direccion = ""
+        evento.codigo_vestimenta = "  Elegante\n sport  "
+        evento.save()
+        enviar_invitacion_waba(self.inv)
+        textos = [p["text"] for p in mock_post.call_args.kwargs["json"]["template"]["components"][1]["parameters"]]
+        self.assertEqual(textos[2:5], ["Por confirmar", "Por confirmar", "Elegante sport"])
+        self.assertTrue(all(t and "\n" not in t for t in textos))
+
+
+class DefinicionPlantillaWabaTests(TestCase):
+    @override_settings(INVITACION_BASE_URL="https://xvals.net")
+    def test_boton_dinamico_y_reglas_de_meta(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        d = definicion_plantilla("HANDLE")
+        cabecera, cuerpo, pie, botones = d["components"]
+        self.assertEqual((d["name"], d["language"], d["category"]), ("invitacion_xv", "es", "MARKETING"))
+        self.assertNotIn("código", cuerpo["text"])  # Meta lo toma como AUTHENTICATION y lo rechaza
+        self.assertEqual(cabecera["example"]["header_handle"], ["HANDLE"])
+        boton = botones["buttons"][0]
+        self.assertEqual(boton["url"], "https://xvals.net/i/{{1}}")
+        self.assertTrue(boton["example"][0].startswith("https://xvals.net/i/"))
+        self.assertEqual(boton["text"], "Confirmar asistencia")
+        # 6 variables en orden; el cuerpo no empieza ni termina con una variable; límites de Meta
+        self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), ["1", "2", "3", "4", "5", "6"])
+        self.assertFalse(cuerpo["text"].startswith("{{") or cuerpo["text"].endswith("}}"))
+        self.assertLessEqual(len(cuerpo["text"]), 1024)
+        self.assertLessEqual(len(pie["text"]), 60)
+        self.assertLessEqual(len(boton["text"]), 25)
+        self.assertEqual(len(cuerpo["example"]["body_text"][0]), 6)
+
+
+@override_settings(INVITACION_BASE_URL="https://xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
+class PlantillaBreveTests(TestCase):
+    def test_definicion_sin_fecha_lugar_ni_vestimenta(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        d = definicion_plantilla("H", "invitacion_xv_breve", formato="breve")
+        cuerpo = d["components"][1]
+        self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), ["1", "2", "3"])
+        for palabra in ("Cuándo", "Dónde", "Vestimenta", "código"):
+            self.assertNotIn(palabra, cuerpo["text"])
+        self.assertFalse(cuerpo["text"].endswith("}}"))
+        self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
+        self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://xvals.net/i/{{1}}")
+
+    @patch("api.services.waba_service.requests.post")
+    def test_envio_con_la_breve_manda_3_variables(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_invitacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
+                                         template_name="invitacion_xv_breve", language_code="es")
+        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
+        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
+                                      telefono="+51965938082")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        self.assertTrue(enviar_invitacion_waba(inv)["success"])
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "invitacion_xv_breve")
+        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
+                         ["Jhosep Gómez", "Amanda Claribel", f"https://xvals.net/i/{inv.token}"])
+        self.assertEqual(plantilla["components"][2]["parameters"][0]["text"], inv.token)
+        chat = inv.mensajes_chat.get().texto
+        self.assertNotIn("Cuándo", chat)
+

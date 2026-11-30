@@ -310,12 +310,10 @@ class EnviarInvitacionWABAView(APIView):
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         use_text_fallback = request.data.get('use_text_fallback', False)
-        base_url = request.data.get('base_url', 'http://localhost:5173')
 
         resultado = enviar_invitacion_waba(
             invitado=invitado,
-            use_text_fallback=use_text_fallback,
-            base_url=base_url
+            use_text_fallback=use_text_fallback
         )
 
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
@@ -329,7 +327,6 @@ class EnviarMasivoWABAView(APIView):
     def post(self, request):
         ids = request.data.get('invitado_ids', [])
         use_text_fallback = request.data.get('use_text_fallback', False)
-        base_url = request.data.get('base_url', 'http://localhost:5173')
 
         if ids:
             invitados = Invitado.objects.filter(id__in=ids)
@@ -348,8 +345,7 @@ class EnviarMasivoWABAView(APIView):
         for inv in invitados:
             res = enviar_invitacion_waba(
                 invitado=inv,
-                use_text_fallback=use_text_fallback,
-                base_url=base_url
+                use_text_fallback=use_text_fallback
             )
             if res.get("success"):
                 enviados_count += 1
@@ -376,8 +372,7 @@ class EnviarInvitacionCorreoView(APIView):
     """
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
-        base_url = request.data.get('base_url', 'http://localhost:5173')
-        resultado = enviar_invitacion_correo(invitado=invitado, base_url=base_url)
+        resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)
 
@@ -389,7 +384,6 @@ class EnviarMasivoCorreoView(APIView):
     """
     def post(self, request):
         ids = request.data.get('invitado_ids', [])
-        base_url = request.data.get('base_url', 'http://localhost:5173')
 
         if ids:
             invitados = Invitado.objects.filter(id__in=ids)
@@ -403,7 +397,7 @@ class EnviarMasivoCorreoView(APIView):
         resultados = []
         enviados_count = 0
         for inv in invitados:
-            res = enviar_invitacion_correo(invitado=inv, base_url=base_url)
+            res = enviar_invitacion_correo(invitado=inv)
             if res.get("success"):
                 enviados_count += 1
             resultados.append({

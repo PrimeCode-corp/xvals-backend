@@ -10,6 +10,7 @@ from api.models import (
 )
 from api.services.waba_service import normalizar_telefono_e164
 from api.services.confirmacion_service import calcular_edad
+from api.services.enlaces import enlace_invitacion
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
 
@@ -349,8 +350,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return value
 
     def get_enlace_invitacion(self, obj):
-        # Enlace para la interfaz de confirmación del invitado
-        return f"/i/{obj.token}"
+        # Enlace público completo de la invitación (https://xvals.net/i/<token>)
+        return enlace_invitacion(obj.token)
 
     def get_ultimo_envio(self, obj):
         """Último envío por WhatsApp (columna 'Estado WABA' del panel)."""

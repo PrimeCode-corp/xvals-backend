@@ -20,6 +20,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import ConfiguracionCorreo, Envio, EstadoEnvio, Canal
+from api.services.enlaces import enlace_invitacion
 
 MAILTRAP_SEND_URL = "https://send.api.mailtrap.io/api/send"
 MAILTRAP_SANDBOX_URL = "https://sandbox.api.mailtrap.io/api/send/{inbox_id}"
@@ -152,14 +153,14 @@ def tamano_nombre(nombre: str) -> tuple[int, int]:
     return max(14, min(42, escritorio)), max(11, min(36, movil))
 
 
-def construir_contenido_invitacion(invitado, base_url: str) -> dict:
+def construir_contenido_invitacion(invitado, base_url: str | None = None) -> dict:
     """Arma asunto, HTML y texto plano de la invitación (plantillas emails/invitacion.*)."""
     evento = invitado.evento
     contexto = {
         "invitado": invitado,
         "evento": evento,
         "nombre_quinceanera": (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO,
-        "enlace_confirmacion": f"{base_url.rstrip('/')}/i/{invitado.token}",
+        "enlace_confirmacion": enlace_invitacion(invitado.token, base_url),
         "imagen_cabecera": settings.CORREO_IMAGEN_CABECERA_URL,
     }
     contexto["nombre_px"], contexto["nombre_px_movil"] = tamano_nombre(contexto["nombre_quinceanera"])
@@ -170,7 +171,7 @@ def construir_contenido_invitacion(invitado, base_url: str) -> dict:
     }
 
 
-def enviar_invitacion_correo(invitado, base_url: str = "http://localhost:5173") -> dict:
+def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
     """
     Envía la invitación al correo del participante y registra el intento en `Envio`
     (canal=correo; el message_id de Mailtrap queda en `proveedor_id`).

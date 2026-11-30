@@ -6,6 +6,7 @@ import requests
 from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
+from api.services.enlaces import enlace_invitacion
 
 META_GRAPH_API_VERSION = "v21.0"
 META_GRAPH_URL = f"https://graph.facebook.com/{META_GRAPH_API_VERSION}"
@@ -79,14 +80,105 @@ def test_waba_credentials(phone_number_id: str, access_token: str) -> dict:
         }
 
 
-def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_url="http://localhost:5173") -> dict:
+DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+         "octubre", "noviembre", "diciembre")
+POR_CONFIRMAR = "Por confirmar"
+
+
+def _param(texto) -> str:
     """
-    Envía la plantilla de invitación oficial al participante por Meta WhatsApp Cloud API.
+    Valor para una variable de plantilla de Meta: sin saltos de línea, tabulaciones ni más de
+    4 espacios seguidos (Meta rechaza el envío), y nunca vacío.
+    """
+    limpio = " ".join(str(texto or "").split())
+    return limpio or POR_CONFIRMAR
+
+
+def formatear_fecha_evento(evento) -> str:
+    """'domingo 20 de diciembre de 2026, 5:00 p. m.' (o 'Por confirmar' si no hay fecha)."""
+    if not evento or not evento.fecha:
+        return POR_CONFIRMAR
+    f = evento.fecha
+    texto = f"{DIAS_SEMANA[f.weekday()]} {f.day} de {MESES[f.month - 1]} de {f.year}"
+    if evento.hora:
+        h = evento.hora
+        hora12 = h.hour % 12 or 12
+        texto += f", {hora12}:{h.minute:02d} {'a. m.' if h.hour < 12 else 'p. m.'}"
+    return texto
+
+
+def lugar_evento(evento) -> str:
+    """'Villa Paliperro, Tarapoto': nombre del local + dirección (si hay)."""
+    if not evento:
+        return POR_CONFIRMAR
+    partes = [p for p in ((evento.lugar_nombre or "").strip(), (evento.lugar_direccion or "").strip()) if p]
+    return ", ".join(partes) or POR_CONFIRMAR
+
+
+def nombre_saludo(invitado) -> str:
+    """Primer nombre + apellido paterno: 'Jhosep Gómez'."""
+    primero = (invitado.nombres or "").split()
+    nombre = " ".join(p for p in ((primero[0] if primero else ""), invitado.ap_paterno or "") if p)
+    return nombre or invitado.nombre_completo
+
+
+def imagen_cabecera_waba() -> str:
+    """
+    URL pública de wsp-cabecera.jpg (1200×628). `WABA_IMAGEN_CABECERA_URL` si está definida; si no,
+    la sirve el propio backend en Railway (/static/wsp/wsp-cabecera.jpg). Meta la descarga en cada envío.
+    """
+    url = getattr(settings, "WABA_IMAGEN_CABECERA_URL", "")
+    if url:
+        return url
+    dominio = getattr(settings, "RAILWAY_PUBLIC_DOMAIN", "")
+    if dominio:
+        return f"https://{dominio}/static/wsp/wsp-cabecera.jpg"
+    return getattr(settings, "CORREO_IMAGEN_CABECERA_URL", "")
+
+
+# Plantillas sin fecha, lugar ni vestimenta: cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} enlace
+PLANTILLAS_BREVES = {"invitacion_xv_breve"}
+
+
+def es_plantilla_breve(nombre_plantilla: str) -> bool:
+    return (nombre_plantilla or "").strip() in PLANTILLAS_BREVES
+
+
+def componentes_invitacion(invitado, enlace: str, breve: bool = False) -> list:
+    """
+    Breve (`invitacion_xv_breve`): cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} enlace.
+    Componentes de la plantilla `invitacion_xv` (ver wsp/wsp-plantilla.md):
+    cabecera = imagen; cuerpo {{1}} invitado, {{2}} quinceañera, {{3}} fecha, {{4}} lugar,
+    {{5}} vestimenta, {{6}} enlace completo; botón URL dinámico {{1}} = token
+    (Meta lo pega al final de https://xvals.net/i/).
+    """
+    evento = invitado.evento
+    saludo = _param(nombre_saludo(invitado))
+    quinceanera = _param(evento.nombre_quinceanera if evento else "Amanda Claribel")
+    if breve:
+        textos = [saludo, quinceanera, _param(enlace)]
+    else:
+        textos = [saludo, quinceanera, _param(formatear_fecha_evento(evento)), _param(lugar_evento(evento)),
+                  _param(evento.codigo_vestimenta if evento else ""), _param(enlace)]
+    return [
+        {"type": "header", "parameters": [{"type": "image", "image": {"link": imagen_cabecera_waba()}}]},
+        {"type": "body", "parameters": [{"type": "text", "text": t} for t in textos]},
+        {"type": "button", "sub_type": "url", "index": "0",
+         "parameters": [{"type": "text", "text": invitado.token}]},
+    ]
+
+
+def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_url=None) -> dict:
+    """
+    Envía la invitación al participante por Meta WhatsApp Cloud API con la plantilla configurada
+    (`invitacion_xv`: imagen, 6 variables y botón "Confirmar asistencia" con el token).
     Endpoint: POST https://graph.facebook.com/v21.0/{phone_number_id}/messages
+    El enlace siempre es https://xvals.net/i/<token> (`INVITACION_BASE_URL`); `base_url` solo para pruebas.
     """
     if not config:
         config = ConfiguracionWABA.objects.first()
-        
+
     if not config or not config.phone_number_id or not config.access_token:
         envio = Envio.objects.create(
             invitado=invitado,
@@ -101,7 +193,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
             "envio_id": envio.id,
             "error": "Credenciales de WABA no configuradas en el sistema."
         }
-        
+
     telefono_e164 = normalizar_telefono_e164(invitado.telefono)
     if not telefono_e164:
         envio = Envio.objects.create(
@@ -117,22 +209,32 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
             "envio_id": envio.id,
             "error": "El participante no cuenta con número telefónico válido."
         }
-        
+
     url = f"{META_GRAPH_URL}/{config.phone_number_id}/messages"
     headers = {
         "Authorization": f"Bearer {config.access_token}",
         "Content-Type": "application/json"
     }
-    
-    nombre_quinceanera = invitado.evento.nombre_quinceanera if (invitado.evento and invitado.evento.nombre_quinceanera) else "Amanda Claribel"
-    enlace_confirmacion = f"{base_url}/i/{invitado.token}"
-    
+
+    evento = invitado.evento
+    nombre_quinceanera = (evento.nombre_quinceanera if evento else "") or "Amanda Claribel"
+    enlace_confirmacion = enlace_invitacion(invitado.token, base_url)
+    plantilla = (config.template_name or "invitacion_xv").strip()
+    breve = es_plantilla_breve(plantilla)
+    detalles = "" if breve else (
+        f"📅 *Cuándo:* {formatear_fecha_evento(evento)}\n"
+        f"📍 *Dónde:* {lugar_evento(evento)}\n"
+        f"👗 *Vestimenta:* {_param(evento.codigo_vestimenta if evento else '')}\n\n"
+    )
+
+    # Mismo texto que la plantilla (también se guarda en el chat del participante)
     cuerpo_texto = (
-        f"✨ *Invitación Oficial — XV de {nombre_quinceanera}* ✨\n\n"
-        f"Hola *{invitado.nombre_completo}*, estás cordialmente invitado(a) a celebrar este momento especial.\n\n"
-        f"🎟️ *Pases Asignados:* {invitado.pases_asignados}\n"
-        f"🔗 *Enlace de Confirmación:* {enlace_confirmacion}\n\n"
-        f"Esperamos tu confirmación."
+        f"Hola, {nombre_saludo(invitado)} ✨\n\n"
+        f"*{nombre_quinceanera}* está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+        f"{detalles}"
+        f"Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
+        f"Si el botón no funciona, abre este enlace:\n{enlace_confirmacion}\n\n"
+        f"_Este enlace es personal: por favor, no lo compartas._"
     )
 
     if use_text_fallback:
@@ -147,52 +249,18 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
             }
         }
     else:
-        plantilla_nombre = (config.template_name or "invitacion_cumpleaos").strip()
-        codigo_idioma = (config.language_code or "es_PE").strip()
-        imagen_header_url = getattr(config, 'header_image_url', None) or "https://res.cloudinary.com/dtg0w0v8v/image/upload/v1795647159/unnamed_igk5l2.jpg"
-
-        # Estructura de componentes según la plantilla:
-        # Header: Imagen
-        # Body: 4 variables ({{1}} = Nombre quinceañera, {{2}} = Nombre invitado, {{3}} = Pases, {{4}} = Enlace)
-        components = []
-
-        if imagen_header_url:
-            components.append({
-                "type": "header",
-                "parameters": [
-                    {
-                        "type": "image",
-                        "image": {
-                            "link": imagen_header_url
-                        }
-                    }
-                ]
-            })
-
-        components.append({
-            "type": "body",
-            "parameters": [
-                {"type": "text", "text": str(nombre_quinceanera)},
-                {"type": "text", "text": str(invitado.nombre_completo)},
-                {"type": "text", "text": str(invitado.pases_asignados)},
-                {"type": "text", "text": str(enlace_confirmacion)}
-            ]
-        })
-
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": telefono_e164,
             "type": "template",
             "template": {
-                "name": plantilla_nombre,
-                "language": {
-                    "code": codigo_idioma
-                },
-                "components": components
+                "name": plantilla,
+                "language": {"code": (config.language_code or "es").strip()},
+                "components": componentes_invitacion(invitado, enlace_confirmacion, breve),
             }
         }
-        
+
     envio = Envio.objects.create(
         invitado=invitado,
         canal=Canal.WHATSAPP,

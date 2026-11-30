@@ -1,0 +1,220 @@
+"""
+Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
+
+    python manage.py plantilla_waba crear --waba-id <WABA_ID>    # sube la imagen de ejemplo y la crea en Meta
+    python manage.py plantilla_waba borrar                       # borra una plantilla rechazada para recrearla
+    python manage.py plantilla_waba crear --nombre invitacion_xv_breve --formato breve   # sin fecha/lugar/vestimenta
+    python manage.py plantilla_waba activar --nombre invitacion_xv_breve
+
+Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
+Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
+el código de verificación.
+    python manage.py plantilla_waba estado [--waba-id <WABA_ID>] # estado de aprobación
+    python manage.py plantilla_waba activar                      # si está APPROVED: la usa en los envíos
+
+El botón "Confirmar asistencia" es una URL dinámica: {INVITACION_BASE_URL}/i/{{1}} (https://xvals.net/i/{{1}});
+al enviar, el backend pone el token del invitado en {{1}}. La URL base queda fija al aprobarse.
+"""
+from pathlib import Path
+
+import requests
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+
+from api.models import ConfiguracionWABA
+from api.services.enlaces import base_invitacion
+
+G = "https://graph.facebook.com/v21.0"
+NOMBRE = "invitacion_xv"
+IDIOMA = "es"
+IMAGEN = Path(__file__).resolve().parents[2] / "static" / "wsp" / "wsp-cabecera.jpg"
+TOKEN_EJEMPLO = "q2V8hX0bW4m1yZr9cT6kLA"
+
+CUERPO = (
+    "Hola, {{1}} ✨\n\n"
+    "*{{2}}* está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+    "📅 *Cuándo:* {{3}}\n"
+    "📍 *Dónde:* {{4}}\n"
+    "👗 *Vestimenta:* {{5}}\n\n"
+    # Sin mencionar el código de verificación: Meta clasifica esos textos como AUTHENTICATION y rechaza
+    # la plantilla con INCORRECT_CATEGORY (pasó con MARKETING y con UTILITY).
+    "Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{6}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+
+
+# Breve: sin fecha, lugar ni vestimenta; solo lleva a abrir la invitación ({{1}} invitado, {{2}} quinceañera, {{3}} enlace)
+CUERPO_BREVE = (
+    "Hola, {{1}} ✨\n\n"
+    "*{{2}}* está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+    "Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{3}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+
+
+def _cuerpo(formato: str, base: str) -> dict:
+    enlace = f"{base}/i/{TOKEN_EJEMPLO}"
+    if formato == "breve":
+        return {"type": "BODY", "text": CUERPO_BREVE,
+                "example": {"body_text": [["Jhosep Gómez", "Amanda Claribel", enlace]]}}
+    return {"type": "BODY", "text": CUERPO, "example": {"body_text": [[
+        "Jhosep Gómez", "Amanda Claribel", "domingo 20 de diciembre de 2026, 5:00 p. m.",
+        "Villa Paliperro, Tarapoto", "Elegante", enlace,
+    ]]}}
+
+
+def definicion_plantilla(handle: str, nombre: str = NOMBRE, categoria: str = "MARKETING",
+                         formato: str = "completa") -> dict:
+    base = base_invitacion()
+    return {
+        "name": nombre,
+        "language": IDIOMA,
+        "category": categoria,
+        "parameter_format": "POSITIONAL",
+        "components": [
+            {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": [handle]}},
+            _cuerpo(formato, base),
+            {"type": "FOOTER", "text": "XVals · Tus quince, a tu ritmo"},
+            {"type": "BUTTONS", "buttons": [{
+                "type": "URL",
+                "text": "Confirmar asistencia",
+                "url": f"{base}/i/{{{{1}}}}",
+                "example": [f"{base}/i/{TOKEN_EJEMPLO}"],
+            }]},
+        ],
+    }
+
+
+class Command(BaseCommand):
+    help = "Crea, consulta o activa la plantilla de WhatsApp invitacion_xv (botón con enlace dinámico)."
+
+    def add_arguments(self, parser):
+        parser.add_argument("accion", choices=["crear", "estado", "activar", "borrar"])
+        parser.add_argument("--waba-id", help="ID de la cuenta de WhatsApp Business (WhatsApp Manager)")
+        parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
+        parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
+        parser.add_argument("--formato", default="completa", choices=["completa", "breve"],
+                            help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y enlace")
+
+    def handle(self, *args, accion, waba_id=None, nombre=NOMBRE, categoria="MARKETING", formato="completa", **options):
+        self.nombre, self.categoria, self.formato = nombre, categoria, formato
+        config = ConfiguracionWABA.objects.first()
+        if not config or not config.access_token:
+            raise CommandError("Falta el access token de WABA en la configuración del panel.")
+        self.token = config.access_token
+        waba_id = waba_id or config.waba_id
+
+        if accion == "crear":
+            self._crear(config, waba_id)
+        elif accion == "borrar":
+            self._borrar(waba_id)
+        elif accion == "estado":
+            self._mostrar_estado(waba_id)
+        else:
+            self._activar(config, waba_id)
+
+    # ------------------------------------------------------------------ Meta
+    def _get(self, ruta, **params):
+        r = requests.get(f"{G}/{ruta}", headers={"Authorization": f"Bearer {self.token}"}, params=params, timeout=30)
+        return r, r.json()
+
+    def _plantillas(self, waba_id):
+        r, data = self._get(f"{waba_id}/message_templates", name=self.nombre, fields="name,language,status,category,"
+                            "rejected_reason,components")
+        if r.status_code != 200:
+            raise CommandError(f"Meta no reconoce {waba_id} como WABA ID: {data.get('error', {}).get('message')}")
+        return [t for t in data.get("data", []) if t.get("name") == self.nombre]
+
+    def _subir_imagen(self) -> str:
+        """Resumable Upload API: devuelve el handle que Meta pide como ejemplo de la cabecera."""
+        _, info = self._get("debug_token", input_token=self.token, access_token=self.token)
+        app_id = (info.get("data") or {}).get("app_id")
+        if not app_id:
+            raise CommandError("No se pudo obtener el App ID del token.")
+        contenido = IMAGEN.read_bytes()
+        r = requests.post(f"{G}/{app_id}/uploads", params={
+            "file_name": IMAGEN.name, "file_length": len(contenido), "file_type": "image/jpeg",
+            "access_token": self.token,
+        }, timeout=30)
+        sesion = r.json().get("id")
+        if not sesion:
+            raise CommandError(f"No se pudo iniciar la subida de la imagen: {r.text[:300]}")
+        r = requests.post(f"{G}/{sesion}", headers={"Authorization": f"OAuth {self.token}", "file_offset": "0"},
+                          data=contenido, timeout=60)
+        handle = r.json().get("h")
+        if not handle:
+            raise CommandError(f"No se pudo subir la imagen: {r.text[:300]}")
+        return handle
+
+    # ------------------------------------------------------------------ acciones
+    def _crear(self, config, waba_id):
+        if not waba_id:
+            raise CommandError("Indica --waba-id.")
+        existentes = self._plantillas(waba_id)  # también valida que el WABA ID sea correcto
+        if existentes:
+            self.stdout.write(self.style.WARNING(f"{self.nombre} ya existe:"))
+            self._imprimir(existentes)
+            return
+        if config.waba_id != waba_id:
+            config.waba_id = waba_id
+            config.save(update_fields=["waba_id", "actualizado_en"])
+            self.stdout.write(f"WABA ID guardado en la configuración: {waba_id}")
+
+        handle = self._subir_imagen()
+        self.stdout.write("Imagen de ejemplo subida a Meta.")
+        r = requests.post(f"{G}/{waba_id}/message_templates", headers={"Authorization": f"Bearer {self.token}"},
+                          json=definicion_plantilla(handle, self.nombre, self.categoria, self.formato), timeout=30)
+        data = r.json()
+        if r.status_code != 200:
+            err = data.get("error", {})
+            raise CommandError(f"Meta rechazó la plantilla: {err.get('error_user_msg') or err.get('message')}")
+        self.stdout.write(self.style.SUCCESS(
+            f"Plantilla {self.nombre} creada: id {data.get('id')}, estado {data.get('status')}, "
+            f"categoría {data.get('category')}. Botón: {base_invitacion()}/i/{{{{1}}}}"))
+        if data.get("status") == "APPROVED":
+            self._activar(config, waba_id)
+        else:
+            self.stdout.write("Cuando Meta la apruebe: python manage.py plantilla_waba activar")
+
+    def _mostrar_estado(self, waba_id):
+        if not waba_id:
+            raise CommandError("Indica --waba-id.")
+        plantillas = self._plantillas(waba_id)
+        if not plantillas:
+            self.stdout.write(f"{self.nombre} no existe todavía en esa WABA.")
+        self._imprimir(plantillas)
+
+    def _activar(self, config, waba_id):
+        aprobadas = [t for t in self._plantillas(waba_id) if t.get("status") == "APPROVED"]
+        if not aprobadas:
+            raise CommandError(f"{self.nombre} todavía no está aprobada (ver: plantilla_waba estado).")
+        config.template_name = self.nombre
+        config.language_code = aprobadas[0].get("language") or IDIOMA
+        config.save(update_fields=["template_name", "language_code", "actualizado_en"])
+        self.stdout.write(self.style.SUCCESS(
+            f"Activada: los envíos usan {self.nombre} ({config.language_code})."))
+
+    def _borrar(self, waba_id):
+        """Borra la plantilla (solo si NO está aprobada, para no dejar sin plantilla a los envíos)."""
+        plantillas = self._plantillas(waba_id)
+        if not plantillas:
+            self.stdout.write(f"{self.nombre} no existe.")
+            return
+        if any(t.get("status") == "APPROVED" for t in plantillas):
+            raise CommandError(f"{self.nombre} está aprobada: no se borra desde aquí.")
+        r = requests.delete(f"{G}/{waba_id}/message_templates", headers={"Authorization": f"Bearer {self.token}"},
+                            params={"name": self.nombre}, timeout=30)
+        data = r.json()
+        if r.status_code != 200 or not data.get("success"):
+            raise CommandError(f"Meta no la borró: {data.get('error', {}).get('message')}")
+        self.stdout.write(self.style.SUCCESS(f"{self.nombre} borrada."))
+
+    def _imprimir(self, plantillas):
+        for t in plantillas:
+            boton = next((b for c in t.get("components", []) if c.get("type") == "BUTTONS"
+                          for b in c.get("buttons", [])), {})
+            motivo = f" | motivo: {t.get('rejected_reason')}" if t.get("rejected_reason") not in (None, "NONE") else ""
+            self.stdout.write(f"  {t['name']} ({t.get('language')}) · {t.get('status')} · {t.get('category')}"
+                              f" · botón: {boton.get('url', '—')}{motivo}")

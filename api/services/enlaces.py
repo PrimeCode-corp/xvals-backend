@@ -1,0 +1,25 @@
+"""
+Enlaces públicos de la invitación. Todos salen de `settings.INVITACION_BASE_URL`
+(por defecto https://xvals.net) y siempre con https, salvo localhost en desarrollo.
+El panel ya no decide el dominio: el `base_url` que envía se ignora.
+"""
+from urllib.parse import urlsplit, urlunsplit
+
+from django.conf import settings
+
+HOSTS_LOCALES = {"localhost", "127.0.0.1", "0.0.0.0"}
+
+
+def base_invitacion(base_url: str | None = None) -> str:
+    """Dominio de la invitación, con https forzado (excepto localhost) y sin barra final."""
+    base = (base_url or getattr(settings, "INVITACION_BASE_URL", "") or "https://xvals.net").strip().rstrip("/")
+    if "://" not in base:
+        base = f"https://{base}"
+    partes = urlsplit(base)
+    esquema = "http" if partes.hostname in HOSTS_LOCALES and partes.scheme == "http" else "https"
+    return urlunsplit((esquema, partes.netloc, partes.path.rstrip("/"), "", ""))
+
+
+def enlace_invitacion(token: str, base_url: str | None = None) -> str:
+    """https://xvals.net/i/<token>"""
+    return f"{base_invitacion(base_url)}/i/{token}"
