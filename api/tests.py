@@ -290,6 +290,60 @@ class InvitacionPublicaTests(TestCase):
         # Cliente aparte: en /respuestas/ el único Bearer es el permiso del OTP
         return APIClient().post("/api/respuestas/", cuerpo, format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
 
+    SI = {"asistencia": "si", "edad": "25", "ap_materno": "Sánchez", "consentimiento": "on"}
+
+    def test_canal_confirmacion_elegido_y_guardado_como_preferido(self, mock_otp, mock_correo, mock_waba, _):
+        permiso = self.verificar("whatsapp")["token"]
+        res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
+        mock_waba.assert_not_called()
+        self.assertIn("no incluye pases adicionales", mock_correo.call_args.args[2])
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.canal_preferido, "correo")
+        r = RespuestaInvitado.objects.get()
+        self.assertEqual((r.verificado_por, r.canal_confirmacion, r.confirmacion_enviada), ("whatsapp", "correo", True))
+
+    def test_sin_canal_usa_el_preferido_y_no_lo_cambia(self, mock_otp, mock_correo, mock_waba, _):
+        self.invitado.canal_preferido = "correo"
+        self.invitado.save()
+        res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.canal_preferido, "correo")
+
+    def test_sin_canal_ni_preferido_usa_el_del_codigo(self, mock_otp, mock_correo, mock_waba, _):
+        res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
+        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True})
+        self.assertIn("no podrás asistir", mock_waba.call_args.args[1])
+        self.invitado.refresh_from_db()
+        self.assertIsNone(self.invitado.canal_preferido)
+
+    def test_si_whatsapp_falla_sale_por_correo(self, mock_otp, mock_correo, mock_waba, _):
+        mock_waba.return_value = {"success": False, "error": "x"}
+        res = self.responder(self.verificar()["token"], canal_confirmacion="whatsapp", **self.SI)
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.canal_preferido, "whatsapp")  # la preferencia no cambia por el respaldo
+
+    def test_si_ningun_canal_sale_enviada_false(self, mock_otp, mock_correo, mock_waba, _):
+        mock_waba.return_value = {"success": False, "error": "x"}
+        permiso = self.verificar()["token"]
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        res = self.responder(permiso, canal_confirmacion="whatsapp", **self.SI)
+        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": False})
+
+    def test_canal_confirmacion_invalido_o_sin_dato_400_sin_gastar_permiso(self, *mocks):
+        permiso = self.verificar()["token"]
+        res = self.responder(permiso, canal_confirmacion="sms", **self.SI)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("canal_confirmacion", res.data["errores"])
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("canal_confirmacion", res.data["errores"])
+        self.assertEqual(self.responder(permiso, **self.SI).status_code, 201)
+
     def test_get_publico_sin_datos_sensibles(self, *mocks):
         res = self.client.get(self.base)
         self.assertEqual(res.status_code, 200)
@@ -952,3 +1006,16 @@ class ExportarExcelTests(TestCase):
     @override_settings(API_REQUIERE_TOKEN=True)
     def test_requiere_bearer(self):
         self.assertEqual(APIClient().get("/api/invitados/exportar/").status_code, 401)
+
+
+class ConfirmacionWhatsAppTests(TestCase):
+    @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
+    @patch("api.services.waba_service.requests.post")
+    def test_sin_plantilla_manda_texto_por_prime_code(self, mock_post):
+        import json
+        from api.services.waba_service import enviar_confirmacion_waba
+        mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}})
+        res = enviar_confirmacion_waba(Invitado(nombres="Ana", telefono="+51987654321"), "Hola Ana")
+        self.assertEqual(res, {"success": True, "wamid": "ABC"})
+        self.assertEqual(mock_post.call_args.args[0], "https://api.test/message/sendText/inst")
+        self.assertEqual(json.loads(mock_post.call_args.kwargs["data"]), {"number": "51987654321", "text": "Hola Ana"})

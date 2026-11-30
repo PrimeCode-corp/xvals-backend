@@ -347,6 +347,9 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
     actualiza al invitado. Solo toca el pase 1 (titular); los pases 2..N y
     `pases_confirmados` se gestionan desde el panel. 409 si confirma cuando ya estaba confirmado.
     Al guardarse, el permiso (`permiso_id`) queda usado: para otra respuesta hace falta un OTP nuevo.
+    `datos["canal_confirmacion"]` (opcional) elige por dónde sale la confirmación y queda como
+    `invitado.canal_preferido`. Devuelve `(respuesta, confirmacion)`, con
+    `confirmacion = {"canal", "enviada"}` o `None` si no se intentó enviar nada.
     """
     ahora = timezone.now()
     asiste = datos["asistencia"] == Asistencia.SI
@@ -376,6 +379,8 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         )
 
         invitado.respondido_en = ahora
+        if datos.get("canal_confirmacion"):
+            invitado.canal_preferido = datos["canal_confirmacion"]
         if datos.get("mensaje"):
             invitado.mensaje_para_quinceanera = datos["mensaje"]
 
@@ -412,17 +417,46 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
                 },
             )
 
-        transaction.on_commit(lambda: _notificar(invitado, respuesta, canal))
-    return respuesta
+    # Ya confirmada la transacción: el resultado del envío va en la respuesta HTTP
+    confirmacion = _notificar(invitado, respuesta, canal)
+    if confirmacion:
+        respuesta.canal_confirmacion = confirmacion["canal"]
+        respuesta.confirmacion_enviada = confirmacion["enviada"]
+        respuesta.save(update_fields=["canal_confirmacion", "confirmacion_enviada"])
+    return respuesta, confirmacion
 
 
 AVISO_SIN_PASES_EXTRA = "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
 
 
+def tiene_canal(invitado: Invitado, canal: str) -> bool:
+    dato = invitado.telefono if canal == Canal.WHATSAPP else invitado.correo
+    return bool((dato or "").strip())
+
+
+def canales_para_invitado(invitado: Invitado, elegido: str = None, verificado_por: str = None) -> list:
+    """
+    Orden de canales para escribirle al invitado: el elegido para este envío, si no su `canal_preferido`,
+    si no el canal con el que verificó (`verificado_por`, o el de su última respuesta). Después, el otro
+    canal como respaldo. Solo incluye canales de los que tiene el dato.
+    """
+    if not verificado_por:
+        ultima = invitado.respuestas.order_by("-creado_en").first()
+        verificado_por = ultima.verificado_por if ultima else None
+    primero = elegido or invitado.canal_preferido or verificado_por or Canal.WHATSAPP
+    orden = [primero] + [c for c in (Canal.WHATSAPP, Canal.CORREO) if c != primero]
+    return [c for c in orden if tiene_canal(invitado, c)]
+
+
 def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
-    """Confirmación al invitado por el canal verificado y aviso de alergias al catering."""
+    """
+    Confirmación al invitado y aviso de alergias al catering. La confirmación sale por el canal elegido
+    en el formulario (o el preferido / el verificado) y, si falla, por el otro. Devuelve
+    {"canal", "enviada"} con el canal por el que salió (o el último intentado), o None si no hubo canal.
+    """
+    confirmacion = None
     try:
-        _confirmar_al_invitado(invitado, respuesta, canal)
+        confirmacion = _confirmar_al_invitado(invitado, respuesta, canal)
     except Exception:
         logger.exception("Falló la confirmación al invitado %s", invitado.pk)
     if respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", ""):
@@ -436,24 +470,41 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
             )
         except Exception:
             logger.exception("Falló el aviso al catering (invitado %s)", invitado.pk)
+    return confirmacion
+
+
+def texto_confirmacion(invitado: Invitado, asistencia: str) -> str:
+    evento = invitado.evento
+    quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
+    nombre = invitado.nombres or invitado.nombre_completo
+    if asistencia == Asistencia.SI:
+        return (
+            f"Hola {nombre}, registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!\n\n"
+            f"{AVISO_SIN_PASES_EXTRA}"
+        )
+    return f"Hola {nombre}, registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisar!"
+
+
+def _enviar_por(invitado: Invitado, canal: str, texto: str) -> dict:
+    if canal == Canal.WHATSAPP:
+        return enviar_confirmacion_waba(invitado, f"✨ {texto}")
+    evento = invitado.evento
+    quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
+    return enviar_correo_simple(
+        invitado.correo, f"Tu respuesta — XV de {quinceanera}", texto,
+        nombre=invitado.nombre_completo, categoria="confirmacion",
+    )
 
 
 def _confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
-    if canal == Canal.WHATSAPP:
-        resultado = enviar_confirmacion_waba(invitado)
-    else:
-        evento = invitado.evento
-        quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
-        if respuesta.asistencia == Asistencia.SI:
-            texto = (
-                f"Hola {invitado.nombres}, registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!\n\n"
-                f"{AVISO_SIN_PASES_EXTRA}"
-            )
-        else:
-            texto = f"Hola {invitado.nombres}, registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisar!"
-        resultado = enviar_correo_simple(
-            invitado.correo, f"Tu respuesta — XV de {quinceanera}", texto,
-            nombre=invitado.nombre_completo, categoria="confirmacion",
-        )
-    if not resultado.get("success"):
-        logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, canal, resultado.get("error"))
+    # Si eligió medio en el formulario ya quedó como `canal_preferido`; si no, el preferido o el del permiso
+    canales = canales_para_invitado(invitado, verificado_por=canal)
+    if not canales:
+        return None
+    texto = texto_confirmacion(invitado, respuesta.asistencia)
+    for medio in canales:
+        resultado = _enviar_por(invitado, medio, texto)
+        if resultado.get("success"):
+            return {"canal": medio, "enviada": True}
+        logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, medio, resultado.get("error"))
+    return {"canal": canales[0], "enviada": False}

@@ -232,6 +232,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
     ultimo_envio = serializers.SerializerMethodField(read_only=True)
     ultimo_envio_correo = serializers.SerializerMethodField(read_only=True)
     pases = PaseSerializer(many=True, read_only=True)
+    ultima_respuesta = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -258,6 +259,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'restricciones_alimentarias',
             'mensaje_para_quinceanera',
             'respondido_en',
+            'canal_preferido',
+            'ultima_respuesta',
             'tutor',
             'activa',
             'vence',
@@ -271,6 +274,20 @@ class InvitadoSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['token', 'creado_en', 'respondido_en']
         extra_kwargs = {'nombres': {'required': False}}
+
+    def get_ultima_respuesta(self, obj):
+        """Última respuesta desde la invitación pública: canal verificado, canal elegido y si salió la confirmación."""
+        respuestas = list(obj.respuestas.all())  # ordenadas por -creado_en (prefetch en la lista)
+        if not respuestas:
+            return None
+        r = respuestas[0]
+        return {
+            "asistencia": r.asistencia,
+            "verificado_por": r.verificado_por,
+            "canal_confirmacion": r.canal_confirmacion,
+            "confirmacion_enviada": r.confirmacion_enviada,
+            "creado_en": r.creado_en,
+        }
 
     def get_tutor(self, obj):
         tutor = obj.tutor_o_none
@@ -454,14 +471,29 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
     tutor_parentesco = _texto()
     tutor_nombre = _texto()
     tutor_dni = _texto()
+    canal_confirmacion = _texto()
+
+    def validate_canal_confirmacion(self, valor):
+        """Opcional: "whatsapp" o "correo", y el invitado debe tener ese dato."""
+        if not valor:
+            return None
+        if valor not in Canal.values:
+            raise serializers.ValidationError("Elige WhatsApp o correo.")
+        invitado = self.context["invitado"]
+        if valor == Canal.WHATSAPP and not (invitado.telefono or "").strip():
+            raise serializers.ValidationError("Tu invitación no tiene un WhatsApp registrado.")
+        if valor == Canal.CORREO and not (invitado.correo or "").strip():
+            raise serializers.ValidationError("Tu invitación no tiene un correo registrado.")
+        return valor
 
     def validate(self, attrs):
+        canal = {"canal_confirmacion": attrs["canal_confirmacion"]} if attrs.get("canal_confirmacion") else {}
         if attrs["asistencia"] == Asistencia.NO:
-            # Si no asiste, el mensaje es el único dato que se acepta
-            return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"]}
+            # Si no asiste, el mensaje (y el medio para la confirmación) es lo único que se acepta
+            return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"], **canal}
 
         invitado = self.context["invitado"]
-        datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"]}
+        datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal}
 
         edad = attrs["edad"]
         if not edad.isdigit() or not 1 <= int(edad) <= 120:

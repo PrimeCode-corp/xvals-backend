@@ -188,6 +188,8 @@ class Invitado(models.Model):
     )
     mensaje_para_quinceanera = models.TextField(blank=True)
     respondido_en = models.DateTimeField(null=True, blank=True)
+    # Medio que el invitado eligió para que le escribamos (la última `canal_confirmacion` manda)
+    canal_preferido = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
 
     # El consentimiento (Ley 29733) y los datos del tutor están en `Tutor` (1 a 1: `invitado.tutor`)
 
@@ -438,7 +440,10 @@ class RespuestaInvitado(models.Model):
     tutor_nombre = models.CharField(max_length=80, blank=True)
     tutor_dni = models.CharField(max_length=8, blank=True)
     verificado_por = models.CharField(max_length=10, choices=Canal.choices)
-    ip = models.GenericIPAddressField(null=True, blank=True)
+    # Canal por el que se intentó enviar la confirmación y si el proveedor la aceptó (None = no se intentó)
+    canal_confirmacion = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
+    confirmacion_enviada = models.BooleanField(null=True, blank=True)
+    ip =models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=500, blank=True)
     # Id del permiso del OTP con el que se respondió: cada permiso sirve para UNA respuesta
     permiso_id = models.CharField(max_length=32, null=True, blank=True, unique=True)

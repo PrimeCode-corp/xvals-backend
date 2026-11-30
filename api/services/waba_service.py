@@ -549,13 +549,12 @@ def _enviar_plantilla(telefono: str, plantilla: str, components: list, config=No
     }
 
 
-def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
+def enviar_texto_whatsapp(telefono: str, texto: str) -> dict:
     """
-    Envía el código OTP por WhatsApp con la API de Prime Code
+    Mensaje de texto libre por la API de WhatsApp de Prime Code
     (`POST {WHATSAPP_API_URL}/message/sendText/{WHATSAPP_INSTANCE}`, cabecera `apiKey`).
     Ver `.agents/skills/cambios-backend/WHATSAPP-OTP.md`. No usa Meta WABA ni registra `Envio`.
-    `expira` es el vencimiento del código (para mostrar minutos y hora en Lima).
-    Devuelve {"success", "wamid"} o {"success": False, "error", "code"}. El código nunca se registra en logs.
+    Devuelve {"success", "wamid"} o {"success": False, "error", "code"}.
     """
     url_base = (getattr(settings, "WHATSAPP_API_URL", "") or "").rstrip("/")
     api_key = getattr(settings, "WHATSAPP_API_KEY", "")
@@ -563,26 +562,9 @@ def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
     if not (url_base and api_key and instancia):
         return {"success": False, "error": "La API de WhatsApp (Prime Code) no está configurada.", "code": "CONFIG_MISSING"}
 
-    telefono_e164 = normalizar_telefono_e164(invitado.telefono)
+    telefono_e164 = normalizar_telefono_e164(telefono)
     if not telefono_e164:
         return {"success": False, "error": "El invitado no tiene un número válido para WhatsApp.", "code": "INVALID_PHONE"}
-
-    minutos = max(1, round((expira - timezone.now()).total_seconds() / 60))
-    hora = timezone.localtime(expira, ZoneInfo("America/Lima")).strftime("%H:%M")
-    app = getattr(settings, "WHATSAPP_OTP_APP", "") or "XVals"
-    texto = "\n".join([
-        "🔐 *Código de verificación*",
-        "",
-        f"Hola, tu código para ingresar a *{app}* es:",
-        "",
-        f"*{codigo}*",
-        "",
-        f"⏳ Vence en *{minutos} minutos* (a las {hora}).",
-        "",
-        "🚫 No compartas este código con nadie. Nuestro equipo nunca te lo va a pedir.",
-        "",
-        "_Si no solicitaste este código, ignora este mensaje._",
-    ])
 
     try:
         response = requests.post(
@@ -601,7 +583,7 @@ def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
         data = {}
 
     if 200 <= response.status_code < 300:
-        return {"success": True, "wamid": (data.get("key") or {}).get("id")}
+        return {"success": True, "wamid": (data.get("key") or {}).get("id") if isinstance(data, dict) else None}
 
     mensajes = (data.get("response") or {}).get("message") if isinstance(data, dict) else None
     detalle = "; ".join(str(m) for m in mensajes) if isinstance(mensajes, list) else (data.get("error") if isinstance(data, dict) else "")
@@ -612,11 +594,41 @@ def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
     }
 
 
-def enviar_confirmacion_waba(invitado, config=None) -> dict:
-    """Confirma al invitado que su respuesta quedó registrada (solo si hay plantilla configurada)."""
+def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
+    """
+    Envía el código OTP por WhatsApp con la API de Prime Code (`enviar_texto_whatsapp`).
+    `expira` es el vencimiento del código (para mostrar minutos y hora en Lima).
+    Devuelve {"success", "wamid"} o {"success": False, "error", "code"}. El código nunca se registra en logs.
+    """
+    minutos = max(1, round((expira - timezone.now()).total_seconds() / 60))
+    hora = timezone.localtime(expira, ZoneInfo("America/Lima")).strftime("%H:%M")
+    app = getattr(settings, "WHATSAPP_OTP_APP", "") or "XVals"
+    texto = "\n".join([
+        "🔐 *Código de verificación*",
+        "",
+        f"Hola, tu código para ingresar a *{app}* es:",
+        "",
+        f"*{codigo}*",
+        "",
+        f"⏳ Vence en *{minutos} minutos* (a las {hora}).",
+        "",
+        "🚫 No compartas este código con nadie. Nuestro equipo nunca te lo va a pedir.",
+        "",
+        "_Si no solicitaste este código, ignora este mensaje._",
+    ])
+    return enviar_texto_whatsapp(invitado.telefono, texto)
+
+
+def enviar_confirmacion_waba(invitado, texto: str = "", config=None) -> dict:
+    """
+    Confirma al invitado por WhatsApp que su respuesta quedó registrada. Con una plantilla aprobada en
+    `ConfiguracionWABA.plantilla_confirmacion` usa Meta; si no hay, manda `texto` por la API de Prime Code.
+    """
     config = config or ConfiguracionWABA.objects.first()
     plantilla = ((config.plantilla_confirmacion if config else "") or "").strip()
-    if not plantilla:
-        return {"success": False, "error": "No hay plantilla de confirmación configurada.", "code": "TEMPLATE_MISSING"}
-    components = [{"type": "body", "parameters": [{"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
-    return _enviar_plantilla(invitado.telefono, plantilla, components, config)
+    if plantilla:
+        components = [{"type": "body", "parameters": [{"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
+        return _enviar_plantilla(invitado.telefono, plantilla, components, config)
+    if not texto:
+        return {"success": False, "error": "No hay plantilla ni texto de confirmación.", "code": "TEMPLATE_MISSING"}
+    return enviar_texto_whatsapp(invitado.telefono, texto)

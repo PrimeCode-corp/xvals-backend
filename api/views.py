@@ -227,7 +227,7 @@ class InvitadoListCreateView(APIView):
     def get(self, request):
         search = request.query_params.get('search', '').strip()
         queryset = _filtrar_invitados(
-            Invitado.objects.select_related('tutor').prefetch_related('pases').order_by('-creado_en'), search)
+            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'), search)
         serializer = InvitadoSerializer(queryset, many=True)
         return Response(serializer.data)
 
@@ -788,10 +788,12 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
             return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        invitacion_service.registrar_respuesta_publica(
+        _, confirmacion = invitacion_service.registrar_respuesta_publica(
             invitado, serializer.validated_data, canal,
             ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
             permiso_id=permiso_id,
         )
-        # El permiso ya no sirve: otra respuesta necesita un OTP nuevo
-        return Response({"success": True, "otp_vigente": False}, status=status.HTTP_201_CREATED)
+        # El permiso ya no sirve: otra respuesta necesita un OTP nuevo.
+        # `confirmacion`: {"canal", "enviada"} por dónde salió la confirmación, o null si no se intentó.
+        return Response({"success": True, "otp_vigente": False, "confirmacion": confirmacion},
+                        status=status.HTTP_201_CREATED)
