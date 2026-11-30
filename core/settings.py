@@ -5,6 +5,7 @@ Django settings for core project.
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import os
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -120,14 +121,24 @@ elif os.getenv('DATABASE_URL'):
         }
     }
 else:
+    # BD_ENTORNO=prod|qa|local elige el juego de variables <ENTORNO>_DB_* del .env
+    # (p. ej. QA_DB_HOST). Sin BD_ENTORNO se usan DB_* tal cual.
+    BD_ENTORNO = os.getenv('BD_ENTORNO', '').strip().lower()
+    if BD_ENTORNO and BD_ENTORNO not in ('prod', 'qa', 'local'):
+        raise ImproperlyConfigured(f"BD_ENTORNO='{BD_ENTORNO}' no válido: usa prod, qa o local.")
+    _prefijo = f"{BD_ENTORNO.upper()}_" if BD_ENTORNO else ""
+
+    def _var_db(nombre, defecto):
+        return os.getenv(f"{_prefijo}DB_{nombre}", defecto)
+
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.getenv('DB_NAME', 'xvals_db'),
-            'USER': os.getenv('DB_USER', 'postgres'),
-            'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
-            'HOST': os.getenv('DB_HOST', 'localhost'),
-            'PORT': os.getenv('DB_PORT', '5432'),
+            'NAME': _var_db('NAME', 'xvals_db'),
+            'USER': _var_db('USER', 'postgres'),
+            'PASSWORD': _var_db('PASSWORD', 'postgres'),
+            'HOST': _var_db('HOST', 'localhost'),
+            'PORT': _var_db('PORT', '5432'),
         }
     }
 
