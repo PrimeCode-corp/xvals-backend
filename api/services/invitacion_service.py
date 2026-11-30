@@ -124,6 +124,8 @@ def datos_publicos(invitado: Invitado) -> dict:
             "correo": enmascarar_correo(invitado.correo),
         },
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
+        # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
+        "datos_registrados": invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).exists(),
         "canal_preferido": canal_preferido_publico(invitado),
     }
 
