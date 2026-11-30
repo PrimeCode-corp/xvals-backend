@@ -319,6 +319,37 @@ class InvitacionPublicaTests(TestCase):
         self.invitado.refresh_from_db()
         self.assertIsNone(self.invitado.canal_preferido)
 
+    def canal_al_abrir(self):
+        res = self.client.get(self.base)
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data["canal_preferido"]
+
+    def test_canal_preferido_null_si_aun_no_responde(self, *_):
+        self.invitado.canal_preferido = "correo"  # p. ej. puesto desde el panel
+        self.invitado.save()
+        self.assertIsNone(self.canal_al_abrir())
+
+    def test_canal_preferido_al_abrir_es_el_ultimo_elegido(self, *_):
+        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
+        self.assertEqual(self.canal_al_abrir(), "correo")
+        # Un "no" con canal_confirmacion también lo cambia
+        res = self.responder(self.otp_nuevo(), asistencia="no", canal_confirmacion="whatsapp")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(self.canal_al_abrir(), "whatsapp")
+
+    def test_canal_preferido_sin_preferencia_usa_el_verificado(self, *_):
+        self.responder(self.verificar("correo")["token"], asistencia="no")
+        self.invitado.refresh_from_db()
+        self.assertIsNone(self.invitado.canal_preferido)
+        self.assertEqual(self.canal_al_abrir(), "correo")
+
+    def test_canal_preferido_nunca_un_medio_sin_dato(self, *_):
+        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        self.assertEqual(self.canal_al_abrir(), "whatsapp")
+        Invitado.objects.filter(pk=self.invitado.pk).update(telefono="")
+        self.assertIsNone(self.canal_al_abrir())
+
     def test_si_whatsapp_falla_sale_por_correo(self, mock_otp, mock_correo, mock_waba, _):
         mock_waba.return_value = {"success": False, "error": "x"}
         res = self.responder(self.verificar()["token"], canal_confirmacion="whatsapp", **self.SI)

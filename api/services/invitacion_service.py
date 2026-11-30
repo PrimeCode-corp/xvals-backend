@@ -124,7 +124,21 @@ def datos_publicos(invitado: Invitado) -> dict:
             "correo": enmascarar_correo(invitado.correo),
         },
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
+        "canal_preferido": canal_preferido_publico(invitado),
     }
+
+
+def canal_preferido_publico(invitado: Invitado):
+    """
+    Medio por el que el invitado eligió que le escribamos, para que el frontend no vuelva a preguntarlo:
+    su `canal_preferido` o, si respondió antes de que existiera, el canal con el que verificó su última
+    respuesta. `None` si aún no responde. Nunca un medio sin dato: si se borró, el otro (o `None`).
+    """
+    ultima = invitado.respuestas.order_by("-creado_en").first()
+    if not ultima:
+        return None
+    canales = canales_para_invitado(invitado, verificado_por=ultima.verificado_por)
+    return canales[0] if canales else None
 
 
 def datos_completos(invitado: Invitado) -> dict:
