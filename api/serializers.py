@@ -131,6 +131,7 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
     api_token = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=True)
     api_token_masked = serializers.SerializerMethodField(read_only=True)
     has_token = serializers.SerializerMethodField(read_only=True)
+    foto_perfil_bimi = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = ConfiguracionCorreo
@@ -140,6 +141,8 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
             'has_token',
             'sender_email',
             'sender_name',
+            'foto_perfil_url',
+            'foto_perfil_bimi',
             'use_sandbox',
             'inbox_id',
             'verificado',
@@ -156,6 +159,32 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
 
     def get_has_token(self, obj):
         return bool(obj.api_token)
+
+    def validate_foto_perfil_url(self, value):
+        value = (value or "").strip()
+        if value and not value.lower().startswith("https://"):
+            raise serializers.ValidationError("La foto de perfil debe estar publicada con https.")
+        return value
+
+    def get_foto_perfil_bimi(self, obj):
+        """
+        Registro DNS que hace que Gmail, Yahoo y Apple Mail muestren la foto del remitente (BIMI).
+        Hay que crearlo en el DNS del dominio del remitente; además el dominio necesita DMARC con
+        p=quarantine o p=reject, y Gmail exige un certificado VMC/CMC (se agrega con `a=`).
+        """
+        url = (obj.foto_perfil_url or "").strip()
+        dominio = (obj.sender_email or "").rpartition("@")[2].strip().lower()
+        if not url or not dominio:
+            return None
+        avisos = []
+        if not url.lower().split("?")[0].endswith(".svg"):
+            avisos.append("BIMI solo acepta el logo en SVG (perfil Tiny PS), no PNG ni JPG.")
+        return {
+            "registro": {"tipo": "TXT", "nombre": f"default._bimi.{dominio}", "valor": f"v=BIMI1; l={url};"},
+            "dmarc": {"tipo": "TXT", "nombre": f"_dmarc.{dominio}",
+                      "valor": f"v=DMARC1; p=quarantine; rua=mailto:dmarc@{dominio}"},
+            "avisos": avisos,
+        }
 
     def validate_inbox_id(self, value):
         value = (value or "").strip()

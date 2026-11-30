@@ -27,8 +27,11 @@ from django.utils import timezone
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
 )
-from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, enviar_correo_simple
-from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba
+from api.services.enlaces import enlace_invitacion
+from api.services.mailtrap_service import (
+    NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion, enviar_correo_simple,
+)
+from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
 
 logger = logging.getLogger(__name__)
 
@@ -473,25 +476,59 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
     return confirmacion
 
 
-def texto_confirmacion(invitado: Invitado, asistencia: str) -> str:
+SIN_DATO = "—"
+
+
+def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
+    """
+    Datos que el invitado registró, listos para la confirmación por correo (`datos`) y por WhatsApp
+    (parámetros de la plantilla `confirmacion_xv`). Ningún valor queda vacío (Meta no acepta parámetros vacíos).
+    """
     evento = invitado.evento
     quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
-    nombre = invitado.nombres or invitado.nombre_completo
-    if asistencia == Asistencia.SI:
-        return (
-            f"Hola {nombre}, registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!\n\n"
-            f"{AVISO_SIN_PASES_EXTRA}"
-        )
-    return f"Hola {nombre}, registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisar!"
+    asiste = respuesta.asistencia == Asistencia.SI
+    if asiste:
+        mensaje_principal = f"Registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!"
+        cierre = AVISO_SIN_PASES_EXTRA
+    else:
+        mensaje_principal = f"Registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisarnos!"
+        cierre = "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta."
+    tutor = ""
+    if respuesta.consentimiento == "tutor" and respuesta.tutor_nombre:
+        tutor = f"{respuesta.get_tutor_parentesco_display() or respuesta.tutor_parentesco} · {respuesta.tutor_nombre}"
+
+    resumen = {
+        "asiste": asiste,
+        "quinceanera": quinceanera,
+        "saludo": nombre_saludo(invitado),
+        "mensaje_principal": mensaje_principal,
+        "nombre": invitado.nombre_completo,
+        "respuesta": "Asistiré" if asiste else "No podré asistir",
+        "edad": f"{respuesta.edad} años" if asiste and respuesta.edad else SIN_DATO,
+        "alergias": (respuesta.alergias or "Ninguna") if asiste else SIN_DATO,
+        "mensaje": respuesta.mensaje or SIN_DATO,
+        "tutor": tutor,
+        "cierre": cierre,
+        "enlace": enlace_invitacion(invitado.token),
+    }
+    datos = [("Nombre", resumen["nombre"]), ("Respuesta", resumen["respuesta"])]
+    if asiste:
+        datos += [("Edad", resumen["edad"]), ("Alergias o restricciones", resumen["alergias"])]
+        if tutor:
+            datos.append(("Autoriza (menor de 14)", tutor))
+    datos.append(("Mensaje para la quinceañera", resumen["mensaje"]))
+    resumen["datos"] = datos
+    if tutor:
+        resumen["edad"] = f"{resumen['edad']} (autoriza: {tutor})"
+    return resumen
 
 
-def _enviar_por(invitado: Invitado, canal: str, texto: str) -> dict:
+def _enviar_por(invitado: Invitado, canal: str, resumen: dict) -> dict:
     if canal == Canal.WHATSAPP:
-        return enviar_confirmacion_waba(invitado, f"✨ {texto}")
-    evento = invitado.evento
-    quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
+        return enviar_confirmacion_waba(invitado, resumen)
+    contenido = construir_contenido_confirmacion(invitado, resumen)
     return enviar_correo_simple(
-        invitado.correo, f"Tu respuesta — XV de {quinceanera}", texto,
+        invitado.correo, contenido["subject"], contenido["text"], html=contenido["html"],
         nombre=invitado.nombre_completo, categoria="confirmacion",
     )
 
@@ -501,9 +538,9 @@ def _confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, can
     canales = canales_para_invitado(invitado, verificado_por=canal)
     if not canales:
         return None
-    texto = texto_confirmacion(invitado, respuesta.asistencia)
+    resumen = resumen_respuesta(invitado, respuesta)
     for medio in canales:
-        resultado = _enviar_por(invitado, medio, texto)
+        resultado = _enviar_por(invitado, medio, resumen)
         if resultado.get("success"):
             return {"canal": medio, "enviada": True}
         logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, medio, resultado.get("error"))

@@ -125,6 +125,10 @@ class ConfiguracionCorreo(models.Model):
     sender_name = models.CharField(max_length=120, blank=True, default="XVals Invitaciones")
     use_sandbox = models.BooleanField(default=True, help_text="True = Email Testing (inbox de pruebas)")
     inbox_id = models.CharField(max_length=40, blank=True, help_text="ID del inbox (solo Sandbox)")
+    # Foto de perfil del remitente: Gmail, Yahoo y Apple Mail la toman del registro BIMI del dominio
+    # (DNS), no de Mailtrap. Aquí se guarda el logo (SVG Tiny PS, https) para generar ese registro.
+    foto_perfil_url = models.URLField(max_length=500, blank=True,
+                                      help_text="Logo SVG (Tiny PS) público por https para BIMI")
     verificado = models.BooleanField(default=False, help_text="Último correo de prueba enviado con éxito")
     ultimo_mensaje_prueba = models.TextField(blank=True)
     actualizado_en = models.DateTimeField(auto_now=True)
