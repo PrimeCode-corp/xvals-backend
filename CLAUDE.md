@@ -53,6 +53,7 @@ Single app `api`, mounted at `/api/` (`core/urls.py`). Every route in `api/urls.
 | `mailtrap_service.py` | Email (invitation, OTP, confirmations) |
 | `enlaces.py` | Every public URL: `{INVITACION_BASE_URL}/i/<token>`, https forced (except localhost) |
 | `exportacion_service.py` | Participants Excel (`GET /api/invitados/exportar/[?search=]`, openpyxl): DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO |
+| `importacion_service.py` | Participants import (`POST /api/invitados/importar/`): multipart `archivo` (.xlsx, same columns as the export; APELLIDO MATERNO optional) or JSON `{filas}` to retry rows fixed in the panel. Valid rows are created right away (`origen=importacion`) with `InvitadoSerializer` rules; returns `{total, importados, omitidos (DNI already registered, never overwritten), errores [{fila, datos, errores{campo}}]}` |
 | `confirmacion_service.py` | Panel-side RSVP (`/api/invitados/token/<token>/`), syncs all passes |
 
 ### Authentication: every endpoint needs `Authorization: Bearer`
@@ -78,6 +79,7 @@ A token baked into a browser build is public. The guest invitation frontend must
 
 ### Data model (`api/models.py`)
 
+- **Soft delete:** `Invitado.registro_activo` (+ `eliminado_en`). `DELETE /api/invitados/<id>/` and `POST /api/invitados/eliminar/ {ids}` (bulk) only set it to `False`. The default manager `Invitado.objects` hides deleted rows everywhere (panel list, export, sends, stats, public invitation → 404); use `Invitado.todos` to see them (`base_manager_name = "todos"`, so FK access still works). Not the same as `activa`, which only voids the invitation link.
 - `Evento` → `Invitado` → `Pase` (pass #1 is the holder, `es_titular=True`). `Invitado` stores `nombres`, `ap_paterno`, `ap_materno` (`nombre_completo` is a property with a setter that splits a full name, also used by the serializer for compatibility) and `tipo_doc` + `documento` (`dni` property). `token = secrets.token_urlsafe(16)`; public URLs always use it, never numeric ids.
 - `Tutor` (table `tutor`, 1:1, `invitado.tutor` or `invitado.tutor_o_none`): consent (`consentimiento`, `consentimiento_en`, Ley 29733) and, for guests under 14, `dni`/`nombre`/`parentesco`. The serializer exposes it as `tutor` and repeats `consentimiento`/`consentimiento_en` at top level.
 - `InvitadoSerializer` requires `nombres`, `ap_paterno`, DNI, `correo` and a valid E.164 `telefono` on create and refuses blanking them on edit; error keys follow what the client sent (`dni` vs `documento`, `nombre_completo`). A blank `dni` never wipes a passport/carné. Peruvian 9-digit numbers get `+51` (`normalizar_telefono_e164`).

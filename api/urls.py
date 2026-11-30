@@ -6,6 +6,8 @@ from api.views import (
     WABATestConnectionView,
     InvitadoListCreateView,
     ExportarInvitadosExcelView,
+    ImportarInvitadosExcelView,
+    EliminarInvitadosView,
     InvitadoDetailView,
     InvitadoByTokenView,
     EnviarInvitacionWABAView,
@@ -56,6 +58,8 @@ urlpatterns = [
     # Gestión de Participantes / Invitados
     path('invitados/', InvitadoListCreateView.as_view(), name='invitados-list-create'),
     path('invitados/exportar/', ExportarInvitadosExcelView.as_view(), name='invitados-exportar'),
+    path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
+    path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
     # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
