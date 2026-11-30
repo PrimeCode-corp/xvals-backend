@@ -179,17 +179,19 @@ Plantillas definidas en `plantilla_waba`:
 | Plantilla | Formato | Uso |
 |---|---|---|
 | `invitacion_xv_oficial` | `oficial` | Invitación activa hoy |
-| `invitacion_xv_elegante` | `elegante` | Invitación con el diseño nuevo (en revisión en Meta) |
-| `confirmacion_asistencia_xv` | `confirmacion_asiste` | Confirmación de "Asistiré" (en revisión) |
-| `confirmacion_rechazo_xv` | `confirmacion_no_asiste` | Confirmación de "No podré asistir" (en revisión) |
+| `invitacion_xv_corona` | `corona` | Invitación con el diseño del cliente (en revisión en Meta) |
+| `confirmacion_si_xv` | `confirmacion_asiste` | Confirmación de "Asistiré" (en revisión) |
+| `confirmacion_no_xv` | `confirmacion_no_asiste` | Confirmación de "No podré asistir" (en revisión) |
+
+El enlace de las confirmaciones termina en `/confirmar` (`https://www.xvals.net/i/<token>/confirmar`), por texto, por correo y en el botón. Meta solo admite la variable al final de la URL del botón, así que la plantilla dice `…/i/{{1}}` y el backend manda `{{1}} = "<token>/confirmar"`.
 
 La confirmación son dos plantillas porque Meta no admite líneas condicionales: el backend usa la de asistencia o
 la de rechazo según la respuesta. El texto por Prime Code sigue la misma lógica.
 
 ```powershell
-python manage.py plantilla_waba estado --nombre invitacion_xv_elegante
-python manage.py plantilla_waba activar --nombre invitacion_xv_elegante --formato elegante
-python manage.py plantilla_waba activar --nombre confirmacion_asistencia_xv --formato confirmacion_asiste  # exige las dos aprobadas
+python manage.py plantilla_waba estado --nombre invitacion_xv_corona
+python manage.py plantilla_waba activar --nombre invitacion_xv_corona --formato corona
+python manage.py plantilla_waba activar --nombre confirmacion_si_xv --formato confirmacion_asiste  # exige las dos aprobadas
 ```
 
 Reglas de Meta que ya costaron rechazos: no mencionar el "código de verificación" en invitaciones ni

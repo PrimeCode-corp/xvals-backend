@@ -144,28 +144,27 @@ def imagen_cabecera_waba() -> str:
 #   oficial  → {{1}} quinceañera, {{2}} invitado, {{3}} enlace ("✨ Invitación Oficial — XV de …")
 #   breve    → {{1}} invitado, {{2}} quinceañera, {{3}} enlace (sin fecha, lugar ni vestimenta)
 #   completa → {{1}} invitado, {{2}} quinceañera, {{3}} fecha, {{4}} lugar, {{5}} vestimenta, {{6}} enlace
-#   elegante → {{1}} quinceañera, {{2}} invitado, {{3}} quinceañera, {{4}} enlace (diseño actual, ver abajo)
+#   corona   → {{1}} quinceañera, {{2}} invitado, {{3}} quinceañera, {{4}} enlace (diseño actual, ver abajo)
 PLANTILLAS_OFICIALES = {"invitacion_xv_oficial"}
 PLANTILLAS_BREVES = {"invitacion_xv_breve"}
-PLANTILLAS_ELEGANTES = {"invitacion_xv_elegante"}
+PLANTILLAS_CORONA = {"invitacion_xv_corona"}
 
-# Diseño actual de la invitación (mismo mensaje que la oficial, con otro diseño y otros emojis).
+# Diseño actual de la invitación (el que definió el cliente: 👑 … ✨ 👑🌸).
 # Sin mencionar el código de verificación: Meta lo clasifica como AUTHENTICATION (INCORRECT_CATEGORY).
-CUERPO_INVITACION_ELEGANTE = (
-    "🌹 *Invitación Oficial* 🌹\n"
-    "💫 XV años de *{{1}}* 💫\n\n"
-    "Hola, *{{2}}* 🤍\n\n"
-    "*{{3}}* está por cumplir quince años y quiere que seas parte de su cuento. 🦋✨\n\n"
-    "💌 Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
-    "🔗 Si el botón no funciona, abre este enlace:\n{{4}}\n\n"
-    "🔒 _Este enlace es personal: por favor, no lo compartas._"
+CUERPO_INVITACION_CORONA = (
+    "👑 XV de {{1}} — Invitación Oficial 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "{{3}} está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+    "Toca *Confirmar asistencia* para que reservemos tu lugar en su gran noche.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{4}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
 )
 
 
 def formato_plantilla(nombre_plantilla: str) -> str:
     nombre = (nombre_plantilla or "").strip()
-    if nombre in PLANTILLAS_ELEGANTES:
-        return "elegante"
+    if nombre in PLANTILLAS_CORONA:
+        return "corona"
     if nombre in PLANTILLAS_OFICIALES:
         return "oficial"
     if nombre in PLANTILLAS_BREVES:
@@ -177,9 +176,9 @@ def es_plantilla_breve(nombre_plantilla: str) -> bool:
     return formato_plantilla(nombre_plantilla) != "completa"
 
 
-def texto_invitacion_elegante(quinceanera: str, saludo: str, enlace: str) -> str:
+def texto_invitacion_corona(quinceanera: str, saludo: str, enlace: str) -> str:
     """La invitación con el diseño actual y los valores puestos (chat del panel y envío de texto)."""
-    return _rellenar(CUERPO_INVITACION_ELEGANTE, [quinceanera, saludo, quinceanera, enlace])
+    return _rellenar(CUERPO_INVITACION_CORONA, [quinceanera, saludo, quinceanera, enlace])
 
 
 def componentes_invitacion(invitado, enlace: str, formato="completa") -> list:
@@ -195,7 +194,7 @@ def componentes_invitacion(invitado, enlace: str, formato="completa") -> list:
     evento = invitado.evento
     saludo = _param(nombre_saludo(invitado))
     quinceanera = _param(evento.nombre_quinceanera if evento else "Amanda Claribel")
-    if formato == "elegante":
+    if formato == "corona":
         textos = [quinceanera, saludo, quinceanera, _param(enlace)]
     elif formato == "oficial":
         textos = [quinceanera, saludo, _param(enlace)]
@@ -289,8 +288,8 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
         f"Si el botón no funciona, abre este enlace:\n{enlace_confirmacion}\n\n"
         f"_Este enlace es personal: por favor, no lo compartas._"
     )
-    if formato == "elegante":
-        cuerpo_texto = texto_invitacion_elegante(nombre_quinceanera, nombre_saludo(invitado), enlace_confirmacion)
+    if formato == "corona":
+        cuerpo_texto = texto_invitacion_corona(nombre_quinceanera, nombre_saludo(invitado), enlace_confirmacion)
 
     if use_text_fallback:
         payload = {
@@ -672,41 +671,43 @@ CUERPO_CONFIRMACION = (
 PIE_WHATSAPP = "XVals · Tus quince, a tu ritmo"
 AVISO_PASES_WHATSAPP = "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
 
-# Diseño actual de la confirmación. Meta no admite líneas condicionales ni saltos de línea en los parámetros,
-# así que "Asistiré" y "No podré asistir" son dos plantillas hermanas con el mismo diseño (en la de "no" no van
-# edad, alergias ni el aviso de pases). La API de texto de Prime Code usa estos mismos cuerpos.
+# Diseño actual de la confirmación (el que definió el cliente: 👑 … ✨ 👤 📝 🎂 🍽️ 💌). Meta no admite líneas
+# condicionales ni saltos de línea en los parámetros, y la de "asistiré" lleva la línea 👑🌸 y el aviso de pases,
+# así que "Asistiré" y "No podré asistir" son dos plantillas hermanas. La API de texto de Prime Code usa estos
+# mismos cuerpos y cambia "con el botón de abajo." por "aquí:" + el enlace.
 CUERPO_CONFIRMACION_ASISTE = (
-    "🌹 *Confirmación de asistencia* 🌹\n"
-    "💫 XV años de *{{1}}* 💫\n\n"
-    "Hola, *{{2}}* 🤍\n\n"
-    "🥂 Registramos tu asistencia a los XV de {{3}}. ¡Te esperamos!\n\n"
-    "📋 *Tus datos registrados*\n"
-    "▫️ Nombre: {{4}}\n"
-    "▫️ Respuesta: Asistiré ✅\n"
-    "▫️ Edad: {{5}}\n"
-    "▫️ Alergias o restricciones: {{6}}\n"
-    "▫️ Mensaje para la quinceañera: {{7}}\n\n"
-    f"🎟️ _{AVISO_PASES_WHATSAPP}_\n\n"
-    "✏️ Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos tu asistencia a los XV de {{3}}. ¡Te esperamos!\n"
+    "👑🌸\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "📝 Respuesta: Asistiré\n"
+    "🎂 Edad: {{5}}\n"
+    "🍽️ Alergias o restricciones: {{6}}\n"
+    "💌 Mensaje para la quinceañera: {{7}}\n\n"
+    f"{AVISO_PASES_WHATSAPP}\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
 )
 CAMPOS_CONFIRMACION_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre", "edad", "alergias", "mensaje")
 
 CUERPO_CONFIRMACION_NO_ASISTE = (
-    "🌹 *Confirmación de respuesta* 🌹\n"
-    "💫 XV años de *{{1}}* 💫\n\n"
-    "Hola, *{{2}}* 🤍\n\n"
-    "💐 Registramos que no podrás asistir a los XV de {{3}}. ¡Gracias por avisarnos!\n\n"
-    "📋 *Tus datos registrados*\n"
-    "▫️ Nombre: {{4}}\n"
-    "▫️ Respuesta: No podré asistir\n"
-    "▫️ Mensaje para la quinceañera: {{5}}\n\n"
-    "🔄 Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
-    "✏️ Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos que no podrás asistir a los XV de {{3}}. ¡Gracias por avisarnos!\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "📝 Respuesta: No podré asistir\n"
+    "🎂 Edad: —\n"
+    "🍽️ Alergias o restricciones: —\n"
+    "💌 Mensaje para la quinceañera: {{5}}\n\n"
+    "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
 )
 CAMPOS_CONFIRMACION_NO_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre", "mensaje")
 
 # Plantilla de "asistiré" (la que se activa en `ConfiguracionWABA.plantilla_confirmacion`) → su hermana de "no"
-PAREJAS_CONFIRMACION = {"confirmacion_asistencia_xv": "confirmacion_rechazo_xv"}
+PAREJAS_CONFIRMACION = {"confirmacion_si_xv": "confirmacion_no_xv"}
 
 
 def _asiste(resumen: dict) -> bool:
@@ -735,10 +736,12 @@ def texto_confirmacion_whatsapp(resumen: dict, enlace: str = "") -> str:
     return f"{texto}\n\n_{PIE_WHATSAPP}_"
 
 
-def componentes_confirmacion(invitado, resumen: dict, campos=CAMPOS_CONFIRMACION) -> list:
+def componentes_confirmacion(invitado, resumen: dict, campos=CAMPOS_CONFIRMACION, sufijo: str = "") -> list:
+    """`sufijo` se agrega al token del botón (Meta solo admite la variable al final de la URL)."""
     return [
         {"type": "body", "parameters": [{"type": "text", "text": _param(resumen.get(c))} for c in campos]},
-        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": invitado.token}]},
+        {"type": "button", "sub_type": "url", "index": "0",
+         "parameters": [{"type": "text", "text": f"{invitado.token}{sufijo}"}]},
     ]
 
 
@@ -755,7 +758,8 @@ def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None)
         if plantilla in PAREJAS_CONFIRMACION:
             asiste = _asiste(resumen)
             plantilla = plantilla if asiste else PAREJAS_CONFIRMACION[plantilla]
-            components = componentes_confirmacion(invitado, resumen, cuerpo_confirmacion(asiste)[1])
+            # Botón …/i/{{1}} con {{1}} = "<token>/confirmar", igual que el enlace del texto
+            components = componentes_confirmacion(invitado, resumen, cuerpo_confirmacion(asiste)[1], "/confirmar")
         elif plantilla in PLANTILLAS_CONFIRMACION:
             components = componentes_confirmacion(invitado, resumen)
         else:
