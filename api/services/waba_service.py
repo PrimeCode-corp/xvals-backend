@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from zoneinfo import ZoneInfo
 
@@ -7,6 +8,8 @@ from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
 from api.services.enlaces import enlace_invitacion
+
+logger = logging.getLogger(__name__)
 
 META_GRAPH_API_VERSION = "v21.0"
 META_GRAPH_URL = f"https://graph.facebook.com/{META_GRAPH_API_VERSION}"
@@ -619,16 +622,64 @@ def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
     return enviar_texto_whatsapp(invitado.telefono, texto)
 
 
-def enviar_confirmacion_waba(invitado, texto: str = "", config=None) -> dict:
+# Plantilla de confirmación de respuesta (la crea `plantilla_waba crear --formato confirmacion`).
+# Cuerpo: {{1}} quinceañera, {{2}} saludo, {{3}} mensaje principal, {{4}} nombre, {{5}} respuesta, {{6}} edad,
+# {{7}} alergias, {{8}} mensaje para la quinceañera, {{9}} cierre (aviso de pases / agradecimiento).
+# Botón URL dinámico {{1}} = token (Ver mi invitación). Sin "código": Meta lo clasifica como AUTHENTICATION.
+PLANTILLAS_CONFIRMACION = {"confirmacion_xv"}
+CAMPOS_CONFIRMACION = ("quinceanera", "saludo", "mensaje_principal", "nombre", "respuesta", "edad", "alergias",
+                       "mensaje", "cierre")
+CUERPO_CONFIRMACION = (
+    "✨ Confirmación — XV de {{1}} ✨\n\n"
+    "Hola, {{2}} 👑\n\n"
+    "{{3}}\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "📝 Respuesta: {{5}}\n"
+    "🎂 Edad: {{6}}\n"
+    "🍽️ Alergias o restricciones: {{7}}\n"
+    "💌 Mensaje para la quinceañera: {{8}}\n\n"
+    "{{9}}\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
+)
+
+
+def texto_confirmacion_whatsapp(resumen: dict, enlace: str = "") -> str:
+    """El mismo texto de la plantilla, con los valores puestos (para la API de texto de Prime Code)."""
+    texto = CUERPO_CONFIRMACION
+    for indice, campo in enumerate(CAMPOS_CONFIRMACION, start=1):
+        texto = texto.replace("{{%d}}" % indice, _param(resumen.get(campo)))
+    if enlace:
+        texto = texto.replace("con el botón de abajo.", f"aquí:\n{enlace}")
+    return f"{texto}\n\n_XVals · Tus quince, a tu ritmo_"
+
+
+def componentes_confirmacion(invitado, resumen: dict) -> list:
+    return [
+        {"type": "body", "parameters": [{"type": "text", "text": _param(resumen.get(c))} for c in CAMPOS_CONFIRMACION]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": invitado.token}]},
+    ]
+
+
+def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None) -> dict:
     """
-    Confirma al invitado por WhatsApp que su respuesta quedó registrada. Con una plantilla aprobada en
-    `ConfiguracionWABA.plantilla_confirmacion` usa Meta; si no hay, manda `texto` por la API de Prime Code.
+    Confirma al invitado por WhatsApp su respuesta con los datos que registró (`resumen`, ver
+    `invitacion_service.resumen_respuesta`). Con una plantilla aprobada en `ConfiguracionWABA.plantilla_confirmacion`
+    usa Meta; si no hay o Meta la rechaza, manda el mismo texto por la API de Prime Code.
     """
+    resumen = resumen or {}
     config = config or ConfiguracionWABA.objects.first()
     plantilla = ((config.plantilla_confirmacion if config else "") or "").strip()
-    if plantilla:
-        components = [{"type": "body", "parameters": [{"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
-        return _enviar_plantilla(invitado.telefono, plantilla, components, config)
-    if not texto:
-        return {"success": False, "error": "No hay plantilla ni texto de confirmación.", "code": "TEMPLATE_MISSING"}
-    return enviar_texto_whatsapp(invitado.telefono, texto)
+    if plantilla and config.phone_number_id and config.access_token:
+        if plantilla in PLANTILLAS_CONFIRMACION:
+            components = componentes_confirmacion(invitado, resumen)
+        else:
+            components = [{"type": "body", "parameters": [
+                {"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
+        resultado = _enviar_plantilla(invitado.telefono, plantilla, components, config)
+        if resultado.get("success"):
+            return resultado
+        logger.info("Plantilla de confirmación rechazada (%s); se usa la API de texto", resultado.get("error"))
+    if not resumen:
+        return {"success": False, "error": "No hay plantilla ni datos de confirmación.", "code": "TEMPLATE_MISSING"}
+    return enviar_texto_whatsapp(invitado.telefono, texto_confirmacion_whatsapp(resumen, resumen.get("enlace", "")))

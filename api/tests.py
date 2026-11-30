@@ -315,7 +315,7 @@ class InvitacionPublicaTests(TestCase):
     def test_sin_canal_ni_preferido_usa_el_del_codigo(self, mock_otp, mock_correo, mock_waba, _):
         res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
         self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True})
-        self.assertIn("no podrás asistir", mock_waba.call_args.args[1])
+        self.assertIn("no podrás asistir", mock_waba.call_args.args[1]["mensaje_principal"])
         self.invitado.refresh_from_db()
         self.assertIsNone(self.invitado.canal_preferido)
 
@@ -1009,13 +1009,96 @@ class ExportarExcelTests(TestCase):
 
 
 class ConfirmacionWhatsAppTests(TestCase):
+    RESUMEN = {"quinceanera": "Amanda Claribel", "saludo": "Ana Ruiz", "mensaje_principal": "Registramos tu asistencia.",
+               "nombre": "Ana Ruiz Paz", "respuesta": "Asistiré", "edad": "25 años", "alergias": "Ninguna",
+               "mensaje": "—", "cierre": "No incluye pases adicionales.", "enlace": "https://www.xvals.net/i/tok"}
+
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
     @patch("api.services.waba_service.requests.post")
-    def test_sin_plantilla_manda_texto_por_prime_code(self, mock_post):
+    def test_sin_plantilla_manda_el_texto_con_los_datos_por_prime_code(self, mock_post):
         import json
         from api.services.waba_service import enviar_confirmacion_waba
         mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}})
-        res = enviar_confirmacion_waba(Invitado(nombres="Ana", telefono="+51987654321"), "Hola Ana")
+        res = enviar_confirmacion_waba(Invitado(nombres="Ana", telefono="+51987654321", token="tok"), self.RESUMEN)
         self.assertEqual(res, {"success": True, "wamid": "ABC"})
         self.assertEqual(mock_post.call_args.args[0], "https://api.test/message/sendText/inst")
-        self.assertEqual(json.loads(mock_post.call_args.kwargs["data"]), {"number": "51987654321", "text": "Hola Ana"})
+        enviado = json.loads(mock_post.call_args.kwargs["data"])
+        self.assertEqual(enviado["number"], "51987654321")
+        texto = enviado["text"]
+        self.assertTrue(texto.startswith("✨ Confirmación — XV de Amanda Claribel ✨"))
+        for valor in ("Ana Ruiz Paz", "Asistiré", "25 años", "Ninguna", "No incluye pases adicionales.",
+                      "https://www.xvals.net/i/tok"):
+            self.assertIn(valor, texto)
+        self.assertNotIn("{{", texto)
+
+    @patch("api.services.waba_service.requests.post")
+    def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
+                                         plantilla_confirmacion="confirmacion_xv")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        self.assertTrue(enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)["success"])
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_xv")
+        cuerpo, boton = plantilla["components"]
+        self.assertEqual(len(cuerpo["parameters"]), 9)
+        self.assertEqual(cuerpo["parameters"][3]["text"], "Ana Ruiz Paz")
+        self.assertEqual(boton["parameters"][0]["text"], "tok")
+
+    def test_definicion_de_la_plantilla_de_confirmacion(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        with self.settings(INVITACION_BASE_URL="https://www.xvals.net"):
+            d = definicion_plantilla("", "confirmacion_xv", "UTILITY", formato="confirmacion")
+        cuerpo = d["components"][0]
+        self.assertEqual(d["category"], "UTILITY")
+        self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), [str(i) for i in range(1, 10)])
+        self.assertEqual(len(cuerpo["example"]["body_text"][0]), 9)
+        self.assertNotIn("código", cuerpo["text"])
+        self.assertFalse(cuerpo["text"].startswith("{{") or cuerpo["text"].endswith("}}"))
+        self.assertEqual(d["components"][2]["buttons"][0]["url"], "https://www.xvals.net/i/{{1}}")
+
+
+class CorreoConfirmacionTests(TestCase):
+    def test_correo_con_diseno_y_datos_registrados(self):
+        from api.services.invitacion_service import resumen_respuesta
+        from api.services.mailtrap_service import construir_contenido_confirmacion
+        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
+        inv = Invitado.objects.create(evento=evento, nombres="Lucía", ap_paterno="Torres", ap_materno="Paz")
+        r = RespuestaInvitado(invitado=inv, asistencia="si", edad=12, alergias="Maní", mensaje="¡Felicidades!",
+                              consentimiento="tutor", tutor_parentesco="Madre", tutor_nombre="Rosa Paz",
+                              verificado_por="correo")
+        c = construir_contenido_confirmacion(inv, resumen_respuesta(inv, r))
+        self.assertEqual(c["subject"], "✨ Asistencia confirmada — XV de Amanda Claribel")
+        for valor in ("Lucía Torres Paz", "12 años", "Maní", "¡Felicidades!", "Rosa Paz", "ASISTENCIA CONFIRMADA",
+                      "no incluye pases adicionales", "#F6BFD0", "white-space:nowrap"):
+            self.assertIn(valor, c["html"])
+        self.assertIn("TUS DATOS REGISTRADOS", c["text"])
+
+    def test_otp_con_fondo_blanco(self):
+        from django.template.loader import render_to_string
+        html = render_to_string("emails/codigo_otp.html", {"codigo": "123456", "minutos": 5, "nombres": "Ana",
+                                                           "nombre_quinceanera": "Amanda"})
+        self.assertNotIn("#FBF6EF", html)
+        self.assertIn('<body bgcolor="#ffffff"', html)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class FotoPerfilCorreoTests(TestCase):
+    def test_genera_el_registro_bimi(self):
+        from api.models import ConfiguracionCorreo
+        from api.serializers import ConfiguracionCorreoSerializer
+        c = ConfiguracionCorreo(sender_email="hola@xvals.net", foto_perfil_url="https://cdn.test/logo.svg")
+        bimi = ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]
+        self.assertEqual(bimi["registro"], {"tipo": "TXT", "nombre": "default._bimi.xvals.net",
+                                            "valor": "v=BIMI1; l=https://cdn.test/logo.svg;"})
+        self.assertEqual(bimi["avisos"], [])
+        c.foto_perfil_url = "https://cdn.test/logo.png"
+        self.assertTrue(ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]["avisos"])
+
+    def test_exige_https(self):
+        from api.serializers import ConfiguracionCorreoSerializer
+        s = ConfiguracionCorreoSerializer(data={"foto_perfil_url": "http://cdn.test/logo.svg"})
+        self.assertFalse(s.is_valid())
+        self.assertIn("foto_perfil_url", s.errors)

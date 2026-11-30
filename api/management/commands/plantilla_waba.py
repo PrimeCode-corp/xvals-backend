@@ -6,6 +6,8 @@ Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
     python manage.py plantilla_waba crear --nombre invitacion_xv_breve --formato breve   # sin fecha/lugar/vestimenta
     python manage.py plantilla_waba activar --nombre invitacion_xv_breve
     python manage.py plantilla_waba crear --nombre invitacion_xv_oficial --formato oficial   # la que se usa ahora
+    python manage.py plantilla_waba crear --nombre confirmacion_xv --formato confirmacion --categoria UTILITY
+    python manage.py plantilla_waba activar --nombre confirmacion_xv --formato confirmacion  # → plantilla_confirmacion
 
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
@@ -24,6 +26,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from api.models import ConfiguracionWABA
 from api.services.enlaces import base_invitacion
+from api.services.waba_service import CUERPO_CONFIRMACION
 
 G = "https://graph.facebook.com/v21.0"
 NOMBRE = "invitacion_xv"
@@ -81,8 +84,36 @@ def _cuerpo(formato: str, base: str) -> dict:
     ]]}}
 
 
+def definicion_confirmacion(nombre: str = "confirmacion_xv", categoria: str = "UTILITY") -> dict:
+    """Confirmación de respuesta con los datos registrados (ver waba_service.CUERPO_CONFIRMACION). Sin imagen."""
+    base = base_invitacion()
+    return {
+        "name": nombre,
+        "language": IDIOMA,
+        "category": categoria,
+        "parameter_format": "POSITIONAL",
+        "components": [
+            {"type": "BODY", "text": CUERPO_CONFIRMACION, "example": {"body_text": [[
+                "Amanda Claribel", "Jhosep Gómez",
+                "Registramos tu asistencia a los XV de Amanda Claribel. ¡Te esperamos!",
+                "Jhosep Marcelo Gómez Ríos", "Asistiré", "25 años", "Ninguna", "¡Felices quince, Amanda!",
+                "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes.",
+            ]]}},
+            {"type": "FOOTER", "text": "XVals · Tus quince, a tu ritmo"},
+            {"type": "BUTTONS", "buttons": [{
+                "type": "URL",
+                "text": "Ver mi invitación",
+                "url": f"{base}/i/{{{{1}}}}",
+                "example": [f"{base}/i/{TOKEN_EJEMPLO}"],
+            }]},
+        ],
+    }
+
+
 def definicion_plantilla(handle: str, nombre: str = NOMBRE, categoria: str = "MARKETING",
                          formato: str = "completa") -> dict:
+    if formato == "confirmacion":
+        return definicion_confirmacion(nombre, categoria)
     base = base_invitacion()
     return {
         "name": nombre,
@@ -111,9 +142,10 @@ class Command(BaseCommand):
         parser.add_argument("--waba-id", help="ID de la cuenta de WhatsApp Business (WhatsApp Manager)")
         parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
         parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
-        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial"],
+        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "confirmacion"],
                             help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y "
-                                 "enlace; oficial = empieza con 'Invitación Oficial — XV de …'")
+                                 "enlace; oficial = empieza con 'Invitación Oficial — XV de …'; "
+                                 "confirmacion = confirmación de respuesta con los datos registrados")
 
     def handle(self, *args, accion, waba_id=None, nombre=NOMBRE, categoria="MARKETING", formato="completa", **options):
         self.nombre, self.categoria, self.formato = nombre, categoria, formato
@@ -179,8 +211,10 @@ class Command(BaseCommand):
             config.save(update_fields=["waba_id", "actualizado_en"])
             self.stdout.write(f"WABA ID guardado en la configuración: {waba_id}")
 
-        handle = self._subir_imagen()
-        self.stdout.write("Imagen de ejemplo subida a Meta.")
+        handle = ""
+        if self.formato != "confirmacion":  # la confirmación no lleva imagen
+            handle = self._subir_imagen()
+            self.stdout.write("Imagen de ejemplo subida a Meta.")
         r = requests.post(f"{G}/{waba_id}/message_templates", headers={"Authorization": f"Bearer {self.token}"},
                           json=definicion_plantilla(handle, self.nombre, self.categoria, self.formato), timeout=30)
         data = r.json()
@@ -193,7 +227,8 @@ class Command(BaseCommand):
         if data.get("status") == "APPROVED":
             self._activar(config, waba_id)
         else:
-            self.stdout.write("Cuando Meta la apruebe: python manage.py plantilla_waba activar")
+            self.stdout.write(f"Cuando Meta la apruebe: python manage.py plantilla_waba activar --nombre {self.nombre}"
+                              f" --formato {self.formato}")
 
     def _mostrar_estado(self, waba_id):
         if not waba_id:
@@ -207,6 +242,11 @@ class Command(BaseCommand):
         aprobadas = [t for t in self._plantillas(waba_id) if t.get("status") == "APPROVED"]
         if not aprobadas:
             raise CommandError(f"{self.nombre} todavía no está aprobada (ver: plantilla_waba estado).")
+        if self.formato == "confirmacion":
+            config.plantilla_confirmacion = self.nombre
+            config.save(update_fields=["plantilla_confirmacion", "actualizado_en"])
+            self.stdout.write(self.style.SUCCESS(f"Activada: las confirmaciones por WhatsApp usan {self.nombre}."))
+            return
         config.template_name = self.nombre
         config.language_code = aprobadas[0].get("language") or IDIOMA
         config.save(update_fields=["template_name", "language_code", "actualizado_en"])
