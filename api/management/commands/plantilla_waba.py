@@ -9,12 +9,12 @@ Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
     python manage.py plantilla_waba crear --nombre confirmacion_xv --formato confirmacion --categoria UTILITY
     python manage.py plantilla_waba activar --nombre confirmacion_xv --formato confirmacion  # → plantilla_confirmacion
 
-Diseño actual (🌹 💫 🤍). La confirmación son dos plantillas hermanas: Meta no admite líneas condicionales.
-    python manage.py plantilla_waba crear --nombre invitacion_xv_elegante --formato elegante
-    python manage.py plantilla_waba crear --nombre confirmacion_asistencia_xv --formato confirmacion_asiste --categoria UTILITY
-    python manage.py plantilla_waba crear --nombre confirmacion_rechazo_xv --formato confirmacion_no_asiste --categoria UTILITY
-    python manage.py plantilla_waba activar --nombre invitacion_xv_elegante --formato elegante
-    python manage.py plantilla_waba activar --nombre confirmacion_asistencia_xv --formato confirmacion_asiste  # exige las dos aprobadas
+Diseño actual (el del cliente: 👑 ✨). La confirmación son dos plantillas hermanas: Meta no admite líneas condicionales.
+    python manage.py plantilla_waba crear --nombre invitacion_xv_corona --formato corona
+    python manage.py plantilla_waba crear --nombre confirmacion_si_xv --formato confirmacion_asiste --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre confirmacion_no_xv --formato confirmacion_no_asiste --categoria UTILITY
+    python manage.py plantilla_waba activar --nombre invitacion_xv_corona --formato corona
+    python manage.py plantilla_waba activar --nombre confirmacion_si_xv --formato confirmacion_asiste  # exige las dos aprobadas
 
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
@@ -37,7 +37,7 @@ from api.services.waba_service import (
     CUERPO_CONFIRMACION,
     CUERPO_CONFIRMACION_ASISTE,
     CUERPO_CONFIRMACION_NO_ASISTE,
-    CUERPO_INVITACION_ELEGANTE,
+    CUERPO_INVITACION_CORONA,
     PAREJAS_CONFIRMACION,
     PIE_WHATSAPP,
 )
@@ -86,8 +86,8 @@ CUERPO_OFICIAL = (
 
 def _cuerpo(formato: str, base: str) -> dict:
     enlace = f"{base}/i/{TOKEN_EJEMPLO}"
-    if formato == "elegante":
-        return {"type": "BODY", "text": CUERPO_INVITACION_ELEGANTE,
+    if formato == "corona":
+        return {"type": "BODY", "text": CUERPO_INVITACION_CORONA,
                 "example": {"body_text": [["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", enlace]]}}
     if formato == "oficial":
         return {"type": "BODY", "text": CUERPO_OFICIAL,
@@ -153,8 +153,9 @@ def definicion_confirmacion_diseno(nombre: str, categoria: str, formato: str) ->
             {"type": "BUTTONS", "buttons": [{
                 "type": "URL",
                 "text": "Ver mi invitación",
+                # Meta exige la variable al final: el backend manda {{1}} = "<token>/confirmar"
                 "url": f"{base}/i/{{{{1}}}}",
-                "example": [f"{base}/i/{TOKEN_EJEMPLO}"],
+                "example": [f"{base}/i/{TOKEN_EJEMPLO}/confirmar"],
             }]},
         ],
     }
@@ -194,11 +195,11 @@ class Command(BaseCommand):
         parser.add_argument("--waba-id", help="ID de la cuenta de WhatsApp Business (WhatsApp Manager)")
         parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
         parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
-        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "elegante", "confirmacion",
+        parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "corona", "confirmacion",
                                                                      "confirmacion_asiste", "confirmacion_no_asiste"],
                             help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y "
                                  "enlace; oficial = empieza con 'Invitación Oficial — XV de …'; "
-                                 "elegante = diseño actual de la invitación; confirmacion = confirmación con los datos "
+                                 "corona = diseño actual de la invitación; confirmacion = confirmación con los datos "
                                  "registrados (una plantilla); confirmacion_asiste / confirmacion_no_asiste = diseño actual, "
                                  "una plantilla por respuesta")
 

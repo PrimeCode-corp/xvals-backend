@@ -27,7 +27,7 @@ from django.utils import timezone
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
 )
-from api.services.enlaces import enlace_invitacion
+from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
     NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion, enviar_correo_simple,
 )
@@ -525,7 +525,7 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "mensaje": respuesta.mensaje or SIN_DATO,
         "tutor": tutor,
         "cierre": cierre,
-        "enlace": enlace_invitacion(invitado.token),
+        "enlace": enlace_confirmar(invitado.token),  # .../i/<token>/confirmar
     }
     datos = [("Nombre", resumen["nombre"]), ("Respuesta", resumen["respuesta"])]
     if asiste:

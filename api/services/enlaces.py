@@ -23,3 +23,8 @@ def base_invitacion(base_url: str | None = None) -> str:
 def enlace_invitacion(token: str, base_url: str | None = None) -> str:
     """https://www.xvals.net/i/<token>"""
     return f"{base_invitacion(base_url)}/i/{token}"
+
+
+def enlace_confirmar(token: str, base_url: str | None = None) -> str:
+    """https://www.xvals.net/i/<token>/confirmar: el enlace de los mensajes de confirmación."""
+    return f"{enlace_invitacion(token, base_url)}/confirmar"
