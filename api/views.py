@@ -26,7 +26,7 @@ from api.serializers import (
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
-from api.services import invitacion_service, auth_service, exportacion_service
+from api.services import invitacion_service, auth_service, exportacion_service, importacion_service
 from django.http import HttpResponse
 from django.utils import timezone
 from api.services.invitacion_service import InvitacionError
@@ -220,6 +220,29 @@ class ExportarInvitadosExcelView(APIView):
         return respuesta
 
 
+class ImportarInvitadosExcelView(APIView):
+    """
+    `POST /api/invitados/importar/`: registra participantes desde el Excel de la exportación
+    (multipart, campo `archivo`) o, para reintentar las filas corregidas en el panel, desde JSON
+    `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono}]}`.
+    Responde 200 con el resumen (`importados`, `omitidos`, `errores` por fila) aunque haya filas con error.
+    """
+
+    def post(self, request):
+        try:
+            archivo = request.FILES.get('archivo')
+            if archivo:
+                filas = importacion_service.leer_excel(archivo.read())
+            else:
+                filas = request.data.get('filas')
+                if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
+                    return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
+                                    status=status.HTTP_400_BAD_REQUEST)
+            return Response(importacion_service.importar_filas(filas))
+        except importacion_service.ImportacionError as e:
+            return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
+
+
 class InvitadoListCreateView(APIView):
     """
     Lista y registra participantes (invitados) para la fiesta de quince años.
@@ -234,15 +257,8 @@ class InvitadoListCreateView(APIView):
     def post(self, request):
         serializer = InvitadoSerializer(data=request.data)
         if serializer.is_valid():
-            # Asignar evento por defecto si no se especificó
-            evento = Evento.objects.first()
-            if not evento:
-                evento = Evento.objects.create(
-                    slug="xv-amanda",
-                    nombre_quinceanera="Amanda",
-                    lugar_nombre="Local Principal"
-                )
-            invitado = serializer.save(evento=evento)
+            invitado = serializer.save(evento=importacion_service.evento_por_defecto())
+
             return Response(InvitadoSerializer(invitado).data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -264,9 +280,22 @@ class InvitadoDetailView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def delete(self, request, pk):
+        # Borrado lógico (`registro_activo=False`): deja de listarse, pero se conserva su historial
         invitado = get_object_or_404(Invitado, pk=pk)
-        invitado.delete()
+        invitado.eliminar()
         return Response({"message": "Participante eliminado exitosamente."}, status=status.HTTP_204_NO_CONTENT)
+
+
+class EliminarInvitadosView(APIView):
+    """`POST /api/invitados/eliminar/ {"ids": [..]}`: borrado lógico de varios participantes."""
+
+    def post(self, request):
+        ids = request.data.get('ids')
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            return Response({"error": "Envía `ids` con la lista de participantes a eliminar."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        eliminados = Invitado.objects.eliminar(ids)
+        return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s)."})
 
 
 class InvitadoByTokenView(APIView):

@@ -1039,6 +1039,155 @@ class ExportarExcelTests(TestCase):
         self.assertEqual(APIClient().get("/api/invitados/exportar/").status_code, 401)
 
 
+@override_settings(API_REQUIERE_TOKEN=False)
+class ImportarExcelTests(TestCase):
+    URL = "/api/invitados/importar/"
+
+    def excel(self, filas, encabezado=None):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        libro = Workbook()
+        hoja = libro.active
+        hoja.append(encabezado or ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
+        for fila in filas:
+            hoja.append(fila)
+        salida = BytesIO()
+        libro.save(salida)
+        return SimpleUploadedFile("p.xlsx", salida.getvalue())
+
+    def subir(self, filas, **kw):
+        return APIClient().post(self.URL, {"archivo": self.excel(filas, **kw)}, format="multipart")
+
+    def test_importa_filas_validas_y_resume_errores(self):
+        Invitado.objects.create(nombres="Ya", ap_paterno="Existe", documento="11111111")
+        res = self.subir([
+            ["01234567", "Ana", "Ruiz", None, "ana@test.com", "987654321"],      # sin materno: OK
+            [1234568, "Luis", "Soto", "Paz", "luis@test.com", 911111111],      # números de Excel: OK
+            ["11111111", "Ya", "Existe", None, "ya@test.com", "922222222"],     # ya registrado: omitido
+            ["01234567", "Otra", "Vez", None, "o@test.com", "933333333"],       # repetido en el archivo
+            ["123", "", "Mal", None, "no-es-correo", ""],                       # varios errores
+            [None, None, None, None, None, None],                               # fila vacía: se salta
+        ])
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["total"], res.data["importados"]), (5, 2))
+        ana = Invitado.objects.get(documento="01234567")
+        self.assertEqual((ana.ap_materno, ana.telefono, ana.origen), ("", "+51987654321", "importacion"))
+        self.assertEqual(Invitado.objects.get(documento="01234568").telefono, "+51911111111")
+        self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
+        errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
+        self.assertIn("repetido", errores[5]["dni"])
+        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo", "telefono"})
+        self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
+
+    def test_reintenta_filas_corregidas_en_json(self):
+        res = self.subir([["", "Ana", "Ruiz", "", "ana@test.com", "987654321"]])
+        self.assertEqual(res.data["importados"], 0)
+        fila = {**res.data["errores"][0]["datos"], "fila": res.data["errores"][0]["fila"], "dni": "45678912"}
+        res = APIClient().post(self.URL, {"filas": [fila]}, format="json")
+        self.assertEqual((res.status_code, res.data["importados"], res.data["errores"]), (200, 1, []))
+        self.assertTrue(Invitado.objects.filter(documento="45678912", nombres="Ana").exists())
+
+    def test_reimportar_lo_exportado_no_duplica(self):
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="a@test.com",
+                                telefono="+51987654321")
+        exportado = APIClient().get("/api/invitados/exportar/").content
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        res = APIClient().post(self.URL, {"archivo": SimpleUploadedFile("e.xlsx", exportado)}, format="multipart")
+        self.assertEqual((res.data["importados"], len(res.data["omitidos"])), (0, 1))
+        self.assertEqual(Invitado.objects.count(), 1)
+
+    def test_archivo_sin_formato(self):
+        res = self.subir([["x"]], encabezado=["DNI", "NOMBRE"])
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("APELLIDO PATERNO", res.data["error"])
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        res = APIClient().post(self.URL, {"archivo": SimpleUploadedFile("a.xlsx", b"no es excel")}, format="multipart")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(APIClient().post(self.URL, {}, format="json").status_code, 400)
+
+    def test_encabezados_con_tildes_y_sin_materno(self):
+        res = self.subir([["45678912", "Ana", "Ruiz", "ana@test.com", "987654321"]],
+                         encabezado=["DNI", "Nombres", "Apellido paterno", "Correo", "Teléfono"])
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+    @override_settings(API_REQUIERE_TOKEN=True)
+    def test_requiere_bearer(self):
+        self.assertEqual(APIClient().post(self.URL, {}, format="json").status_code, 401)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class EliminarInvitadosTests(TestCase):
+    def setUp(self):
+        self.ana = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="11111111")
+        self.luis = Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="22222222")
+        self.eva = Invitado.objects.create(nombres="Eva", ap_paterno="Paz", documento="33333333")
+
+    def ids_listados(self):
+        return {i["id"] for i in APIClient().get("/api/invitados/").data}
+
+    def test_eliminar_es_logico(self):
+        res = APIClient().delete(f"/api/invitados/{self.ana.pk}/")
+        self.assertEqual(res.status_code, 204)
+        ana = Invitado.todos.get(pk=self.ana.pk)
+        self.assertFalse(ana.registro_activo)
+        self.assertIsNotNone(ana.eliminado_en)
+        self.assertTrue(ana.activa)  # el campo de la invitación no se toca
+        self.assertEqual(self.ids_listados(), {self.luis.pk, self.eva.pk})
+        self.assertEqual(APIClient().get(f"/api/invitados/{self.ana.pk}/").status_code, 404)
+        self.assertEqual(APIClient().get("/api/status/").data["stats"]["total_invitados"], 2)
+
+    def test_eliminar_varios(self):
+        res = APIClient().post("/api/invitados/eliminar/", {"ids": [self.ana.pk, self.luis.pk, 999]}, format="json")
+        self.assertEqual((res.status_code, res.data["eliminados"]), (200, 2))
+        self.assertEqual(self.ids_listados(), {self.eva.pk})
+        self.assertEqual(Invitado.todos.count(), 3)  # nada se borró físicamente
+        res = APIClient().post("/api/invitados/eliminar/", {"ids": [self.ana.pk]}, format="json")
+        self.assertEqual(res.data["eliminados"], 0)  # ya estaba eliminado
+
+    def test_eliminar_varios_valida_ids(self):
+        for cuerpo in ({}, {"ids": []}, {"ids": "1"}, {"ids": ["a"]}, {"ids": [True]}):
+            self.assertEqual(APIClient().post("/api/invitados/eliminar/", cuerpo, format="json").status_code, 400)
+
+    def test_eliminado_no_se_exporta_y_su_invitacion_da_404(self):
+        self.ana.eliminar()
+        from io import BytesIO
+        from openpyxl import load_workbook
+        hoja = load_workbook(BytesIO(APIClient().get("/api/invitados/exportar/").content)).active
+        self.assertEqual(hoja.max_row, 3)
+        self.assertEqual(APIClient().get(f"/api/invitacion/{self.ana.token}/").status_code, 404)
+
+    def test_reimportar_un_eliminado_lo_registra_de_nuevo(self):
+        self.ana.eliminar()
+        res = APIClient().post("/api/invitados/importar/", {"filas": [
+            {"fila": 2, "dni": "11111111", "nombres": "Ana", "ap_paterno": "Ruiz", "ap_materno": "",
+             "correo": "ana@test.com", "telefono": "987654321"}]}, format="json")
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+    @override_settings(API_REQUIERE_TOKEN=True)
+    def test_requiere_bearer(self):
+        self.assertEqual(APIClient().post("/api/invitados/eliminar/", {"ids": [1]}, format="json").status_code, 401)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class FormatoListaInvitadosTests(TestCase):
+    """El formato de `Formatos/` (Nombres, Apellido Paterno, DNI, Correo, Celular) se importa tal cual."""
+
+    def test_columnas_del_formato(self):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        libro = Workbook()
+        hoja = libro.active
+        hoja.append(["Nombres", "Apellido Paterno", "DNI", "Correo", "Celular"])
+        hoja.append(["Lucía", "Quispe", "70123451", "lucia@example.com", "900000001"])
+        salida = BytesIO()
+        libro.save(salida)
+        res = APIClient().post("/api/invitados/importar/",
+                               {"archivo": SimpleUploadedFile("f.xlsx", salida.getvalue())}, format="multipart")
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+
 class ConfirmacionWhatsAppTests(TestCase):
     RESUMEN = {"quinceanera": "Amanda Claribel", "saludo": "Ana Ruiz", "mensaje_principal": "Registramos tu asistencia.",
                "nombre": "Ana Ruiz Paz", "respuesta": "Asistiré", "edad": "25 años", "alergias": "Ninguna",

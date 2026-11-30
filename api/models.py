@@ -3,6 +3,7 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 def generar_token() -> str:
     """Genera un token seguro para el enlace único del invitado (RF-024)."""
@@ -169,6 +170,18 @@ class Evento(models.Model):
         return f"XV {self.nombre_quinceanera}"
 
 
+class InvitadoActivoManager(models.Manager):
+    """Invitados no eliminados desde el panel (`registro_activo=True`)."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(registro_activo=True)
+
+    def eliminar(self, ids) -> int:
+        """Borrado lógico de varios invitados. Devuelve cuántos se eliminaron (los ya eliminados no cuentan)."""
+        ahora = timezone.now()
+        return self.filter(pk__in=ids).update(registro_activo=False, eliminado_en=ahora, actualizado_en=ahora)
+
+
 class Invitado(models.Model):
     """Participante / Invitado a la fiesta (RF-013, RF-014, RF-024)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="invitados", null=True, blank=True)
@@ -204,12 +217,28 @@ class Invitado(models.Model):
 
     origen = models.CharField(max_length=12, choices=OrigenInvitado.choices, default=OrigenInvitado.MANUAL)
     notas_internas = models.TextField(blank=True)
+    # Borrado lógico desde el panel (distinto de `activa`, que solo anula el enlace de la invitación).
+    registro_activo = models.BooleanField(default=True, db_index=True,
+                                          help_text="False = eliminado desde el panel (no se lista ni se envía)")
+    eliminado_en = models.DateTimeField(null=True, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
+
+    # `objects` solo ve los registros activos: un eliminado desaparece del panel, los envíos,
+    # las estadísticas y la invitación pública (404), igual que antes con el borrado físico.
+    objects = InvitadoActivoManager()
+    todos = models.Manager()
 
     class Meta:
         db_table = "invitado"
         ordering = ["-creado_en"]
+        base_manager_name = "todos"  # relaciones (respuesta.invitado, envio.invitado) siguen funcionando
+
+    def eliminar(self):
+        """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan."""
+        self.registro_activo = False
+        self.eliminado_en = timezone.now()
+        self.save(update_fields=["registro_activo", "eliminado_en", "actualizado_en"])
 
     def __str__(self):
         return f"{self.nombre_completo} ({self.telefono or 'Sin teléfono'})"
