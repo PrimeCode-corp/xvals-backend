@@ -36,6 +36,7 @@ from api.services.mailtrap_service import (
 )
 from api.models import ConfiguracionCorreo
 from api.serializers import ConfiguracionCorreoSerializer
+from api.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
 from api.services.waba_service import (
     test_waba_credentials, enviar_invitacion_waba, enviar_mensaje_texto_directo
 )
@@ -373,21 +374,15 @@ class EnviarInvitacionWABAView(APIView):
 
 class EnviarMasivoWABAView(APIView):
     """
-    Envía invitaciones en lote a todos los participantes pendientes o a los IDs especificados.
+    Envía invitaciones por WhatsApp en lote. Destinatarios: `invitado_ids`, o los filtros
+    `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
     """
     def post(self, request):
-        ids = request.data.get('invitado_ids', [])
         use_text_fallback = request.data.get('use_text_fallback', False)
-
-        if ids:
-            invitados = Invitado.objects.filter(id__in=ids)
-        else:
-            # Enviar a todos los que no tienen un envío exitoso previo por WhatsApp
-            invitados = Invitado.objects.exclude(
-                Exists(Envio.objects.filter(
-                    invitado=OuterRef('pk'), canal=Canal.WHATSAPP, estado=EstadoEnvio.ENVIADO
-                ))
-            )
+        try:
+            invitados, filtros = invitados_para_envio_masivo(Canal.WHATSAPP, request.data)
+        except EnvioMasivoError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
 
         resultados = []
         enviados_count = 0
@@ -413,6 +408,7 @@ class EnviarMasivoWABAView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": fallidos_count,
+            "filtros": filtros,
             "detalles": resultados
         }, status=status.HTTP_200_OK)
 
@@ -430,20 +426,14 @@ class EnviarInvitacionCorreoView(APIView):
 
 class EnviarMasivoCorreoView(APIView):
     """
-    Envía invitaciones por correo a los IDs indicados o, si no se indican, a todos los
-    participantes con correo que aún no tienen un envío exitoso por este canal.
+    Envía invitaciones por correo en lote (solo invitados con correo). Destinatarios: `invitado_ids`,
+    o los filtros `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
     """
     def post(self, request):
-        ids = request.data.get('invitado_ids', [])
-
-        if ids:
-            invitados = Invitado.objects.filter(id__in=ids)
-        else:
-            invitados = Invitado.objects.exclude(correo='').exclude(
-                Exists(Envio.objects.filter(
-                    invitado=OuterRef('pk'), canal=Canal.CORREO, estado=EstadoEnvio.ENVIADO
-                ))
-            )
+        try:
+            invitados, filtros = invitados_para_envio_masivo(Canal.CORREO, request.data)
+        except EnvioMasivoError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
 
         resultados = []
         enviados_count = 0
@@ -462,6 +452,7 @@ class EnviarMasivoCorreoView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": len(resultados) - enviados_count,
+            "filtros": filtros,
             "detalles": resultados,
         }, status=status.HTTP_200_OK)
 

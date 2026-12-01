@@ -1457,3 +1457,62 @@ class FotoPerfilCorreoTests(TestCase):
         s = ConfiguracionCorreoSerializer(data={"foto_perfil_url": "http://cdn.test/logo.svg"})
         self.assertFalse(s.is_valid())
         self.assertIn("foto_perfil_url", s.errors)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class EnvioMasivoTests(TestCase):
+    """Filtros del envío masivo: destinatarios (todos|pendientes) y omitir_enviados."""
+
+    def setUp(self):
+        self.client = APIClient()
+        crear = lambda n, **kw: Invitado.objects.create(
+            nombre_completo=n, correo=f"{n.split()[0].lower()}@example.com", telefono="+51987654321", **kw)
+        self.pendiente = crear("Ana Pendiente")
+        self.enviado = crear("Beto Enviado")
+        self.confirmado = crear("Carla Confirmada", estado=EstadoInvitado.CONFIRMADO)
+        self.rechazado = crear("Dino Rechazado", estado=EstadoInvitado.RECHAZADO)
+        self.cancelado = crear("Eva Cancelada", estado=EstadoInvitado.CANCELADO)
+        self.anulado = crear("Fito Anulado", activa=False)
+        self.sin_correo = Invitado.objects.create(nombre_completo="Gino Sincorreo", telefono="+51987654322")
+        for canal in (Canal.CORREO, Canal.WHATSAPP):
+            Envio.objects.create(invitado=self.enviado, canal=canal, destino="x", estado=EstadoEnvio.ENVIADO)
+
+    def correo(self, **body):
+        with patch("api.views.enviar_invitacion_correo", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-correo/", body, format="json")
+        return res, {c.kwargs["invitado"].id for c in mock.call_args_list}
+
+    def test_por_defecto_todos_sin_reenviar(self):
+        res, ids = self.correo()
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(ids, {self.pendiente.id, self.confirmado.id, self.rechazado.id})
+        self.assertEqual(res.data["filtros"], {"destinatarios": "todos", "omitir_enviados": True})
+
+    def test_solo_pendientes(self):
+        _, ids = self.correo(destinatarios="pendientes")
+        self.assertEqual(ids, {self.pendiente.id})
+
+    def test_pendientes_reenviando(self):
+        _, ids = self.correo(destinatarios="pendientes", omitir_enviados=False)
+        self.assertEqual(ids, {self.pendiente.id, self.enviado.id})
+
+    def test_todos_reenviando_excluye_cancelados_y_anulados(self):
+        _, ids = self.correo(destinatarios="todos", omitir_enviados="false")
+        self.assertEqual(ids, {self.pendiente.id, self.enviado.id, self.confirmado.id, self.rechazado.id})
+
+    def test_ids_explicitos_ignoran_filtros(self):
+        _, ids = self.correo(invitado_ids=[self.confirmado.id], destinatarios="pendientes")
+        self.assertEqual(ids, {self.confirmado.id})
+
+    def test_destinatarios_invalido_400(self):
+        res, ids = self.correo(destinatarios="confirmados")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("destinatarios", res.data)
+        self.assertEqual(ids, set())
+
+    def test_whatsapp_pendientes_incluye_sin_correo(self):
+        with patch("api.views.enviar_invitacion_waba", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-waba/", {"destinatarios": "pendientes"}, format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list},
+                         {self.pendiente.id, self.sin_correo.id})
