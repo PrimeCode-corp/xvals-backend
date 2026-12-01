@@ -1222,21 +1222,36 @@ class ConfirmacionWhatsAppTests(TestCase):
 
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
     @patch("api.services.waba_service.requests.post")
-    def test_sin_plantilla_manda_el_texto_con_los_datos_por_prime_code(self, mock_post):
-        import json
+    def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
+        from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
-        mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}})
-        res = enviar_confirmacion_waba(Invitado(nombres="Ana", telefono="+51987654321", token="tok"), self.RESUMEN)
-        self.assertEqual(res, {"success": True, "wamid": "ABC"})
-        self.assertEqual(mock_post.call_args.args[0], "https://api.test/message/sendText/inst")
-        enviado = json.loads(mock_post.call_args.kwargs["data"])
-        self.assertEqual(enviado["number"], "51987654321")
-        texto = enviado["text"]
-        self.assertTrue(texto.startswith("👑 XV de Amanda Claribel — Confirmación 👑\n\nHola, Ana Ruiz ✨"))
-        for valor in ("Ana Ruiz Paz", "Asistiré", "25 años", "Ninguna", "no incluye pases adicionales",
-                      "https://www.xvals.net/i/tok"):
-            self.assertIn(valor, texto)
-        self.assertNotIn("{{", texto)
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        inv = Invitado(nombres="Ana", telefono="+51987654321", token="tok")
+        self.assertTrue(enviar_confirmacion_waba(inv, self.RESUMEN)["success"])
+        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
+        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_si_xv")
+        enviar_confirmacion_waba(inv, {**self.RESUMEN, "respuesta": "No podré asistir"})
+        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_no_xv")
+        for llamada in mock_post.call_args_list:
+            self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
+
+    @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
+    @patch("api.services.waba_service.requests.post")
+    def test_si_meta_falla_no_usa_prime_code(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
+        mock_post.return_value = MagicMock(status_code=400, json=lambda: {"error": {"message": "x", "code": 132001}})
+        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
+        self.assertFalse(res["success"])
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
+
+    def test_sin_credenciales_de_meta_no_envia(self):
+        from api.services.waba_service import enviar_confirmacion_waba
+        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
+        self.assertEqual(res["code"], "CONFIG_MISSING")
 
     @patch("api.services.waba_service.requests.post")
     def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
