@@ -708,6 +708,8 @@ CAMPOS_CONFIRMACION_NO_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre
 
 # Plantilla de "asistiré" (la que se activa en `ConfiguracionWABA.plantilla_confirmacion`) → su hermana de "no"
 PAREJAS_CONFIRMACION = {"confirmacion_si_xv": "confirmacion_no_xv"}
+# Aprobadas en Meta: se usan si el panel no tiene `plantilla_confirmacion` (la confirmación siempre va por Meta)
+PLANTILLA_CONFIRMACION_DEFECTO = "confirmacion_si_xv"
 
 
 def _asiste(resumen: dict) -> bool:
@@ -748,27 +750,29 @@ def componentes_confirmacion(invitado, resumen: dict, campos=CAMPOS_CONFIRMACION
 def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None) -> dict:
     """
     Confirma al invitado por WhatsApp su respuesta con los datos que registró (`resumen`, ver
-    `invitacion_service.resumen_respuesta`). Con una plantilla aprobada en `ConfiguracionWABA.plantilla_confirmacion`
-    usa Meta; si no hay o Meta la rechaza, manda el mismo texto por la API de Prime Code.
+    `invitacion_service.resumen_respuesta`). **Siempre por la API oficial de Meta** con plantilla aprobada:
+    `ConfiguracionWABA.plantilla_confirmacion` o, si está vacía, `PLANTILLA_CONFIRMACION_DEFECTO` (con su hermana
+    de "no podré asistir"). Nunca usa la API de Prime Code: si Meta falla devuelve el error y quien llama
+    (`invitacion_service._confirmar_al_invitado`) prueba el otro canal (correo).
     """
     resumen = resumen or {}
     config = config or ConfiguracionWABA.objects.first()
-    plantilla = ((config.plantilla_confirmacion if config else "") or "").strip()
-    if plantilla and config.phone_number_id and config.access_token:
-        if plantilla in PAREJAS_CONFIRMACION:
-            asiste = _asiste(resumen)
-            plantilla = plantilla if asiste else PAREJAS_CONFIRMACION[plantilla]
-            # Botón …/i/{{1}} con {{1}} = "<token>/confirmar", igual que el enlace del texto
-            components = componentes_confirmacion(invitado, resumen, cuerpo_confirmacion(asiste)[1], "/confirmar")
-        elif plantilla in PLANTILLAS_CONFIRMACION:
-            components = componentes_confirmacion(invitado, resumen)
-        else:
-            components = [{"type": "body", "parameters": [
-                {"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
-        resultado = _enviar_plantilla(invitado.telefono, plantilla, components, config)
-        if resultado.get("success"):
-            return resultado
-        logger.info("Plantilla de confirmación rechazada (%s); se usa la API de texto", resultado.get("error"))
-    if not resumen:
-        return {"success": False, "error": "No hay plantilla ni datos de confirmación.", "code": "TEMPLATE_MISSING"}
-    return enviar_texto_whatsapp(invitado.telefono, texto_confirmacion_whatsapp(resumen, resumen.get("enlace", "")))
+    if not config or not config.phone_number_id or not config.access_token:
+        return {"success": False, "error": "Credenciales de WABA no configuradas.", "code": "CONFIG_MISSING"}
+    plantilla = (config.plantilla_confirmacion or "").strip() or PLANTILLA_CONFIRMACION_DEFECTO
+    if plantilla in PAREJAS_CONFIRMACION:
+        if not resumen:
+            return {"success": False, "error": "Sin datos de confirmación.", "code": "DATA_MISSING"}
+        asiste = _asiste(resumen)
+        plantilla = plantilla if asiste else PAREJAS_CONFIRMACION[plantilla]
+        # Botón …/i/{{1}} con {{1}} = "<token>/confirmar" (Meta solo admite la variable al final de la URL)
+        components = componentes_confirmacion(invitado, resumen, cuerpo_confirmacion(asiste)[1], "/confirmar")
+    elif plantilla in PLANTILLAS_CONFIRMACION:
+        components = componentes_confirmacion(invitado, resumen)
+    else:
+        components = [{"type": "body", "parameters": [
+            {"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
+    resultado = _enviar_plantilla(invitado.telefono, plantilla, components, config)
+    if not resultado.get("success"):
+        logger.info("Meta rechazó la confirmación (%s, %s)", plantilla, resultado.get("error"))
+    return resultado

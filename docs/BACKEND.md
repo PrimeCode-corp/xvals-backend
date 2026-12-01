@@ -21,7 +21,7 @@ XVals gestiona las invitaciones a los XV años de **Amanda Claribel**:
 | PostgreSQL en Railway | Base de datos (SQLite solo para tests) |
 | JWT HS256 (`JWT_SECRET`) | Sesiones del panel y clientes de la API |
 | Meta WhatsApp Cloud API | Invitaciones y confirmaciones con plantilla |
-| API de WhatsApp de Prime Code | OTP y mensajes de texto libre |
+| API de WhatsApp de Prime Code | Código OTP |
 | Mailtrap (HTTP) | Correos: invitación, OTP, confirmación |
 | openpyxl | Exportar e importar participantes en Excel |
 | gunicorn + whitenoise | Servidor y archivos estáticos en Railway |
@@ -54,7 +54,7 @@ convierte en respuesta HTTP.
 |---|---|
 | `auth_service.py` | Login del panel (JWT + refresh), clientes de la API |
 | `invitacion_service.py` | Invitación pública: datos enmascarados, OTP, permiso de un solo uso, respuesta, confirmación |
-| `waba_service.py` | WhatsApp: invitación y confirmación por Meta, OTP y texto por Prime Code |
+| `waba_service.py` | WhatsApp: invitación y confirmación por Meta, OTP por Prime Code |
 | `mailtrap_service.py` | Correos |
 | `enlaces.py` | Arma todos los enlaces públicos (`https://www.xvals.net/i/<token>`) |
 | `exportacion_service.py` | Excel de participantes |
@@ -171,7 +171,7 @@ abrir enlace → GET invitacion → POST otp → POST otp/verificar → (permiso
 | Mensaje | Cómo sale |
 |---|---|
 | Invitación | Plantilla de Meta en `ConfiguracionWABA.template_name` (imagen, texto y botón "Confirmar asistencia" con el token) |
-| Confirmación | Plantilla de Meta si `plantilla_confirmacion` está activa; si no, o si Meta falla, texto por la API de Prime Code |
+| Confirmación | **Siempre por la API oficial de Meta**: `plantilla_confirmacion` o, si está vacía, `confirmacion_si_xv` / `confirmacion_no_xv`. Si Meta falla, sale por correo (nunca por Prime Code) |
 | Código OTP | Texto por la API de Prime Code (no usa Meta) |
 
 Plantillas definidas en `plantilla_waba`:
@@ -186,7 +186,7 @@ Plantillas definidas en `plantilla_waba`:
 El enlace de las confirmaciones termina en `/confirmar` (`https://www.xvals.net/i/<token>/confirmar`), por texto, por correo y en el botón. Meta solo admite la variable al final de la URL del botón, así que la plantilla dice `…/i/{{1}}` y el backend manda `{{1}} = "<token>/confirmar"`.
 
 La confirmación son dos plantillas porque Meta no admite líneas condicionales: el backend usa la de asistencia o
-la de rechazo según la respuesta. El texto por Prime Code sigue la misma lógica.
+la de rechazo según la respuesta.
 
 ```powershell
 python manage.py plantilla_waba estado --nombre invitacion_xv_corona
