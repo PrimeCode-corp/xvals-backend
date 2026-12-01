@@ -101,6 +101,8 @@ def _post_mailtrap(cred: CredencialesMailtrap, payload: dict) -> dict:
     Llama a la API de Mailtrap. Devuelve {"success", "message_id"} o
     {"success": False, "error", "code"}.
     """
+    # Las respuestas del invitado llegan a una dirección que sí recibe correo (xvals.net tiene Email Routing)
+    payload.setdefault("reply_to", {"email": settings.MAILTRAP_REPLY_TO or cred.sender_email})
     headers = {"Authorization": f"Bearer {cred.api_token}", "Content-Type": "application/json"}
     try:
         response = requests.post(cred.url_envio, headers=headers, json=payload, timeout=15)

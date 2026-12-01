@@ -13,7 +13,8 @@
             calcula mailtrap_service.tamano_nombre según su largo, y white-space:nowrap evita el salto.
   Saludo:   nombre completo del invitado ("Hola, Sofía Valentina Mendoza Rojas").
   Estilo:   el de la invitación (rosa, frambuesa y oro; Pinyon Script, Cinzel y Cormorant Garamond).
-            Los clientes que no cargan fuentes web (Gmail, Outlook) usan Georgia: el diseño se mantiene.
+            Sin <link> a Google Fonts (Gmail y Outlook no lo cargan y los filtros lo ven como recurso externo):
+            los clientes con esas fuentes instaladas las usan; el resto cae en Georgia y el diseño se mantiene.
 {% endcomment %}<!doctype html>
 <html lang="es" xmlns="http://www.w3.org/1999/xhtml">
 <head>
@@ -23,7 +24,6 @@
   <meta name="color-scheme" content="light">
   <meta name="supported-color-schemes" content="light">
   <title>{{ nombre_quinceanera }} te invita a sus XV años</title>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Pinyon+Script&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&display=swap" rel="stylesheet">
   <style>
     body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; }
     a { color: #8E2A55; }
@@ -38,7 +38,6 @@
   <!-- Texto de vista previa (lo que se ve junto al asunto en la bandeja) -->
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
     {% if invitado.nombres %}{{ invitado.nombres.split.0 }}{% else %}{{ invitado.nombre_completo.split.0 }}{% endif %}, tienes una invitación personal: abre el cuento y confirma tu asistencia.
-    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
   </div>
 
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F6BFD0" style="background:#F6BFD0;">
