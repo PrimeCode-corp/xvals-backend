@@ -260,3 +260,5 @@ MAILTRAP_SENDER_EMAIL = os.getenv('MAILTRAP_SENDER_EMAIL', '')
 MAILTRAP_SENDER_NAME = os.getenv('MAILTRAP_SENDER_NAME', 'XVals Invitaciones')
 MAILTRAP_USE_SANDBOX = os.getenv('MAILTRAP_USE_SANDBOX', 'True').lower() in ('true', '1', 't')
 MAILTRAP_INBOX_ID = os.getenv('MAILTRAP_INBOX_ID', '')
+# Dirección de respuesta (Reply-To) de todos los correos. Vacía = el mismo remitente
+MAILTRAP_REPLY_TO = os.getenv('MAILTRAP_REPLY_TO', '')
