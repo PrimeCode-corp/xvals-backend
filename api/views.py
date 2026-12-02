@@ -24,11 +24,12 @@ from api.models import (
 from api.serializers import (
     ConfiguracionWABASerializer, InvitadoSerializer, EnvioSerializer,
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
-    ConfiguracionPanelSerializer,
+    ConfiguracionPanelSerializer, RespuestaHistorialSerializer,
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
 from api.services import (
     invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
+    respuestas_service,
 )
 from django.http import HttpResponse
 from django.utils import timezone
@@ -340,6 +341,53 @@ class InvitadoDetailView(APIView):
         invitado = get_object_or_404(Invitado, pk=pk)
         invitado.eliminar()
         return Response({"message": "Participante eliminado exitosamente."}, status=status.HTTP_204_NO_CONTENT)
+
+
+class RespuestasInvitadoView(APIView):
+    """
+    `GET /api/invitados/<id>/respuestas/`: historial completo de respuestas, de la más reciente a la más antigua,
+    cada una con `vigente: bool` (`respuestas_service`).
+    """
+    def get(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        return Response(RespuestaHistorialSerializer(
+            respuestas_service.historial(invitado), many=True,
+            context={"vigente_id": invitado.respuesta_vigente_id}).data)
+
+
+class AccionRespuestaView(APIView):
+    """
+    Acciones del panel sobre la respuesta vigente (`respuestas_service`). 200 con el invitado (como el detalle);
+    409 `{motivo, error}` con `motivo` en `sin_respuesta|sin_anterior|ya_vigente|cancelado|ingreso_registrado`.
+    """
+    def ejecutar(self, pk, accion, *args):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        try:
+            invitado = accion(invitado, *args)
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
+        return Response(InvitadoSerializer(invitado).data)
+
+
+class LimpiarRespuestaView(AccionRespuestaView):
+    """`POST /api/invitados/<id>/limpiar-respuesta/`: sin respuesta vigente → pendiente (nada se borra)."""
+    def post(self, request, pk):
+        return self.ejecutar(pk, respuestas_service.limpiar)
+
+
+class RevertirRespuestaView(AccionRespuestaView):
+    """
+    `POST /api/invitados/<id>/revertir-respuesta/`: vigente = la anterior a la actual (por fecha); sin vigente,
+    la más reciente.
+    """
+    def post(self, request, pk):
+        return self.ejecutar(pk, respuestas_service.revertir)
+
+
+class RestaurarRespuestaView(AccionRespuestaView):
+    """`POST /api/invitados/<id>/respuestas/<rid>/restaurar/`: vigente = esa respuesta del historial (404 si no es suya)."""
+    def post(self, request, pk, rid):
+        return self.ejecutar(pk, respuestas_service.restaurar, rid)
 
 
 class EliminarInvitadosView(APIView):
@@ -881,10 +929,13 @@ class InvitacionPermisoView(InvitacionPublicaBaseView):
 
 class InvitacionDatosView(InvitacionPublicaBaseView):
     """
-    `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {dni, ap_materno, correo,
-    telefono}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes`). Solo llena
-    campos vacíos; exige todos los faltantes (400 `{errores: {campo}}`). No consume el permiso ni cambia la
-    respuesta: sirve también a quien ya confirmó. 200 `{completados, datos, respuesta, datos_faltantes}`.
+    `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {nombres, ap_paterno,
+    ap_materno, dni}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes_si_asiste`;
+    a quien no asistirá no se le exige nada) y, si quiere, los opcionales vacíos (`datos_opcionales`). Solo
+    llena campos vacíos; correo y celular (`CAMPOS_CONTACTO`) se aceptan y se ignoran. 400
+    `{error, errores: {campo: [msg]}}`. No consume el permiso ni cambia la respuesta: sirve también a quien ya
+    confirmó. 200 `{completados, ...datos_completos}` (`datos`, `datos_faltantes`, `datos_faltantes_si_asiste`,
+    `datos_opcionales`, `bloqueada`, `motivo_bloqueo`, `respuesta`).
     """
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -909,6 +960,9 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
     """
     `POST /api/respuestas/` con `Authorization: Bearer <permiso>`: registra la respuesta.
     El Bearer aquí es el permiso firmado que entrega `otp/verificar/` (lo valida la vista).
+    201 `{success, otp_vigente: false, confirmacion, respuesta}`: `respuesta` = lo que quedó registrado (también lo
+    reutilizado por un "sí" sin formulario), con la forma de `datos_completos.respuesta`
+    (`invitacion_service.respuesta_publica`). El 409 "ya confirmada" trae la misma clave `respuesta`.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -931,5 +985,8 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
         )
         # El permiso ya no sirve: otra respuesta necesita un OTP nuevo.
         # `confirmacion`: {"canal", "enviada"} por dónde salió la confirmación, o null si no se intentó.
-        return Response({"success": True, "otp_vigente": False, "confirmacion": confirmacion},
+        # `respuesta`: lo que quedó vigente, para mostrarlo sin volver a verificar
+        invitado.refresh_from_db()
+        return Response({"success": True, "otp_vigente": False, "confirmacion": confirmacion,
+                         "respuesta": invitacion_service.respuesta_publica(invitado)},
                         status=status.HTTP_201_CREATED)

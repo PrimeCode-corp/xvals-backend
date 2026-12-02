@@ -9,6 +9,10 @@ from api.views import (
     ImportarInvitadosExcelView,
     EliminarInvitadosView,
     InvitadoDetailView,
+    LimpiarRespuestaView,
+    RespuestasInvitadoView,
+    RestaurarRespuestaView,
+    RevertirRespuestaView,
     InvitadoByTokenView,
     EnviarInvitacionWABAView,
     EnviarMasivoWABAView,
@@ -70,6 +74,12 @@ urlpatterns = [
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
     path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
+    # Historial de respuestas (fuente de verdad): ver, limpiar, revertir a la anterior y restaurar cualquiera
+    path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
+    path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
+         name='invitado-respuesta-restaurar'),
+    path('invitados/<int:pk>/limpiar-respuesta/', LimpiarRespuestaView.as_view(), name='invitado-limpiar-respuesta'),
+    path('invitados/<int:pk>/revertir-respuesta/', RevertirRespuestaView.as_view(), name='invitado-revertir-respuesta'),
     # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
     path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),

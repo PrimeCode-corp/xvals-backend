@@ -29,6 +29,7 @@ from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
+from api.services import respuestas_service
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
     NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion, enviar_correo_simple,
@@ -145,8 +146,9 @@ def datos_publicos(invitado: Invitado) -> dict:
         "modo_formulario": True,
         **estado_bloqueo(invitado, config),
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
-        # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
-        "datos_registrados": invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).exists(),
+        # Confirmó con sus datos (un "sí" con edad, hasta la respuesta vigente incluida): un "si" posterior puede
+        # llegar sin formulario y se reutilizan. False sin vigente (p. ej. limpiada en el panel)
+        "datos_registrados": respuestas_service.confirmacion_reutilizable(invitado) is not None,
         "canal_preferido": canal_preferido_publico(invitado),
     }
 
@@ -171,28 +173,39 @@ def error_bloqueo(faltantes: list) -> dict:
 def canal_preferido_publico(invitado: Invitado):
     """
     Medio por el que el invitado eligió que le escribamos, para que el frontend no vuelva a preguntarlo:
-    su `canal_preferido` o, si respondió antes de que existiera, el canal con el que verificó su última
-    respuesta. `None` si aún no responde. Nunca un medio sin dato: si se borró, el otro (o `None`).
+    su `canal_preferido` o, si respondió antes de que existiera, el canal con el que verificó su respuesta
+    vigente. `None` sin respuesta vigente. Nunca un medio sin dato: si se borró, el otro (o `None`).
     """
-    ultima = invitado.respuestas.order_by("-creado_en").first()
-    if not ultima:
+    vigente = invitado.respuesta_vigente
+    if not vigente:
         return None
-    canales = canales_para_invitado(invitado, verificado_por=ultima.verificado_por)
+    canales = canales_para_invitado(invitado, verificado_por=vigente.verificado_por)
     return canales[0] if canales else None
 
 
-def datos_completos(invitado: Invitado) -> dict:
+def respuesta_publica(invitado: Invitado, config=None):
+    """
+    La respuesta registrada, como la ve el invitado tras verificar su código (`datos_completos`, el 201 y el 409
+    "ya confirmada" de `POST /api/respuestas/`): `{asistencia, edad (texto), alergias, mensaje}` o None si no
+    respondió. Alergias / mensaje inactivos en el panel salen en null (siguen guardados). Solo para peticiones con
+    el permiso del OTP ya validado: trae datos personales.
+    """
     asistencia = _asistencia(invitado)
+    if not asistencia:
+        return None
+    config = config or configuracion_panel()
+    return {
+        "asistencia": asistencia,
+        "edad": str(invitado.edad) if invitado.edad is not None else None,
+        "alergias": (invitado.restricciones_alimentarias or None) if config.respuesta_activo("alergias") else None,
+        "mensaje": (invitado.mensaje_para_quinceanera or None) if config.respuesta_activo("mensaje") else None,
+    }
+
+
+def datos_completos(invitado: Invitado) -> dict:
     # Los campos desactivados en el panel no se muestran (siguen guardados)
     config = configuracion_panel()
-    respuesta = None
-    if asistencia:
-        respuesta = {
-            "asistencia": asistencia,
-            "edad": str(invitado.edad) if invitado.edad is not None else None,
-            "alergias": (invitado.restricciones_alimentarias or None) if config.respuesta_activo("alergias") else None,
-            "mensaje": (invitado.mensaje_para_quinceanera or None) if config.respuesta_activo("mensaje") else None,
-        }
+    respuesta = respuesta_publica(invitado, config)
     documento = invitado.documento if config.activo("dni") else ""
     return {
         "datos": {
@@ -338,9 +351,10 @@ def verificar_otp(invitado: Invitado, canal: str, otp: str) -> dict:
 
     vida = _cfg("PERMISO_INVITACION_SEGUNDOS", 1800)
     permiso = signing.TimestampSigner(salt=SALT_PERMISO).sign_object(
-        # "e" = vencimiento (epoch); "n" = id único: el permiso sirve para una sola respuesta
+        # "e" = vencimiento (epoch); "n" = id único: el permiso sirve para una sola respuesta; "o" = emisión
+        # (un permiso emitido antes de que el panel cambie la respuesta vigente ya no sirve)
         {"i": invitado.pk, "c": canal, "t": invitado.token, "e": int(timezone.now().timestamp()) + vida,
-         "n": secrets.token_hex(16)}
+         "n": secrets.token_hex(16), "o": timezone.now().timestamp()}
     )
     return {"token": permiso, "expira_en": vida, **datos_completos(invitado)}
 
@@ -393,6 +407,10 @@ def validar_permiso(permiso: str, codigo: str) -> tuple:
         raise _sin_permiso("permiso_invalido", codigo)
     if RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
         raise _sin_permiso("permiso_usado", codigo)
+    # Emitido antes de que el panel limpiara, revirtiera o restaurara la respuesta: pide un OTP nuevo
+    emitido = datos.get("o", datos.get("e", 0) - vida)
+    if invitado.respuesta_cambiada_en and invitado.respuesta_cambiada_en.timestamp() > emitido:
+        raise _sin_permiso("permiso_vencido", codigo)
     restantes = int(datos["e"] - timezone.now().timestamp()) if "e" in datos else vida
     return invitado, datos["c"], max(0, restantes), permiso_id
 
@@ -424,9 +442,9 @@ def faltantes_tras_responder(invitado: Invitado, datos: dict) -> list:
 def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = "",
                                 permiso_id: str = None):
     """
-    Guarda la respuesta (historial en `RespuestaInvitado`, la última es la vigente) y
-    actualiza al invitado. Solo toca el pase 1 (titular); los pases 2..N y
-    `pases_confirmados` se gestionan desde el panel. 409 si confirma cuando ya estaba confirmado.
+    Guarda la respuesta en el historial (`RespuestaInvitado`), la deja como `respuesta_vigente` y recalcula al
+    invitado desde ella (`respuestas_service.aplicar_respuesta_vigente`). Solo toca el pase 1 (titular); los pases
+    2..N y `pases_confirmados` se gestionan desde el panel. 409 si confirma cuando ya estaba confirmado.
     Al guardarse, el permiso (`permiso_id`) queda usado: para otra respuesta hace falta un OTP nuevo.
     `datos["canal_confirmacion"]` (opcional) elige por dónde sale la confirmación y queda como
     `invitado.canal_preferido`. Devuelve `(respuesta, confirmacion)`, con
@@ -441,7 +459,9 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
         if asiste and invitado.estado == EstadoInvitado.CONFIRMADO:
-            raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada."})
+            # Con lo que quedó registrado (p. ej. confirmó desde otro dispositivo); el permiso ya se validó
+            raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada.",
+                                        "respuesta": respuesta_publica(invitado)})
         # Invitación bloqueada por datos incompletos: no puede responder ("sí" ni "no"). Se evalúa sobre cómo
         # quedaría con lo que trae esta respuesta (el "sí" con formulario puede completarlos). Antes de
         # guardar nada: el permiso no se consume.
@@ -465,46 +485,22 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
             permiso_id=permiso_id,
         )
 
-        invitado.respondido_en = ahora
+        # Datos del registro que completó (solo vacíos) y nombres del "sí": nunca los toca el historial
         _aplicar_datos_faltantes(invitado, datos.get("completar") or {})
-        if datos.get("canal_confirmacion"):
-            invitado.canal_preferido = datos["canal_confirmacion"]
-        if datos.get("mensaje"):
-            invitado.mensaje_para_quinceanera = datos["mensaje"]
-
-        if not asiste:
-            invitado.estado = EstadoInvitado.RECHAZADO
-            invitado.save()
-            invitado.pases.filter(numero=1, ingreso_en__isnull=True).delete()
-        else:
-            invitado.estado = EstadoInvitado.CONFIRMADO
-            invitado.edad = datos["edad"]
-            if configuracion_panel().respuesta_activo("alergias"):  # inactivo: se conserva lo que había
-                invitado.restricciones_alimentarias = datos.get("alergias", "")
+        if asiste:
             for campo in ("nombres", "ap_paterno", "ap_materno"):
                 if datos.get(campo):
                     setattr(invitado, campo, datos[campo])
-            invitado.save()
-            # Consentimiento (Ley 29733) en la tabla 1 a 1 `tutor`; datos del tutor solo si es menor de 14
-            Tutor.objects.update_or_create(
-                invitado=invitado,
-                defaults={
-                    "consentimiento": True,
-                    "consentimiento_en": ahora,
-                    "parentesco": datos.get("tutor_parentesco", ""),
-                    "nombre": datos.get("tutor_nombre", ""),
-                    "dni": datos.get("tutor_dni", ""),
-                },
-            )
-            Pase.objects.update_or_create(
-                invitado=invitado, numero=1,
-                defaults={
-                    "es_titular": True,
-                    "nombre_completo": invitado.nombre_completo,
-                    "dni": invitado.dni,
-                    "edad": invitado.edad,
-                },
-            )
+        # La nueva respuesta pasa a ser la vigente: estado, edad, alergias, mensaje, Tutor (consentimiento,
+        # Ley 29733) y pase 1 se recalculan desde ella (nunca borra acompañantes). `canal_preferido`: el medio
+        # elegido manda; si no eligió, se conserva el anterior
+        canal_anterior = invitado.canal_preferido
+        invitado.respuesta_vigente = respuesta
+        respuestas_service.aplicar_respuesta_vigente(invitado, desde_panel=False)
+        canal_preferido = datos.get("canal_confirmacion") or canal_anterior
+        if canal_preferido != invitado.canal_preferido:
+            invitado.canal_preferido = canal_preferido
+            invitado.save(update_fields=["canal_preferido", "actualizado_en"])
 
     # Ya confirmada la transacción: el resultado del envío va en la respuesta HTTP
     confirmacion = _notificar(invitado, respuesta, canal)
@@ -557,12 +553,12 @@ def tiene_canal(invitado: Invitado, canal: str) -> bool:
 def canales_para_invitado(invitado: Invitado, elegido: str = None, verificado_por: str = None) -> list:
     """
     Orden de canales para escribirle al invitado: el elegido para este envío, si no su `canal_preferido`,
-    si no el canal con el que verificó (`verificado_por`, o el de su última respuesta). Después, el otro
+    si no el canal con el que verificó (`verificado_por`, o el de su respuesta vigente). Después, el otro
     canal como respaldo. Solo incluye canales de los que tiene el dato.
     """
     if not verificado_por:
-        ultima = invitado.respuestas.order_by("-creado_en").first()
-        verificado_por = ultima.verificado_por if ultima else None
+        vigente = invitado.respuesta_vigente
+        verificado_por = vigente.verificado_por if vigente else None
     primero = elegido or invitado.canal_preferido or verificado_por or Canal.WHATSAPP
     orden = [primero] + [c for c in (Canal.WHATSAPP, Canal.CORREO) if c != primero]
     return [c for c in orden if tiene_canal(invitado, c)]
