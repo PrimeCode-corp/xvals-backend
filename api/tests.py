@@ -4357,3 +4357,182 @@ class MetaWebhookTests(TestCase):
         with self.assertNoLogs("api.views", level="WARNING"):
             self._post()
             self._get("otro")
+
+
+# --------------------------------------------------------------------------- Caché compartida de los límites por IP
+
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import warnings  # noqa: E402
+
+from django.conf import settings as django_settings  # noqa: E402
+from django.core.cache import caches  # noqa: E402
+from django.core.cache.backends.filebased import FileBasedCache  # noqa: E402
+
+from core import settings as modulo_settings  # noqa: E402
+
+
+class CacheCompartidaThrottleTests(TestCase):
+    """Producción usa FileBasedCache (compartida entre workers); aquí en una carpeta temporal en el disco del repo."""
+
+    def setUp(self):
+        # Carpeta en el mismo disco que el proyecto (no en C:, que suele estar lleno); se borra al terminar
+        self.carpeta = tempfile.mkdtemp(prefix=".cache-test-", dir=django_settings.BASE_DIR)
+        self.addCleanup(shutil.rmtree, self.carpeta, ignore_errors=True)
+
+    def _caches(self):
+        return {"default": {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": self.carpeta,
+            "OPTIONS": {"MAX_ENTRIES": 5000},
+        }}
+
+    def test_throttle_login_429_con_cache_en_disco(self):
+        with override_settings(CACHES=self._caches()):
+            self.assertIsInstance(caches["default"], FileBasedCache)
+            cliente = APIClient()
+            with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
+                for _ in range(2):
+                    res = cliente.post("/api/auth/login", {"username": "nadie", "password": "x"}, format="json")
+                    self.assertNotEqual(res.status_code, 429)
+                res = cliente.post("/api/auth/login", {"username": "nadie", "password": "x"}, format="json")
+            self.assertEqual(res.status_code, 429)
+            self.assertEqual(res.data["motivo"], "demasiadas_solicitudes")
+            # El contador vive en disco: otro "proceso" (otra instancia del backend) lo ve
+            otra = FileBasedCache(self.carpeta, {"OPTIONS": {"MAX_ENTRIES": 5000}})
+            self.assertEqual(len(otra.get("throttle_login_127.0.0.1")), 2)
+
+    def test_seleccion_carpeta_escribible(self):
+        with patch.dict(os.environ, {"CACHE_DIR": self.carpeta}):
+            config = modulo_settings._cache_en_disco()
+        self.assertEqual(config["BACKEND"], "django.core.cache.backends.filebased.FileBasedCache")
+        self.assertEqual(config["LOCATION"], self.carpeta)
+        self.assertEqual(config["OPTIONS"], {"MAX_ENTRIES": 5000})
+        self.assertEqual(os.listdir(self.carpeta), [])  # la prueba de escritura no deja archivos
+
+    def test_seleccion_carpeta_no_escribible_vuelve_a_locmem(self):
+        archivo = os.path.join(self.carpeta, "no-es-carpeta")
+        open(archivo, "w").close()
+        with patch.dict(os.environ, {"CACHE_DIR": os.path.join(archivo, "sub")}), \
+                warnings.catch_warnings(record=True) as avisos:
+            warnings.simplefilter("always")
+            self.assertIsNone(modulo_settings._cache_en_disco())
+        self.assertTrue(any("LocMemCache" in str(a.message) for a in avisos))
+
+
+# --------------------------------------------------------------------------- IP real del visitante (Cloudflare)
+
+from api.services.ip_cliente import ip_del_cliente  # noqa: E402
+from api.throttling import ip_de_meta  # noqa: E402
+
+IP_CF = "198.41.230.142"        # rango 198.41.128.0/17 de Cloudflare
+IP_CF_2 = "162.158.10.20"       # rango 162.158.0.0/15 de Cloudflare
+IP_VISITANTE = "38.250.151.184"
+IP_DIRECTA = "203.0.113.5"      # no es Cloudflare: alguien que entra directo a *.up.railway.app
+
+
+class IpClienteTests(TestCase):
+    def test_par_cloudflare_usa_cf_connecting_ip(self):
+        self.assertEqual(ip_del_cliente("10.0.0.1", IP_CF, IP_VISITANTE), IP_VISITANTE)
+
+    def test_par_no_cloudflare_ignora_cf_connecting_ip(self):
+        self.assertEqual(ip_del_cliente("10.0.0.1", IP_DIRECTA, "1.2.3.4"), IP_DIRECTA)
+
+    def test_cf_connecting_ip_basura_usa_el_par(self):
+        for basura in ("", "no-es-ip", "1.2.3.4, 5.6.7.8", "999.1.1.1"):
+            self.assertEqual(ip_del_cliente("10.0.0.1", IP_CF, basura), IP_CF)
+
+    def test_x_forwarded_for_manda_la_ultima_entrada(self):
+        # Las entradas anteriores las puede poner el cliente: no cuentan
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"1.1.1.1, 9.9.9.9, {IP_DIRECTA}", ""), IP_DIRECTA)
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_CF}, {IP_DIRECTA}", "1.2.3.4"), IP_DIRECTA)
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_DIRECTA}, {IP_CF}", IP_VISITANTE), IP_VISITANTE)
+
+    def test_ultima_entrada_invalida_usa_remote_addr(self):
+        self.assertEqual(ip_del_cliente(IP_DIRECTA, "1.1.1.1, basura", ""), IP_DIRECTA)
+
+    def test_sin_cabeceras_usa_remote_addr(self):
+        self.assertEqual(ip_del_cliente(IP_DIRECTA), IP_DIRECTA)
+        self.assertEqual(ip_del_cliente(IP_CF, "", IP_VISITANTE), IP_VISITANTE)  # par Cloudflare por REMOTE_ADDR
+        self.assertIsNone(ip_del_cliente("", "", ""))
+
+    def test_ipv6(self):
+        self.assertEqual(ip_del_cliente("", "2606:4700::6810:1", "2001:db8::5"), "2001:db8::5")
+        self.assertEqual(ip_del_cliente("", "2001:db8::1", "2001:db8::5"), "2001:db8::1")
+        self.assertEqual(ip_del_cliente("", IP_CF, "2001:db8::5"), "2001:db8::5")
+        # IPv4 mapeada en IPv6 se trata como IPv4 (también para el rango de Cloudflare)
+        self.assertEqual(ip_del_cliente(f"::ffff:{IP_CF}", "", IP_VISITANTE), IP_VISITANTE)
+
+    def test_proxies_confiables(self):
+        self.assertEqual(ip_del_cliente("", "10.1.2.3", IP_VISITANTE), "10.1.2.3")
+        self.assertEqual(ip_del_cliente("", "10.1.2.3", IP_VISITANTE, ("10.0.0.0/8",)), IP_VISITANTE)
+        # Un rango inválido se ignora sin romper el resto
+        self.assertEqual(ip_del_cliente("", "10.1.2.3", IP_VISITANTE, ("no-es-cidr", "10.0.0.0/8")), IP_VISITANTE)
+
+    @override_settings(PROXIES_CONFIABLES=("10.0.0.0/8",))
+    def test_proxies_confiables_desde_settings(self):
+        meta = {"REMOTE_ADDR": "1.1.1.1", "HTTP_X_FORWARDED_FOR": "10.1.2.3", "HTTP_CF_CONNECTING_IP": IP_VISITANTE}
+        self.assertEqual(ip_de_meta(meta), IP_VISITANTE)
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class ThrottlePorIpTests(TestCase):
+    """El contador va por visitante real; cambiar cabeceras fuera de Cloudflare no da un contador nuevo."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def login(self, xff, cf=""):
+        extra = {"HTTP_X_FORWARDED_FOR": xff}
+        if cf:
+            extra["HTTP_CF_CONNECTING_IP"] = cf
+        return self.client.post("/api/auth/login", {"username": "nadie", "password": "x"}, format="json", **extra)
+
+    def test_visitantes_distintos_tras_el_mismo_cloudflare_no_comparten(self):
+        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
+            self.login(IP_CF, IP_VISITANTE)
+            self.login(IP_CF, IP_VISITANTE)
+            self.assertEqual(self.login(IP_CF, IP_VISITANTE).status_code, 429)
+            self.assertNotEqual(self.login(IP_CF, "38.250.151.185").status_code, 429)
+
+    def test_mismo_visitante_por_dos_cloudflare_comparte(self):
+        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
+            self.login(IP_CF, IP_VISITANTE)
+            self.login(IP_CF_2, IP_VISITANTE)
+            self.assertEqual(self.login(IP_CF, IP_VISITANTE).status_code, 429)
+
+    def test_fuera_de_cloudflare_cambiar_cabeceras_no_evade(self):
+        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
+            self.login(IP_DIRECTA, "1.1.1.1")
+            self.login(f"8.8.8.8, {IP_DIRECTA}", "2.2.2.2")
+            res = self.login(f"{IP_CF}, 4.4.4.4, {IP_DIRECTA}", "3.3.3.3")
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(res.data["motivo"], "demasiadas_solicitudes")
+
+    def test_invitacion_publica_cuenta_por_visitante(self):
+        from api.views import InvitacionPublicaBaseView
+        from api.throttling import ThrottlePorIp
+        self.assertEqual(InvitacionPublicaBaseView.throttle_classes, [ThrottlePorIp])
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class IpSesionLoginTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        from django.contrib.auth.models import User
+        User.objects.create_user("admin", email="admin@correo.com", password="clave-segura-123")
+
+    def test_sesion_guarda_ip_del_visitante_tras_cloudflare(self):
+        from api.models import SesionPanel
+        res = APIClient().post("/api/auth/login", {"username": "admin", "password": "clave-segura-123"},
+                               format="json", HTTP_X_FORWARDED_FOR=IP_CF, HTTP_CF_CONNECTING_IP=IP_VISITANTE)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(SesionPanel.objects.get().ip, IP_VISITANTE)
+
+    def test_sesion_sin_cloudflare_ignora_cf_connecting_ip(self):
+        from api.models import SesionPanel
+        APIClient().post("/api/auth/login", {"username": "admin", "password": "clave-segura-123"},
+                         format="json", HTTP_X_FORWARDED_FOR=f"1.1.1.1, {IP_DIRECTA}", HTTP_CF_CONNECTING_IP="9.9.9.9")
+        self.assertEqual(SesionPanel.objects.get().ip, IP_DIRECTA)

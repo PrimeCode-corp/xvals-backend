@@ -8,7 +8,7 @@ from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
 from api.permissions import PermisoCliente, PermisoUsuario
 from api.authentication import BearerOpcionalAuthentication
-from rest_framework.throttling import ScopedRateThrottle
+from api.throttling import ThrottlePorIp, ip_de_meta
 from django.db.models import Value
 from django.db.models.functions import Concat
 from django.shortcuts import get_object_or_404
@@ -855,7 +855,7 @@ class AuthAbiertaView(APIView):
     """Base de /auth/ sin Bearer: límite por IP y `LoginError` → respuesta HTTP."""
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ThrottlePorIp]
     throttle_scope = "login"
 
     def throttled(self, request, wait):
@@ -1126,7 +1126,7 @@ class InvitacionPublicaBaseView(APIView):
     con límite por IP (`DEFAULT_THROTTLE_RATES["invitacion"]`) y `InvitacionError` → respuesta HTTP.
     """
     permission_classes = [PermisoCliente]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ThrottlePorIp]
     throttle_scope = "invitacion"
 
     def throttled(self, request, wait):
@@ -1212,9 +1212,8 @@ class InvitacionDatosView(InvitacionPublicaBaseView):
 
 
 def _ip_cliente(request):
-    reenviada = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    ip = reenviada.split(",")[0].strip() if reenviada else request.META.get("REMOTE_ADDR", "")
-    return ip or None
+    """IP real del visitante (CF-Connecting-IP solo si el par es Cloudflare; ver api.services.ip_cliente)."""
+    return ip_de_meta(request.META)
 
 
 class RespuestaInvitacionView(InvitacionPublicaBaseView):

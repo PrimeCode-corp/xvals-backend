@@ -5,6 +5,8 @@ Django settings for core project.
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import os
+import tempfile
+import warnings
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -171,6 +173,33 @@ STORAGES = {
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
+# Caché (hoy solo la usan los límites por IP de DRF).
+# Producción: FileBasedCache, compartida entre los workers de gunicorn del mismo contenedor (LocMemCache es por
+# proceso: con 2 workers cada límite se duplicaba). Se vacía en cada despliegue; con más de una réplica en Railway
+# dejaría de ser compartida (ahí tocaría Redis o base de datos). Desarrollo y tests (DEBUG=True): LocMemCache.
+# Si la carpeta no se puede crear o escribir se vuelve a LocMemCache: un throttle sin caché daría 500 en el login.
+def _cache_en_disco():
+    carpeta = os.getenv('CACHE_DIR', '').strip() or os.path.join(tempfile.gettempdir(), 'xvals-cache')
+    try:
+        os.makedirs(carpeta, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=carpeta, prefix='.prueba-escritura-'):
+            pass
+    except OSError as error:
+        warnings.warn(f'CACHE_DIR {carpeta!r} no se puede escribir ({error}); se usa LocMemCache por proceso.')
+        return None
+    return {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': carpeta,
+        'OPTIONS': {'MAX_ENTRIES': 5000},  # el valor por defecto (300) descarta contadores demasiado pronto
+    }
+
+
+CACHES = {
+    'default': (None if DEBUG else _cache_en_disco())
+    or {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+}
+
+
 # CORS Configuration
 # Sin variable: abierto solo en desarrollo (DEBUG=True). Un valor explícito se respeta.
 CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', str(DEBUG)).lower() in ('true', '1', 't')
@@ -216,6 +245,11 @@ AUTH_RECUPERACION_ESPERA_SEGUNDOS = 60  # un enlace nuevo por usuario como máxi
 AUTH_INVITACION_HORAS = int(os.getenv('AUTH_INVITACION_HORAS', '72'))
 # Panel de administración: el correo de recuperación enlaza a {PANEL_BASE_URL}/restablecer/<token>
 PANEL_BASE_URL = (os.getenv('PANEL_BASE_URL') or 'http://localhost:5173').rstrip('/')
+
+# IP real del visitante: CF-Connecting-IP solo se acepta si quien se conectó a Railway está en los rangos de
+# Cloudflare (constante en api/services/ip_cliente.py). PROXIES_CONFIABLES (CIDR separados por coma, opcional)
+# agrega rangos, p. ej. si Cloudflare publica nuevos antes de actualizar el código.
+PROXIES_CONFIABLES = tuple(c.strip() for c in os.getenv('PROXIES_CONFIABLES', '').split(',') if c.strip())
 
 # Django REST Framework Configuration
 REST_FRAMEWORK = {
