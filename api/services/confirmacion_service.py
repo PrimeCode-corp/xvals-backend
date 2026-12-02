@@ -26,7 +26,7 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
     """
     Guarda la respuesta (confirmado / rechazado) y sincroniza los pases:
     el titular ocupa el pase 1 y los acompañantes los pases 2..N.
-    Nunca se confirman más pases que los asignados.
+    Nunca se confirman más pases que el del titular + los extra (`pases_totales`).
     """
     invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
     ahora = timezone.now()
@@ -43,7 +43,7 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
         invitado.pases.filter(ingreso_en__isnull=True).delete()
         return invitado
 
-    pases = min(datos["pases_confirmados"], invitado.pases_asignados)
+    pases = min(datos["pases_confirmados"], invitado.pases_totales)
     invitado.pases_confirmados = pases
     # El documento del titular lo registra el anfitrión: la confirmación no lo cambia
     invitado.fecha_nacimiento = datos["fecha_nacimiento"]

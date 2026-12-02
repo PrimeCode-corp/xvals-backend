@@ -210,8 +210,7 @@ Variables principales (todas en `.env.example`):
 | Variable | Para qué |
 |---|---|
 | `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS` | Django |
-| `DATABASE_URL` o `DB_*` | Base de datos (en Railway, `DATABASE_URL`) |
-| `BD_ENTORNO` | Solo local: `prod`, `qa` o `local` elige `PROD_DB_*`, `QA_DB_*` o `LOCAL_DB_*` |
+| `DATABASE_URL` | Base de datos. `DB_NAME/USER/PASSWORD/HOST/PORT` solo se usan si está vacía |
 | `JWT_SECRET`, `JWT_*` | Firma y duración de los tokens |
 | `OTP_*`, `PERMISO_INVITACION_MINUTOS` | Vigencia del código y del permiso |
 | `INVITACION_BASE_URL` | Dominio de los enlaces (`https://www.xvals.net`) |
@@ -224,12 +223,18 @@ Variables principales (todas en `.env.example`):
 
 | Entorno | API | Base de datos |
 |---|---|---|
-| Producción | `https://xvals-backend-production.up.railway.app/api` | PostgreSQL de Railway (`PROD_DB_*`) |
-| QA | `https://qa-api.xvals.net/api` | PostgreSQL de Railway (`QA_DB_*`) |
-| Local | `http://localhost:8000/api` | `xvals_db` local (`LOCAL_DB_*`) o SQLite con `USE_SQLITE=True` |
+| Producción | `https://xvals-backend-production.up.railway.app/api` | PostgreSQL de Railway (`DATABASE_URL`) |
+| QA | `https://qa-api.xvals.net/api` | PostgreSQL de Railway (`DATABASE_URL`) |
+| Local | `http://localhost:8000/api` | `xvals_db` local (`DB_*`, con `DATABASE_URL` vacía) o SQLite con `USE_SQLITE=True` |
 
-El `.env` local apunta a producción por defecto (`BD_ENTORNO=prod`): `migrate`, `shell` y los comandos actúan
-sobre datos reales.
+Si el `.env` local tiene `DATABASE_URL`, `migrate`, `shell` y los comandos actúan sobre esa base (con la de
+producción, sobre datos reales). Para otra base en un solo comando: `$env:DATABASE_URL='postgresql://…'`
+(la variable de la terminal gana al `.env`). `BD_ENTORNO` ya no existe: si está definida, Django no arranca.
+
+**Freno para producción** (`core/proteccion_bd.py`): fuera de Railway, si la base es la de producción
+(`BD_HOSTS_PRODUCCION`, por defecto `viaduct.proxy.rlwy.net:19968`), `manage.py` pide escribir `si` antes de
+`migrate`, `shell`, `runserver` o cualquier comando que pueda escribir. Sin terminal interactiva se cancela salvo
+que se agregue `--prod`. `showmigrations`, `check`, `makemigrations` y `sqlmigrate` no preguntan. En Railway no aplica.
 
 ## Operación
 
@@ -238,13 +243,13 @@ sobre datos reales.
 python manage.py runserver
 $env:USE_SQLITE='True'; python manage.py test api            # tests
 python manage.py makemigrations api -n <nombre>
-$env:BD_ENTORNO='qa'; python manage.py migrate              # migrar QA desde local
+$env:DATABASE_URL='postgresql://…qa…'; python manage.py migrate   # migrar QA desde local
 python manage.py cliente_api crear <nombre> --acceso invitacion
 ```
 
 **Despliegue en Railway** (`railway.json`): `collectstatic` al construir, `migrate` antes de arrancar, gunicorn y
 healthcheck en `/api/salud/`. Si un deploy no corre las migraciones, los endpoints que tocan columnas nuevas
-responden 500 (pasó en QA con la migración 0012): revisar con `showmigrations` y migrar con `BD_ENTORNO`.
+responden 500 (pasó en QA con la migración 0012): revisar con `showmigrations` y migrar con la `DATABASE_URL` de ese entorno.
 
 ## Documentos relacionados
 
