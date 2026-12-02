@@ -4,24 +4,32 @@ IP real del visitante detrás de Cloudflare → borde de Railway → gunicorn.
 Función pura (recibe valores de cabeceras, nunca el `request`), usada por `_ip_cliente` (sesiones, logs de seguridad),
 el throttle por IP (`api.throttling.ThrottlePorIp`) y el diagnóstico `GET /api/diagnostico/red/`.
 
-1. Par inmediato (quién se conectó al borde de Railway), en este orden:
-   a. `X-Real-IP`, si es una IP válida (Railway la documenta como la IP de quien se conecta a su borde);
+1. Par inmediato, en este orden:
+   a. `X-Real-IP`, si es una IP válida;
    b. si no, la PRIMERA entrada de `X-Forwarded-For`, si es válida;
    c. si no, `REMOTE_ADDR`.
 2. Si el par está en los rangos de Cloudflare (o en `PROXIES_CONFIABLES`) y `CF-Connecting-IP` es una IP válida,
-   el cliente es `CF-Connecting-IP`. Cloudflare rechaza (403) peticiones que traen una `CF-Connecting-IP` propia,
-   así que por Cloudflare no se puede falsificar.
+   el cliente es `CF-Connecting-IP`. Cloudflare rechaza (403, error 1000) peticiones que traen una
+   `CF-Connecting-IP` propia, así que por Cloudflare no se puede falsificar.
 3. En cualquier otro caso el cliente es el par.
 
-Por qué no la ÚLTIMA entrada de X-Forwarded-For (2026-12-02, medido en QA, commit 0a472a8): la cabecera llega como
-"<IP de Cloudflare>, …, <salto propio de Railway>" (p. ej. 46.151.194.130); la última es un nodo de Railway, no
-Cloudflare, así que `CF-Connecting-IP` nunca se usaba y el throttle contaba por nodo de Railway. La primera entrada
-sí era la IP de Cloudflare: el borde de Railway reemplaza la X-Forwarded-For que manda el cliente.
+Medido en QA el 2026-12-02 con `GET /api/diagnostico/red/` (repetir el diagnóstico si cambia el proxy, el CDN o el
+hosting; estas conclusiones dependen de cómo se comporta el borde de Railway):
+- Por Cloudflare (qa-api.xvals.net): Railway detecta a Cloudflare y entrega la IP del VISITANTE en `X-Real-IP`
+  (comprobado por IPv4 y por IPv6; coincide con `CF-Connecting-IP`). `X-Forwarded-For` llega como
+  "<IP de Cloudflare>, <salto propio de Railway>" (p. ej. "104.23.237.52, 46.151.194.130") y `REMOTE_ADDR` es una
+  IP interna de Railway (100.64.0.0/10). Así que el par ya es el visitante y la rama `CF-Connecting-IP` (paso 2) no
+  se usa en este camino: queda de respaldo por si `X-Real-IP` trajera la IP de Cloudflare.
+- Por qué no la ÚLTIMA entrada de `X-Forwarded-For` (lo que hacía el commit 0a472a8): es el salto de Railway, no
+  Cloudflare ni el visitante; el throttle contaba por nodo de Railway y `CF-Connecting-IP` nunca se usaba.
+- Acceso directo a un nodo de Railway (sin Cloudflare, p. ej. `curl --resolve qa-api.xvals.net:443:<ip de Railway>`;
+  sigue abierto aunque se quitó el dominio *.up.railway.app): con `X-Real-IP`, `X-Forwarded-For` y
+  `CF-Connecting-IP` inventadas (también con IPs de Cloudflare), Railway sobrescribió `X-Real-IP` y
+  `X-Forwarded-For` con la IP real del cliente; la `CF-Connecting-IP` inventada llegó a la app pero se ignoró
+  (par no Cloudflare). `ip_resuelta` fue siempre la IP real.
 
-Riesgo conocido: esto confía en que el borde de Railway SOBRESCRIBE `X-Real-IP` y `X-Forwarded-For` en todos los
-caminos. Si en alguno no lo hiciera (p. ej. entrando directo a *.up.railway.app), un cliente podría fingir un par
-de Cloudflare y elegir su `CF-Connecting-IP`. Comprobarlo con `GET /api/diagnostico/red/` (solo superadmin) desde
-ese camino, enviando cabeceras inventadas.
+Riesgo que queda: todo esto confía en que el borde de Railway SOBRESCRIBE `X-Real-IP` y `X-Forwarded-For`. Si dejara
+de hacerlo en algún camino, un cliente podría fingir un par (o un par de Cloudflare y su `CF-Connecting-IP`).
 """
 
 import ipaddress
