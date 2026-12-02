@@ -272,8 +272,7 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
         fields = [
             'dni_activo', 'dni_obligatorio',
             'ap_materno_activo', 'ap_materno_obligatorio',
-            'correo_activo', 'correo_obligatorio',
-            'telefono_activo', 'telefono_obligatorio',
+            'correo_obligatorio', 'telefono_obligatorio',  # correo y celular siempre activos
             'solicitar_dni', 'actualizado_en',
         ]
         read_only_fields = ['actualizado_en']

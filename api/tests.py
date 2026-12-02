@@ -822,23 +822,26 @@ class ConfiguracionCamposTests(TestCase):
         self.assertEqual(
             {k: v for k, v in data.items() if k.endswith(("_activo", "_obligatorio"))},
             {"dni_activo": True, "dni_obligatorio": True, "ap_materno_activo": True,
-             "ap_materno_obligatorio": False, "correo_activo": True, "correo_obligatorio": True,
-             "telefono_activo": True, "telefono_obligatorio": True},
+             "ap_materno_obligatorio": False, "correo_obligatorio": True, "telefono_obligatorio": True},
         )
 
-    def test_correo_o_celular_al_menos_uno_activo_y_obligatorio(self):
-        for invalida in (
-            {"correo_obligatorio": False, "telefono_obligatorio": False},   # los dos activos, ninguno obligatorio
-            {"correo_activo": False, "telefono_obligatorio": False},       # solo el celular activo, opcional
-            {"correo_activo": False, "telefono_activo": False},            # ninguno activo
-        ):
-            res = self.client.patch("/api/configuracion/", invalida, format="json")
-            self.assertEqual(res.status_code, 400, invalida)
-            self.assertIn("contacto", res.data)
-        # Válidas: solo celular obligatorio, solo correo obligatorio, o solo uno activo y obligatorio
+    def test_correo_o_celular_al_menos_uno_obligatorio(self):
+        res = self.client.patch("/api/configuracion/", {"correo_obligatorio": False, "telefono_obligatorio": False},
+                                format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("contacto", res.data)
+        # Válidas: solo celular obligatorio, solo correo obligatorio, o los dos
         self.configurar(correo_obligatorio=False, telefono_obligatorio=True)
         self.configurar(correo_obligatorio=True, telefono_obligatorio=False)
-        self.configurar(telefono_activo=False)
+        self.configurar(correo_obligatorio=True, telefono_obligatorio=True)
+
+    def test_correo_y_celular_no_se_pueden_desactivar(self):
+        data = self.configurar(correo_activo=False, telefono_activo=False)  # se ignoran
+        self.assertNotIn("correo_activo", data)
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
+                                      telefono="+51987654321", documento="12345678")
+        detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
+        self.assertEqual((detalle["correo"], detalle["telefono"]), ("ana@test.com", "+51987654321"))
 
     def test_obligatorios_segun_configuracion(self):
         self.configurar(correo_obligatorio=False, ap_materno_obligatorio=True, dni_obligatorio=False)
@@ -854,22 +857,21 @@ class ConfiguracionCamposTests(TestCase):
     def test_campo_inactivo_se_oculta_se_ignora_y_no_se_borra(self):
         inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", ap_materno="Soto", correo="ana@test.com",
                                       telefono="+51987654321", documento="12345678")
-        self.configurar(correo_activo=False, ap_materno_activo=False)
+        self.configurar(dni_activo=False, ap_materno_activo=False)
         detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
-        self.assertEqual((detalle["correo"], detalle["ap_materno"], detalle["nombre_completo"]),
+        self.assertEqual((detalle["dni"], detalle["ap_materno"], detalle["nombre_completo"]),
                          (None, None, "Ana Ruiz"))
-        self.assertEqual(self.client.get("/api/invitados/?search=ana@test").data, [])
+        self.assertEqual(self.client.get("/api/invitados/?search=12345678").data, [])
         self.assertEqual(self.client.get("/api/invitados/?search=Soto").data, [])
         # Lo que llegue se ignora, aunque sea inválido o vacío
-        res = self.client.patch(f"/api/invitados/{inv.pk}/", {"correo": "no-es-correo", "ap_materno": ""},
-                                format="json")
+        res = self.client.patch(f"/api/invitados/{inv.pk}/", {"dni": "123", "ap_materno": ""}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         inv.refresh_from_db()
-        self.assertEqual((inv.correo, inv.ap_materno), ("ana@test.com", "Soto"))
+        self.assertEqual((inv.documento, inv.ap_materno), ("12345678", "Soto"))
         # Al reactivar vuelve a verse
-        self.configurar(correo_activo=True, ap_materno_activo=True)
+        self.configurar(dni_activo=True, ap_materno_activo=True)
         detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
-        self.assertEqual((detalle["correo"], detalle["ap_materno"]), ("ana@test.com", "Soto"))
+        self.assertEqual((detalle["dni"], detalle["ap_materno"]), ("12345678", "Soto"))
 
     def test_obligatorio_se_recupera_al_reactivar(self):
         self.configurar(dni_activo=False)
@@ -882,31 +884,17 @@ class ConfiguracionCamposTests(TestCase):
                                format="json")
         self.assertIn("documento", res.data)
 
-    def test_canal_inactivo_no_se_usa_para_enviar(self):
-        from api.services.invitacion_service import datos_publicos, tiene_canal
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
-                                      telefono="+51987654321", documento="12345678")
-        self.configurar(telefono_activo=False)
-        self.assertFalse(tiene_canal(inv, Canal.WHATSAPP))
-        self.assertIsNone(datos_publicos(inv)["contacto"]["whatsapp"])
-        res = self.client.post("/api/invitados/enviar-masivo-waba/", {}, format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("canal", res.data)
-        res = self.client.post(f"/api/invitados/{inv.pk}/enviar-waba/", {}, format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertFalse(Envio.objects.exists())
-
     def test_importar_y_exportar_segun_configuracion(self):
         from io import BytesIO
         from openpyxl import load_workbook
-        self.configurar(telefono_activo=False, ap_materno_activo=False, dni_obligatorio=False)
+        self.configurar(dni_activo=False, ap_materno_activo=False, telefono_obligatorio=False)
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/").content)).active
-        self.assertEqual([c.value for c in hoja[1]], ["DNI", "NOMBRE", "APELLIDO PATERNO", "CORREO"])
-        filas = [{"fila": 2, **self.BASE, "correo": "a@b.com", "telefono": "987654321", "ap_materno": "X"}]
+        self.assertEqual([c.value for c in hoja[1]], ["NOMBRE", "APELLIDO PATERNO", "CORREO", "TELEFONO"])
+        filas = [{"fila": 2, **self.BASE, "correo": "a@b.com", "dni": "12345678", "ap_materno": "X"}]
         res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
         self.assertEqual(res.data["importados"], 1, res.data)
         inv = Invitado.objects.get()
-        self.assertEqual((inv.telefono, inv.ap_materno), ("", ""))  # inactivos: no se guardan
+        self.assertEqual((inv.documento, inv.ap_materno), ("", ""))  # inactivos: no se guardan
         res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
         self.assertEqual(len(res.data["omitidos"]), 1)  # mismo nombre y correo
 
@@ -1267,8 +1255,8 @@ class DatosFaltantesTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        # El caso del usuario: celular obligatorio → se desactiva → se registran sin celular → se reactiva
-        self.client.patch("/api/configuracion/", {"telefono_activo": False}, format="json")
+        # El caso del usuario: celular obligatorio → opcional → se registran sin celular → obligatorio otra vez
+        self.client.patch("/api/configuracion/", {"telefono_obligatorio": False}, format="json")
         crear = lambda nombres, correo: self.client.post("/api/invitados/", {
             "nombres": nombres, "ap_paterno": "Ruiz", "correo": correo, "dni": ""}, format="json")
         self.client.patch("/api/configuracion/", {"dni_obligatorio": False}, format="json")
@@ -1277,7 +1265,7 @@ class DatosFaltantesTests(TestCase):
                                                 telefono="+51911111111", documento="11111111")
 
     def reactivar(self):
-        return self.client.patch("/api/configuracion/", {"telefono_activo": True}, format="json")
+        return self.client.patch("/api/configuracion/", {"telefono_obligatorio": True}, format="json")
 
     def test_al_reactivar_avisa_cuantos_faltan(self):
         res = self.reactivar()
@@ -1293,8 +1281,8 @@ class DatosFaltantesTests(TestCase):
         self.assertEqual(lista[self.completo.id], [])
         incompletos = [i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data]
         self.assertEqual(sorted(incompletos), sorted(self.sin_cel))
-        # Mientras el celular estaba inactivo no faltaba nada
-        self.client.patch("/api/configuracion/", {"telefono_activo": False}, format="json")
+        # Mientras el celular era opcional no faltaba nada
+        self.client.patch("/api/configuracion/", {"telefono_obligatorio": False}, format="json")
         self.assertEqual(self.client.get("/api/invitados/?incompletos=1").data, [])
 
     def test_editar_exige_el_dato_faltante_solo_si_llega(self):

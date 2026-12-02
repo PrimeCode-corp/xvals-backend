@@ -21,7 +21,6 @@ from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
     MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel,
 )
-from api.services.envio_masivo_service import CANAL_INACTIVO
 from api.serializers import (
     ConfiguracionWABASerializer, InvitadoSerializer, EnvioSerializer,
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
@@ -366,7 +365,7 @@ class InvitadoByTokenView(APIView):
         return Response({
             "id": invitado.id,
             "nombre_completo": nombre,
-            "telefono": invitado.telefono if config.activo("telefono") else None,
+            "telefono": invitado.telefono,
             # Campos activos en el panel (el formulario oculta los demás)
             "configuracion": ConfiguracionPanelSerializer(config).data,
             "pases_asignados": invitado.pases_asignados,  # pases extra
@@ -422,9 +421,6 @@ class EnviarInvitacionWABAView(APIView):
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         use_text_fallback = request.data.get('use_text_fallback', False)
-        if not ConfiguracionPanel.actual().canal_activo(Canal.WHATSAPP):
-            return Response({"success": False, "error": CANAL_INACTIVO[Canal.WHATSAPP]},
-                            status=status.HTTP_400_BAD_REQUEST)
 
         resultado = enviar_invitacion_waba(
             invitado=invitado,
@@ -483,9 +479,6 @@ class EnviarInvitacionCorreoView(APIView):
     """
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
-        if not ConfiguracionPanel.actual().canal_activo(Canal.CORREO):
-            return Response({"success": False, "error": CANAL_INACTIVO[Canal.CORREO]},
-                            status=status.HTTP_400_BAD_REQUEST)
         resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)

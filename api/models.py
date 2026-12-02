@@ -145,16 +145,16 @@ class ConfiguracionCorreo(models.Model):
 
 class ConfiguracionPanel(models.Model):
     """
-    Campos del participante que el anfitrión activa y marca como obligatorios desde el panel (fila única, pk=1).
+    Campos del participante que el anfitrión configura desde el panel (fila única, pk=1).
 
-    - `<campo>_activo=False`: el campo deja de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que
-      llegue se ignora; lo ya guardado se conserva en la BD y reaparece al reactivarlo. Un correo o celular
-      inactivo tampoco se usa para escribirle al invitado (invitación, código, confirmación).
-    - `<campo>_obligatorio=True`: se exige al registrar y no se puede vaciar al editar. Sin `activo` no aplica.
-    - Correo y celular: al menos uno debe estar activo **y** ser obligatorio (siempre hay un medio de contacto).
+    - DNI y apellido materno: se activan o desactivan y se marcan como obligatorios. `<campo>_activo=False`: el
+      campo deja de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que llegue se ignora; lo ya
+      guardado se conserva en la BD y reaparece al reactivarlo. Sin `activo`, `obligatorio` no aplica.
+    - Correo y celular: siempre activos (desactivarlos confundía al anfitrión); solo se marcan como
+      obligatorios u opcionales, y al menos uno debe ser obligatorio (siempre hay un medio de contacto).
     """
     CAMPOS = ("dni", "ap_materno", "correo", "telefono")
-    CAMPO_DE_CANAL = {"whatsapp": "telefono", "correo": "correo"}
+    CAMPOS_ACTIVABLES = ("dni", "ap_materno")  # correo y celular siempre están activos
 
     dni_activo = models.BooleanField(default=True)
     dni_obligatorio = models.BooleanField(default=True)
@@ -162,9 +162,7 @@ class ConfiguracionPanel(models.Model):
     ap_materno_obligatorio = models.BooleanField(
         default=False, help_text="Si no es obligatorio, el invitado lo completa en la invitación"
     )
-    correo_activo = models.BooleanField(default=True)
     correo_obligatorio = models.BooleanField(default=True)
-    telefono_activo = models.BooleanField(default=True)
     telefono_obligatorio = models.BooleanField(default=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -182,13 +180,12 @@ class ConfiguracionPanel(models.Model):
         return cls.objects.filter(pk=1).first() or cls(pk=1)
 
     def activo(self, campo: str) -> bool:
+        if campo not in self.CAMPOS_ACTIVABLES:
+            return True  # correo y celular
         return getattr(self, f"{campo}_activo")
 
     def obligatorio(self, campo: str) -> bool:
         return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
-
-    def canal_activo(self, canal: str) -> bool:
-        return self.activo(self.CAMPO_DE_CANAL[canal])
 
     @property
     def solicitar_dni(self) -> bool:
@@ -196,9 +193,9 @@ class ConfiguracionPanel(models.Model):
         return self.dni_activo
 
     def errores(self) -> dict:
-        """Reglas de la configuración: al menos un medio de contacto activo y obligatorio."""
-        if not (self.obligatorio("correo") or self.obligatorio("telefono")):
-            return {"contacto": "El correo o el celular (al menos uno) debe estar activo y ser obligatorio."}
+        """Reglas de la configuración: al menos un medio de contacto obligatorio."""
+        if not (self.correo_obligatorio or self.telefono_obligatorio):
+            return {"contacto": "El correo o el celular (al menos uno) debe ser obligatorio."}
         return {}
 
     # --- Datos faltantes: participantes registrados antes de que un campo fuera obligatorio
@@ -236,10 +233,7 @@ def dni_solicitado() -> bool:
 
 
 def contacto_invitado(invitado, canal: str, config: "ConfiguracionPanel" = None) -> str:
-    """Celular (whatsapp) o correo del invitado, o "" si no lo tiene o ese campo está inactivo en el panel."""
-    config = config or ConfiguracionPanel.actual()
-    if not config.canal_activo(canal):
-        return ""
+    """Celular (whatsapp) o correo del invitado, o "" si no lo tiene. (`config` se mantiene por compatibilidad.)"""
     dato = invitado.telefono if canal == "whatsapp" else invitado.correo
     return (dato or "").strip()
 
