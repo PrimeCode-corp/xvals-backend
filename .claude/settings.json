@@ -1,0 +1,5 @@
+{
+  "enabledPlugins": {
+    "code-security-skills@agent-security-playbook": true
+  }
+}

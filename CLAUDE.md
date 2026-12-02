@@ -35,7 +35,9 @@ python manage.py plantilla_waba crear --waba-id <ID> [--nombre X] [--formato com
 python manage.py plantilla_waba estado|activar [--nombre X] [--formato …]  # activar sets template_name (or plantilla_confirmacion with --formato confirmacion)
 ```
 
-**Deploy (Railway, `railway.json`)**: build `collectstatic`, pre-deploy `migrate`, start `gunicorn core.wsgi:application`, healthcheck `/api/salud/`. With `DEBUG=False`, `SECRET_KEY` and `JWT_SECRET` are required at startup; `RAILWAY_PUBLIC_DOMAIN` is added to `ALLOWED_HOSTS`/`CSRF_TRUSTED_ORIGINS` automatically. Static files via whitenoise.
+**Deploy (Railway, `railway.json`)**: build `collectstatic`, pre-deploy `migrate`, start `gunicorn core.wsgi:application`, healthcheck `/api/salud/`. With `DEBUG=False`, `SECRET_KEY` and `JWT_SECRET` are required at startup; `RAILWAY_PUBLIC_DOMAIN` is added to `ALLOWED_HOSTS`/`CSRF_TRUSTED_ORIGINS` automatically, and so is `healthcheck.railway.app` (the `Host` of Railway's healthcheck; without it Django answers 400 and the deploy fails). Static files via whitenoise.
+
+**Defaults depend on `DEBUG`** (`core/settings.py`): with `DEBUG=False` and no variable set, `ALLOWED_HOSTS` has no `*`, `CORS_ALLOW_ALL_ORIGINS` is `False`, HSTS is on (`SECURE_HSTS_SECONDS`, 1 year, this host only) and DRF renders JSON only (no browsable API). So Railway must define `CORS_ALLOWED_ORIGINS` (panel and invitation domains) and, for any custom domain pointed at the backend, `ALLOWED_HOSTS`. An explicit value is always respected. `SECURE_SSL_REDIRECT` is deliberately off: the concern is Railway's internal healthcheck receiving a 301 (not confirmed in Railway's docs; test on QA before turning it on).
 
 **Machine quirks:** drive C: is often full, which breaks Bash heredocs and pip temp files. Use PowerShell; for multi-line Python against the DB write a temp script here and run `python manage.py shell -c "exec(open('x.py', encoding='utf-8').read())"` (the interactive console breaks on multi-line blocks and on a UTF-8 BOM); set `TMP`/`TEMP` to a folder on D: for pip.
 
@@ -93,7 +95,7 @@ A token baked into a browser build is public. The guest invitation frontend must
 - **Public form** (`invitacion_service`): `GET /api/invitacion/<token>/` and `datos_completos` include `datos_faltantes` (required and empty, [] for "no asistirá"), `datos_faltantes_si_asiste` (what a "sí" requires) and `datos_opcionales` (active, not required, empty; only `ap_materno`/`dni`, never correo/celular: asked as optional). `modo_formulario: true` is kept in the public GET only as a constant for the previously deployed frontend (remove once the new one is live). `POST /api/respuestas/`: a form "sí" always requires the empty required fields (400 without consuming the permission) and accepts the optional ones; "no" and the reuse-"sí" accept but never require. `POST /api/invitacion/<token>/datos/` (Bearer = OTP permission, validated but **not consumed**, so it also works for guests who already confirmed) requires every field in `datos_faltantes_si_asiste` (nothing from a guest who said no), accepts optional ones, accepts and ignores correo/telefono (`DatosFaltantesSerializer` → `validar_datos_faltantes`) and returns `{completados, ...datos_completos}`. Only empty fields are ever filled (`_aplicar_datos_faltantes`, inside the row lock). Panel `POST /api/invitados/pedir-datos/ {invitado_ids?, canal?: auto|correo|whatsapp}` (`pedir_datos_service`) sends each guest with the warning one message: email `emails/datos_faltantes.*` (no `Envio`) or the approved **invitation** WhatsApp template with `sufijo="/datos"` (button `{{1}} = "<token>/datos"`, `enlaces.enlace_completar_datos`; creates an `Envio`). `auto` = email if present, else WhatsApp.
 - `ConfiguracionWABA` and `ConfiguracionCorreo` are singleton rows edited from the panel (`.objects.first()` / pk=1). The Mailtrap token is write-only in the API (masked; posting an empty token keeps it) and overrides the `MAILTRAP_*` env vars.
 - **Response history is the source of truth** (owner's request; `api/services/respuestas_service.py`, migrations 0024/0025): every public answer is a `RespuestaInvitado` row and nothing is ever deleted. The one that counts is `Invitado.respuesta_vigente` (nullable FK, not necessarily the latest); the guest's response fields (`estado`, `edad`, `restricciones_alimentarias`, `mensaje_para_quinceanera`, `respondido_en`, `canal_preferido`, `Tutor`, passes) are derived from it by `aplicar_respuesta_vigente()` and must not be written by hand in new code. "sí" → confirmado + tutor + pass #1; "no" → rechazado; no vigente → pendiente (as if never answered). Inactive alergias/mensaje are left untouched. Registration data (names, document, contact, `pases_asignados`, notes, `fecha_nacimiento`) is never touched. `registrar_respuesta_publica` makes the new row the vigente and recalculates with `desde_panel=False` (only pass #1 is removed on a "no"). Panel actions (`PermisoPanel`, 200 = the guest as in the detail; 409 `{motivo, error}` with `sin_respuesta|sin_anterior|ya_vigente|cancelado|ingreso_registrado`): `GET /api/invitados/<id>/respuestas/` (history, newest first, each with `vigente: bool`, `RespuestaHistorialSerializer`), `POST …/limpiar-respuesta/` (vigente = none), `POST …/revertir-respuesta/` (the one right before the vigente by `creado_en, id`; with none, the latest), `POST …/respuestas/<rid>/restaurar/` (any row; 404 if not theirs). With a "no" or no vigente they also zero `pases_confirmados` and delete every pass without check-in; a guest with a registered check-in can't be left without a "sí" (`ingreso_registrado`), and a `cancelado` invitation must be reactivated first. Each action sets `Invitado.respuesta_cambiada_en` and marks pending OTP codes as used: `validar_permiso` answers 401 `permiso_vencido` to any permission issued before it (payload key `o` = issue time), so the guest must verify again. `datos_registrados` and the "sí" without a form reuse `confirmacion_reutilizable()` = the last "sí" with `edad` up to the vigente (none after a clean). Manual state edits from the panel (PATCH `estado`, confirmation by token) create no row: they are overrides that last until the next answer or history action. `InvitadoSerializer` adds `respuesta_vigente_id`, `puede_revertir`, `total_respuestas`; `ultima_respuesta` is the vigente (with `id`). Locking: `select_for_update()` on `Invitado` alone, never with `select_related("respuesta_vigente")` (nullable join: PostgreSQL rejects `FOR UPDATE` on it and SQLite tests don't notice; `test_bloqueos_compatibles_con_postgresql` guards it).
-- `MensajeChat` (two-way chat per guest), `WebhookWhatsapp` (raw Meta payloads, stored but not processed), `CodigoVerificacion`, `RespuestaInvitado`, `SesionPanel`, `ClienteApi`.
+- `MensajeChat` (two-way chat per guest), `WebhookWhatsapp` (raw Meta payloads, stored but not processed). The webhook `/api/webhook/whatsapp/` is **off by default** (`META_WEBHOOK_ACTIVO=False`: `GET` and `POST` answer 404 `{motivo: "webhook_desactivado"}` and store nothing; off means closed, never "open without signature"), because it is not registered in the Meta app yet (it is meant for the chat). Switched on, `POST` only stores a body whose `X-Hub-Signature-256` matches `META_APP_SECRET` (`webhook_service.py`; with the secret empty every POST is 403 when `DEBUG=False` and accepted unsigned when `DEBUG=True`) and the subscription `GET` compares `hub.verify_token` with `META_WEBHOOK_VERIFY_TOKEN` (no default in code). To enable: set both variables, set `META_WEBHOOK_ACTIVO=True` and deploy, then register the URL in Meta (Meta verifies it with a `GET` at that moment). Other models: `CodigoVerificacion`, `RespuestaInvitado`, `SesionPanel`, `ClienteApi`.
 
 ### WhatsApp
 
@@ -109,4 +111,82 @@ HTTP API via `requests` (sandbox URL with inbox id, or `send.api.mailtrap.io`). 
 
 ### Configuration (`core/settings.py`, documented in `.env.example`)
 
-`API_REQUIERE_TOKEN`, `JWT_SECRET`, `JWT_ACCESS_MINUTOS`, `JWT_REFRESH_DIAS`, `JWT_CLIENTE_MINUTOS`, `OTP_*`, `PERMISO_INVITACION_MINUTOS`, `INVITACION_BASE_URL`, `WABA_IMAGEN_CABECERA_URL`, `CORREO_IMAGEN_CABECERA_URL`, `WHATSAPP_API_URL/KEY/INSTANCE/OTP_APP`, `CATERING_CORREO`, `THROTTLE_INVITACION` (shared by the public endpoints, per IP), `THROTTLE_LOGIN` (login, token, refresh), `META_WEBHOOK_VERIFY_TOKEN`, `CORS_*`.
+`API_REQUIERE_TOKEN`, `JWT_SECRET`, `JWT_ACCESS_MINUTOS`, `JWT_REFRESH_DIAS`, `JWT_CLIENTE_MINUTOS`, `OTP_*`, `PERMISO_INVITACION_MINUTOS`, `INVITACION_BASE_URL`, `WABA_IMAGEN_CABECERA_URL`, `CORREO_IMAGEN_CABECERA_URL`, `WHATSAPP_API_URL/KEY/INSTANCE/OTP_APP`, `CATERING_CORREO`, `THROTTLE_INVITACION` (shared by the public endpoints, per IP), `THROTTLE_LOGIN` (login, token, refresh), `META_WEBHOOK_ACTIVO`, `META_WEBHOOK_VERIFY_TOKEN`, `META_APP_SECRET`, `SECURE_HSTS_SECONDS`, `CORS_*`.
+
+## Engineering rules
+
+Four generic skills are installed in `.claude/skills/` (`django-expert`, `django-safe-migration`, `django-security`, `api-design-principles`; sources in `skills-lock.json`). They are reference material written for any Django project. **This file wins over a skill whenever they disagree.** The rules below are what this project takes from them.
+
+### What the skills suggest and this project does not do
+
+Do not introduce any of these on a skill's advice; each one needs the owner's explicit OK:
+
+- ViewSets, routers or generic views: every route stays a class-based `APIView`.
+- A custom user model or `AUTH_USER_MODEL`: users are `auth.User` plus the 1:1 `PerfilSeguridad` (role, two-step, `creado_por`). Swapping the user model with 29 applied migrations is not worth the risk.
+- Session or cookie authentication for the API, DRF `TokenAuthentication`, SimpleJWT: the API is Bearer-only (`api/authentication.py`). CSRF only concerns the Django admin.
+- pytest, factory_boy, split `settings/` packages, django-environ: tests are `manage.py test` on SQLite; configuration is one `core/settings.py` reading `os.getenv`.
+- New dependencies (django-filter, django-ratelimit, django-axes, Celery, Redis, debug toolbar…): `requirements.txt` is short and pinned on purpose.
+- URL versioning (`/api/v1/`), English resource names, response envelopes (`{data, meta}`), status 422, GraphQL.
+
+### Layers
+
+- New business rules go in `api/services/`; `views.py` is legacy-heavy and must not grow. A view parses input with a serializer, calls one service function with plain values (`ip`, `user_agent`, ids, validated data) and returns its result.
+- Services raise domain errors; they never build a `Response` and never receive `request`.
+- Every multi-row write runs inside `transaction.atomic`. Read-modify-write on counters and single-use values (attempt counters, OTP codes, permissions, reset links) locks the row with `select_for_update()`.
+- Calls to Meta, Mailtrap and Prime Code happen after the transaction has committed, never while a row lock is held. Every `requests` call carries `timeout=`.
+- No signals for business logic: the call is explicit in the service.
+
+### API contract
+
+- Resources are Spanish plural nouns (`/invitados/`, `/usuarios/`); an action that is not CRUD is a `POST` on a sub-path (`/invitados/<id>/limpiar-respuesta/`).
+- Status codes in use: `200`, `201`, `204`, `400` validation, `401` missing or invalid Bearer, `403` role (`motivo: "sin_permiso"`), `404`, `409` state conflict, `410` expired, `429` limit, `502` provider failure.
+- Error body is always `{error, motivo?, errores?}`: `error` is the Spanish text for the user, `motivo` a stable snake_case code the frontends branch on, `errores` a `{campo: [mensajes]}` map. A `429` adds `reintentar_en` (seconds). Never rename a `motivo`.
+- The admin panel parses every response with a Zod schema, and the public invitation depends on the same keys. Adding a key is safe; removing, renaming or changing the type of a key is a breaking change: keep the old key as an alias and update the contract notes in `../.agents/skills/cambios-backend/`.
+- A new collection endpoint must be bounded: a hard cap (as `envios`, last 100) or pagination agreed with the frontend first. `/api/invitados/` returns the full list today; that holds for one event with hundreds of guests, not beyond.
+- New serializers list their `fields` explicitly (never `'__all__'`; `EventoSerializer` is legacy). Secrets are write-only and come back masked.
+- Public URLs carry the guest `token`, never a numeric id.
+
+### ORM
+
+- A list endpoint must not query per row: `select_related` / `prefetch_related` in the queryset, `annotate` instead of a `SerializerMethodField` that hits the database. Pin the query count of a new list with `assertNumQueries`.
+- `exists()` and `count()` instead of loading rows; `bulk_create` / `update()` for batches.
+- Raw SQL only with parameters, never string formatting.
+- A field used to filter or order a table that grows with guests or sends gets an index in the same migration that adds it.
+
+### Migrations
+
+- **Never edit, rename or regenerate a migration that is applied anywhere.** The owner runs `migrate` on QA by hand, so "not deployed" does not mean "not applied": check `python manage.py showmigrations api` against QA first. A change to an applied migration is a new migration.
+- One named migration per change (`makemigrations api -n <nombre>`); read its SQL with `sqlmigrate` before handing it over.
+- Railway runs `migrate` before starting the new container and the previous container keeps serving until the new one is healthy (and stays if the deploy fails). So every migration must work with the previous version of the code:
+  - a new column is nullable or has `db_default` (a Python-only `default` leaves no default in the database, so inserts from the old code fail);
+  - removing or renaming a column or table takes two deploys: first the code stops using it, then the migration drops it.
+- `RunPython` uses `apps.get_model(...)`, never imports from `api.models`, and always has `reverse_code` (`RunPython.noop` at least).
+- Migrations also run on SQLite in every test run: PostgreSQL-only SQL in `RunSQL` (`SET LOCAL lock_timeout`, `CONCURRENTLY`, `NOT VALID`) needs a vendor check (`schema_editor.connection.vendor == "postgresql"`).
+- Tables are small (hundreds of rows), so lock duration is not a concern yet. When `django-safe-migration` reviews a migration, compatibility findings (`RemoveField`, `DeleteModel`, renames, `NOT NULL` without `db_default`) are errors; lock findings (index without `CONCURRENTLY`, constraint without `NOT VALID`, missing `lock_timeout`) are notes, to revisit when a table passes about 100,000 rows.
+
+### django-safe-migration
+
+- Django version: 6.1
+- Deploy strategy: rolling deploy (Railway: pre-deploy `migrate`, old container serves until the new one passes `/api/salud/`)
+- Runtime guard: none
+- Migration command: .\venv\Scripts\python.exe manage.py sqlmigrate
+
+### Security
+
+- Access is denied by default (`PermisoPanel`). Every new view states who may use it with the flags read by `puede_por_rol`: `solo_superadmin`, `solo_usuarios`, `lectura_cliente`. The role `cliente` only gets `GET` on views that declare `lectura_cliente`. A new view comes with one test per caller: superadmin, administrador, cliente, `ClienteApi` with `acceso=panel`, `ClienteApi` with `acceso=invitacion`, no Bearer.
+- Scope by owner in the queryset, inside the service (as `usuarios_service.visibles(actor)`): never fetch by id first and check afterwards.
+- Role, `is_superuser`, `is_staff` and `creado_por` are never copied from the request body; they go through the role check (`usuarios_service._aplicar_rol`).
+- An endpoint open without Bearer needs a throttle scope and answers the same way whether or not the account exists, in content and in time (`password/olvide` sends its mail from a background thread for that reason). The one exception is the Meta webhook: no throttle (Meta's events must not be dropped), its request signature is the gate.
+- Tokens, codes and links are created with `secrets`, stored only as HMAC or hash, compared with `hmac.compare_digest`, shown once and never logged. Passwords always pass `validate_password`.
+- Log security events with `logging.getLogger(__name__)`: failed login, lockout, password or email change, two-step on/off, user created, role changed. Include user id and IP; never a password, token, OTP code or full document number.
+- HTML email templates keep autoescaping; guest-supplied text (names, messages) is never marked safe. `{% autoescape off %}` is only for the `.txt` versions.
+- An uploaded file is checked for size and type before it is parsed, and is never written to disk.
+- Production values are set in Railway, and the code defaults are permissive for development: `DEBUG=False`, `ALLOWED_HOSTS` without `*`, `CORS_ALLOW_ALL_ORIGINS=False` with explicit `CORS_ALLOWED_ORIGINS`, `API_REQUIERE_TOKEN=True`. Run `python manage.py check --deploy` after any change to `core/settings.py`.
+- `API_REQUIERE_TOKEN=False` opens every endpoint and turns roles off: a role cannot be verified by hand on a server started with it.
+- Dependencies stay pinned to exact versions; a Django or DRF upgrade is its own change with the whole suite run.
+
+### Tests
+
+- A new endpoint is covered for: success, validation error, each role (see Security), and its limit or lockout when it has one.
+- External senders are always patched with a `return_value` (see Commands). Run one test class at a time; the full suite only with a memory watchdog.
+- The suite runs on SQLite: behaviour that only PostgreSQL has (`FOR UPDATE` on joins, concurrent index creation) needs its own guard test, like `test_bloqueos_compatibles_con_postgresql`.

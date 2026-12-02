@@ -711,3 +711,141 @@ class RespuestaInvitado(models.Model):
     class Meta:
         db_table = "respuesta_invitado"
         ordering = ["-creado_en", "-id"]
+
+
+# --------------------------------------------------------------------------- Login seguro del panel
+
+class TipoBloqueo(models.TextChoices):
+    LOGIN = "login", "Login (clave = username normalizado)"
+    CUENTA = "cuenta", "Contraseña actual en Mi cuenta (clave = id del usuario)"
+
+
+class BloqueoLogin(models.Model):
+    """
+    Fallos de contraseña seguidos por `clave` = username normalizado (minúsculas, sin espacios), exista o no
+    el usuario (así la respuesta no revela qué cuentas existen). Al llegar a `AUTH_BLOQUEO_INTENTOS` se bloquea
+    `AUTH_BLOQUEO_MINUTOS`; un login correcto o un restablecimiento de contraseña borran la fila.
+
+    `tipo=cuenta`: contador aparte para `password_actual` en "Mi cuenta" (clave = id del usuario), con las
+    mismas reglas; así una sesión robada no bloquea el login del dueño ni un login ajeno bloquea "Mi cuenta".
+    """
+    tipo = models.CharField(max_length=10, choices=TipoBloqueo.choices, default=TipoBloqueo.LOGIN)
+    clave = models.CharField(max_length=150)
+    fallos = models.PositiveSmallIntegerField(default=0)
+    ultimo_fallo = models.DateTimeField(null=True, blank=True)
+    bloqueado_hasta = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "bloqueo_login"
+        # Lo que se escriba en el login nunca puede chocar con el contador de "Mi cuenta"
+        constraints = [models.UniqueConstraint(fields=["tipo", "clave"], name="bloqueo_login_tipo_clave_unico")]
+
+    def __str__(self):
+        return f"{self.tipo}:{self.clave}: {self.fallos} fallos"
+
+
+class DesafioLogin(models.Model):
+    """
+    Segundo paso del login (2FA por correo). El panel recibe un `desafio` opaco (solo se guarda su HMAC) y un
+    código de 6 dígitos llega al correo del usuario (también solo como HMAC). Reenviar cambia el código y
+    renueva `expira`; los intentos fallidos se cuentan por desafío. Al verificar se marca `usado`.
+    """
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="desafios_login")
+    desafio_hash = models.CharField(max_length=64, unique=True)
+    codigo_hash = models.CharField(max_length=64)
+    intentos = models.PositiveSmallIntegerField(default=0)
+    envios = models.PositiveSmallIntegerField(default=1)
+    creado = models.DateTimeField(auto_now_add=True)
+    enviado_en = models.DateTimeField()
+    expira = models.DateTimeField()
+    usado = models.BooleanField(default=False)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        db_table = "desafio_login"
+        ordering = ["-creado"]
+
+
+class TipoEnlace(models.TextChoices):
+    RECUPERACION = "recuperacion", "Recuperar contraseña"
+    INVITACION = "invitacion", "Invitación a crear la contraseña"
+
+
+class RecuperacionPassword(models.Model):
+    """
+    Enlace de un solo uso para fijar la contraseña del panel (`{PANEL_BASE_URL}/restablecer/<token>`). Solo se
+    guarda el HMAC del token. `tipo`: recuperar la contraseña o invitación de un usuario nuevo (más validez).
+    """
+    tipo = models.CharField(max_length=12, choices=TipoEnlace.choices, default=TipoEnlace.RECUPERACION)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name="recuperaciones_password")
+    token_hash = models.CharField(max_length=64, unique=True)
+    creado = models.DateTimeField(auto_now_add=True)
+    expira = models.DateTimeField()
+    usado = models.DateTimeField(null=True, blank=True, help_text="Usado o reemplazado por un enlace nuevo")
+    ip = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        db_table = "recuperacion_password"
+        ordering = ["-creado"]
+
+
+class Rol(models.TextChoices):
+    """
+    Rol de un USUARIO del panel (`rol_usuario`). No confundir `Rol.CLIENTE` (usuario de solo lectura, cliente de
+    quien alquila el servicio) con `ClienteApi` (aplicación sin usuario que usa AUTH TOKEN + SECRET TOKEN).
+    """
+    SUPERADMIN = "superadmin", "Superadministrador"  # Prime Code: equivale a is_superuser, no se guarda aquí
+    ADMINISTRADOR = "administrador", "Administrador"  # quien alquila el servicio y lo opera
+    CLIENTE = "cliente", "Cliente (solo lectura)"
+
+
+class PerfilSeguridad(models.Model):
+    """
+    Datos de seguridad por usuario del panel (1:1, se crea al primer uso con `perfil_seguridad_de`).
+    `dos_pasos_activo`: el usuario activó la verificación en dos pasos (el login la pide también si el entorno
+    la impone con `AUTH_2FA_ACTIVO`). Solo se activa tras comprobar un código enviado a su correo.
+    `rol`: administrador o cliente; un superusuario es superadmin sin importar este campo (`rol_usuario`).
+    """
+    usuario = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                   related_name="perfil_seguridad")
+    dos_pasos_activo = models.BooleanField(default=False)
+    password_cambiada_en = models.DateTimeField(null=True, blank=True)
+    rol = models.CharField(max_length=15, default=Rol.ADMINISTRADOR,
+                           choices=[(Rol.ADMINISTRADOR, Rol.ADMINISTRADOR.label), (Rol.CLIENTE, Rol.CLIENTE.label)])
+    creado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="usuarios_creados", help_text="Quién lo dio de alta en el panel")
+
+    class Meta:
+        db_table = "perfil_seguridad"
+
+    def __str__(self):
+        return f"Seguridad de {self.usuario}"
+
+
+def perfil_seguridad_de(user) -> "PerfilSeguridad":
+    perfil, _ = PerfilSeguridad.objects.get_or_create(usuario=user)
+    return perfil
+
+
+def rol_usuario(user) -> str:
+    """"superadmin" (is_superuser), o el `rol` de su perfil ("administrador" por defecto, o "cliente")."""
+    if user.is_superuser:
+        return Rol.SUPERADMIN
+    return perfil_seguridad_de(user).rol
+
+
+class CodigoDosPasos(models.Model):
+    """Código de 6 dígitos para activar la verificación en dos pasos desde "Mi cuenta" (solo su HMAC)."""
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="codigos_dos_pasos")
+    codigo_hash = models.CharField(max_length=64)
+    destino = models.EmailField(help_text="Correo al que se envió; si el usuario lo cambia, el código deja de servir")
+    intentos = models.PositiveSmallIntegerField(default=0)
+    creado = models.DateTimeField(auto_now_add=True)
+    expira = models.DateTimeField()
+    usado = models.BooleanField(default=False, help_text="Usado, agotado o reemplazado por uno nuevo")
+
+    class Meta:
+        db_table = "codigo_dos_pasos"
+        ordering = ["-creado"]

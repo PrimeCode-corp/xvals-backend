@@ -1,0 +1,37 @@
+{
+  "skills": {
+    "api-design-principles": {
+      "commit": "e66c24f24d475dff3d34cc3042038b4003ced44e",
+      "computedHash": "cd8889e86d651fbc7ec5f1cdf1920cdc0fa6bd2ca6ca01b8d93e9d2f6b54c7a6",
+      "installMode": "copy",
+      "skillPath": "plugins/backend-development/skills/api-design-principles/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "django-expert": {
+      "commit": "b8af2688d994747666e6a793d441365807d6772f",
+      "computedHash": "b027ed85754934c15a43c7e86b932ea202b4ddba0996be7f4bbb4990e51aa931",
+      "installMode": "copy",
+      "skillPath": "skills/django-expert/SKILL.md",
+      "source": "vintasoftware/django-ai-plugins",
+      "sourceType": "github"
+    },
+    "django-safe-migration": {
+      "commit": "b8af2688d994747666e6a793d441365807d6772f",
+      "computedHash": "7fb86e8d4668dcc6b16e8fd02196f1eb2ff4c07d4416cfdb897924d55e846c12",
+      "installMode": "copy",
+      "skillPath": "skills/django-safe-migration/SKILL.md",
+      "source": "vintasoftware/django-ai-plugins",
+      "sourceType": "github"
+    },
+    "django-security": {
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "c4fce4c844984e123d032522ffe261b85faf2330aa2fcdb2a23ec3273cffc504",
+      "installMode": "copy",
+      "skillPath": "skills/django-security/SKILL.md",
+      "source": "affaan-m/ECC",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

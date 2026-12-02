@@ -21,7 +21,7 @@ from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.utils import timezone
 
-from api.models import ClienteApi, SesionPanel
+from api.models import ClienteApi, SesionPanel, rol_usuario
 
 ALGORITMO = "HS256"
 
@@ -66,12 +66,16 @@ def _respuesta(sesion: SesionPanel, refresh_token: str) -> dict:
             "id": str(user.pk),
             "name": user.get_full_name() or user.get_username(),
             "email": user.email,
+            "rol": rol_usuario(user),
         },
     }
 
 
 def crear_sesion(user, ip=None, user_agent: str = "") -> dict:
+    """Emite la sesión y registra el inicio de sesión real en `last_login` ("Mi cuenta" → `ultimo_acceso`)."""
     refresh = secrets.token_urlsafe(48)
+    user.last_login = timezone.now()
+    user.save(update_fields=["last_login"])
     sesion = SesionPanel.objects.create(
         usuario=user,
         refresh_hash=hash_refresh(refresh),

@@ -1,0 +1,10 @@
+Hola {{ nombre }},
+
+{{ invitado_por }} te invitó al panel de XVals como {{ rol }}.
+Tu usuario es: {{ usuario }}
+
+Abre este enlace para crear tu contraseña:
+
+{{ enlace }}
+
+El enlace sirve una sola vez y vence en {{ horas }} horas. Si no esperabas esta invitación, ignora este correo.

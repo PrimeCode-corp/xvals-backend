@@ -30,3 +30,16 @@ class BearerTokenAuthentication(BaseAuthentication):
     def authenticate_header(self, request):
         # Hace que DRF responda 401 (no 403) cuando falta o falla el token
         return f'{self.keyword} realm="api"'
+
+
+class BearerOpcionalAuthentication(BearerTokenAuthentication):
+    """
+    Como `BearerTokenAuthentication`, pero un Bearer que falta, venció o no es válido se ignora (sin 401).
+    Para `POST /api/auth/logout`: el panel puede cerrar sesión con el access token vencido usando el refresh token.
+    """
+
+    def authenticate(self, request):
+        try:
+            return super().authenticate(request)
+        except AuthenticationFailed:
+            return None

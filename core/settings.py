@@ -24,12 +24,17 @@ if not SECRET_KEY:
         raise RuntimeError('Define SECRET_KEY en las variables de entorno (obligatoria con DEBUG=False).')
     SECRET_KEY = 'django-insecure-tf98p@o8%b!1v=btydf68-4^cd&d#2(w(96^7g!_i7bzr--vz%'
 
-ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,*').split(',') if host.strip()]
+# Sin variable: '*' solo en desarrollo. Un valor explícito (incluso '*') se respeta tal cual.
+_HOSTS_POR_DEFECTO = 'localhost,127.0.0.1,*' if DEBUG else 'localhost,127.0.0.1'
+ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', _HOSTS_POR_DEFECTO).split(',') if host.strip()]
 
-# Railway: el dominio público del servicio se agrega solo
+# Railway: el dominio público del servicio y el host del healthcheck se agregan solos
+# (el healthcheck llega con Host: healthcheck.railway.app; sin él Django responde 400 y el deploy falla)
 RAILWAY_PUBLIC_DOMAIN = os.getenv('RAILWAY_PUBLIC_DOMAIN', '')
-if RAILWAY_PUBLIC_DOMAIN and RAILWAY_PUBLIC_DOMAIN not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)
+EN_RAILWAY = bool(RAILWAY_PUBLIC_DOMAIN or os.getenv('RAILWAY_ENVIRONMENT', ''))
+for _host in ([RAILWAY_PUBLIC_DOMAIN] if RAILWAY_PUBLIC_DOMAIN else []) + (['healthcheck.railway.app'] if EN_RAILWAY else []):
+    if _host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_host)
 
 # Orígenes de confianza para formularios con CSRF (admin de Django)
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
@@ -41,6 +46,9 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    # HSTS solo para este host (sin subdominios ni preload)
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '31536000'))
+    # Sin SECURE_SSL_REDIRECT: el healthcheck interno de Railway entra por HTTP sin X-Forwarded-Proto y recibiría 301.
 
 
 # Application definition
@@ -164,7 +172,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
 # CORS Configuration
-CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True').lower() in ('true', '1', 't')
+# Sin variable: abierto solo en desarrollo (DEBUG=True). Un valor explícito se respeta.
+CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', str(DEBUG)).lower() in ('true', '1', 't')
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv(
         'CORS_ALLOWED_ORIGINS',
@@ -192,6 +201,22 @@ JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
 JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
 JWT_CLIENTE_MINUTOS = int(os.getenv('JWT_CLIENTE_MINUTOS', '60'))
 
+# Login del panel: bloqueo por cuenta (username normalizado, exista o no), 2FA por correo y recuperación.
+AUTH_BLOQUEO_INTENTOS = int(os.getenv('AUTH_BLOQUEO_INTENTOS', '5'))   # fallos seguidos antes de bloquear
+AUTH_BLOQUEO_MINUTOS = int(os.getenv('AUTH_BLOQUEO_MINUTOS', '15'))    # duración del bloqueo
+# Apagado por defecto: encenderlo solo tras comprobar que el correo sale en ese entorno
+AUTH_2FA_ACTIVO = os.getenv('AUTH_2FA_ACTIVO', 'False').lower() in ('true', '1', 't')
+AUTH_2FA_VALIDEZ_SEGUNDOS = 5 * 60    # vida del código (reenviar la renueva)
+AUTH_2FA_REENVIO_SEGUNDOS = 30        # espera mínima entre envíos
+AUTH_2FA_MAX_ENVIOS = 5               # envíos por desafío (el primero incluido)
+AUTH_2FA_MAX_INTENTOS = 5             # códigos incorrectos por desafío
+AUTH_RECUPERACION_MINUTOS = int(os.getenv('AUTH_RECUPERACION_MINUTOS', '30'))
+AUTH_RECUPERACION_ESPERA_SEGUNDOS = 60  # un enlace nuevo por usuario como máximo cada minuto
+# Invitación a un usuario nuevo del panel: el mismo enlace /restablecer/<token>, con más validez
+AUTH_INVITACION_HORAS = int(os.getenv('AUTH_INVITACION_HORAS', '72'))
+# Panel de administración: el correo de recuperación enlaza a {PANEL_BASE_URL}/restablecer/<token>
+PANEL_BASE_URL = (os.getenv('PANEL_BASE_URL') or 'http://localhost:5173').rstrip('/')
+
 # Django REST Framework Configuration
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
@@ -200,14 +225,16 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'api.permissions.PermisoPanel',
     ],
+    # API navegable solo en desarrollo; en producción solo JSON
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
-        'rest_framework.renderers.BrowsableAPIRenderer',
-    ],
+    ] + (['rest_framework.renderers.BrowsableAPIRenderer'] if DEBUG else []),
     # Límites por IP: invitación pública (evita probar tokens al azar) y login del panel
     'DEFAULT_THROTTLE_RATES': {
         'invitacion': os.getenv('THROTTLE_INVITACION', '30/min'),
         'login': os.getenv('THROTTLE_LOGIN', '10/min'),
+        # Recuperación de contraseña (olvidé / validar / restablecer)
+        'recuperacion': os.getenv('THROTTLE_RECUPERACION', '10/min'),
     },
 }
 
@@ -241,6 +268,16 @@ CORREO_IMAGEN_CABECERA_URL = (
     # Cabecera "Érase una vez…" (1120×640). f_jpg: Cloudinary la entrega en JPG, que Outlook sí muestra (WebP no)
     or 'https://res.cloudinary.com/dtg0w0v8v/image/upload/f_jpg/v1795845259/unnamed_v82g6v.webp'
 )
+
+# Webhook de WhatsApp de Meta (/api/webhook/whatsapp/). Sin valores por defecto:
+# - META_WEBHOOK_VERIFY_TOKEN vacío = la verificación de suscripción (GET) siempre responde 403.
+# - META_APP_SECRET (App Secret de la app de Meta) firma cada POST (X-Hub-Signature-256). Vacío: con DEBUG=True
+#   se acepta sin firma; con DEBUG=False se rechaza todo (403).
+META_WEBHOOK_VERIFY_TOKEN = os.getenv('META_WEBHOOK_VERIFY_TOKEN', '')
+META_APP_SECRET = os.getenv('META_APP_SECRET', '')
+# Interruptor del webhook: apagado por defecto (GET y POST → 404, no guarda ni valida nada). Encender solo cuando
+# el webhook esté registrado en Meta y META_APP_SECRET + META_WEBHOOK_VERIFY_TOKEN estén definidos.
+META_WEBHOOK_ACTIVO = os.getenv('META_WEBHOOK_ACTIVO', 'False').lower() in ('true', '1', 't')
 
 # Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
 CATERING_CORREO = os.getenv('CATERING_CORREO', '')
