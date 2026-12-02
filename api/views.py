@@ -212,9 +212,10 @@ def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None,
     if incompletos:
         queryset = queryset.filter(config.filtro_incompletos())
     if search:
-        partes = ['nombres', Value(' '), 'ap_paterno']
-        if config.activo('ap_materno'):
-            partes += [Value(' '), 'ap_materno']
+        partes = ['nombres']
+        for apellido in ('ap_paterno', 'ap_materno'):
+            if config.activo(apellido):
+                partes += [Value(' '), apellido]
         filtro = Q(nombre_busqueda__icontains=search)
         for campo, columna in (('telefono', 'telefono'), ('correo', 'correo'), ('dni', 'documento')):
             if config.activo(campo):
@@ -364,11 +365,9 @@ class InvitadoByTokenView(APIView):
         evento = invitado.evento
         config = ConfiguracionPanel.actual()
         solicitar_dni = config.activo("dni")
-        nombre = invitado.nombre_completo if config.activo("ap_materno") else \
-            " ".join(p for p in (invitado.nombres, invitado.ap_paterno) if p)
         return Response({
             "id": invitado.id,
-            "nombre_completo": nombre,
+            "nombre_completo": config.nombre_visible(invitado),
             "telefono": invitado.telefono,
             # Campos activos en el panel (el formulario oculta los demás)
             "configuracion": ConfiguracionPanelSerializer(config).data,
@@ -378,12 +377,13 @@ class InvitadoByTokenView(APIView):
             "estado": invitado.estado,
             "token": invitado.token,
             "respondido_en": invitado.respondido_en,
-            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera,
+            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera if config.respuesta_activo("mensaje") else None,
             "solicitar_dni": solicitar_dni,  # el formulario oculta el DNI (titular y acompañantes) si es False
             "dni": invitado.dni if solicitar_dni else None,
             "fecha_nacimiento": invitado.fecha_nacimiento,
             "edad": invitado.edad,
-            "restricciones_alimentarias": invitado.restricciones_alimentarias,
+            "restricciones_alimentarias": (invitado.restricciones_alimentarias
+                                           if config.respuesta_activo("alergias") else None),
             "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
             "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
                                            context={"config": config}).data,
@@ -418,6 +418,17 @@ class InvitadoByTokenView(APIView):
         })
 
 
+def _bloqueo_de_envio(invitado):
+    """
+    409 si la invitación está bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
+    invitaciones hasta que los complete (sí "Pedir datos faltantes"). Sin `Envio`. None si se puede enviar.
+    """
+    faltantes = ConfiguracionPanel.actual().datos_faltantes_panel(invitado)
+    if not faltantes:
+        return None
+    return Response(invitacion_service.error_bloqueo(faltantes), status=status.HTTP_409_CONFLICT)
+
+
 class EnviarInvitacionWABAView(APIView):
     """
     Envía la invitación a un participante específico por WhatsApp Business Cloud API.
@@ -425,6 +436,9 @@ class EnviarInvitacionWABAView(APIView):
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         use_text_fallback = request.data.get('use_text_fallback', False)
+        bloqueo = _bloqueo_de_envio(invitado)
+        if bloqueo:
+            return bloqueo
 
         resultado = enviar_invitacion_waba(
             invitado=invitado,
@@ -472,6 +486,7 @@ class EnviarMasivoWABAView(APIView):
             "enviados_exitosos": enviados_count,
             "fallidos": fallidos_count,
             "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
+            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
             "filtros": filtros,
             "detalles": resultados
         }, status=status.HTTP_200_OK)
@@ -483,6 +498,9 @@ class EnviarInvitacionCorreoView(APIView):
     """
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
+        bloqueo = _bloqueo_de_envio(invitado)
+        if bloqueo:
+            return bloqueo
         resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)
@@ -517,6 +535,7 @@ class EnviarMasivoCorreoView(APIView):
             "enviados_exitosos": enviados_count,
             "fallidos": len(resultados) - enviados_count,
             "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
+            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
             "filtros": filtros,
             "detalles": resultados,
         }, status=status.HTTP_200_OK)

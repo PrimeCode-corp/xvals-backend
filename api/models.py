@@ -145,17 +145,32 @@ class ConfiguracionCorreo(models.Model):
 
 class ConfiguracionPanel(models.Model):
     """
-    Campos del participante que el anfitrión configura desde el panel (fila única, pk=1).
+    Campos del participante que el anfitrión configura desde el panel (fila única, pk=1). Solo hay dos
+    columnas, con el mismo significado en ambos modos:
 
-    - DNI y apellido materno: se activan o desactivan y se marcan como obligatorios. `<campo>_activo=False`: el
-      campo deja de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que llegue se ignora; lo ya
-      guardado se conserva en la BD y reaparece al reactivarlo. Sin `activo`, `obligatorio` no aplica.
-    - Correo y celular: siempre activos (desactivarlos confundía al anfitrión); solo se marcan como
-      obligatorios u opcionales, y al menos uno debe ser obligatorio (siempre hay un medio de contacto).
+    - **Activo**: el campo existe. Apellido materno y DNI se pueden desactivar (`<campo>_activo=False`): deja
+      de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que llegue se ignora; lo ya guardado se
+      conserva y reaparece al reactivarlo. Nombres, apellido paterno, correo y celular siempre existen.
+    - **Obligatorio**: el invitado debe terminar teniendo ese dato. Nombres y apellido paterno siempre lo son
+      (`CAMPOS_FIJOS`, pedido del dueño). Correo y celular pueden quedar los dos opcionales: aparte de lo
+      marcado, cada invitado debe tener al menos uno de los dos (`contacto_por_invitado`). Lo obligatorio que
+      esté vacío es un dato faltante (`datos_faltantes`), salvo para quien respondió que no asistirá.
+
+    `modo_formulario` (registro interno = false / registro externo = true) solo cambia **quién** da los datos:
+    - Apagado (por defecto): el anfitrión debe llenar los obligatorios al registrar; el invitado completa en su
+      formulario lo que falte (y el apellido materno si falta, aunque no sea obligatorio).
+    - Encendido: al registrar basta con que el invitado tenga correo o celular (cualquiera); todo lo obligatorio
+      que quede vacío lo completa el invitado en su formulario. Encender o apagar no cambia ningún otro ajuste.
     """
-    CAMPOS = ("dni", "ap_materno", "correo", "telefono")
-    CAMPOS_ACTIVABLES = ("dni", "ap_materno")  # correo y celular siempre están activos
+    CAMPOS = ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono")
+    # Nombres, apellido paterno, correo y celular siempre están activos
+    CAMPOS_ACTIVABLES = ("ap_materno", "dni")
+    # Siempre obligatorios (identifican al invitado); no se configuran
+    CAMPOS_FIJOS = ("nombres", "ap_paterno")
 
+    modo_formulario = models.BooleanField(
+        default=False, help_text="El invitado completa sus datos: en el panel basta con su correo o celular"
+    )
     dni_activo = models.BooleanField(default=True)
     dni_obligatorio = models.BooleanField(default=True)
     ap_materno_activo = models.BooleanField(default=True)
@@ -164,6 +179,12 @@ class ConfiguracionPanel(models.Model):
     )
     correo_obligatorio = models.BooleanField(default=True)
     telefono_obligatorio = models.BooleanField(default=True)
+    # Campos de la RESPUESTA del invitado (formulario de confirmación), no del registro: no entran en
+    # `datos_faltantes` ni en el registro del panel. Por defecto, como siempre: activos y opcionales.
+    alergias_activo = models.BooleanField(default=True)
+    alergias_obligatorio = models.BooleanField(default=False)
+    mensaje_activo = models.BooleanField(default=True, help_text="Palabras para la quinceañera")
+    mensaje_obligatorio = models.BooleanField(default=False)
     actualizado_en = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -181,11 +202,40 @@ class ConfiguracionPanel(models.Model):
 
     def activo(self, campo: str) -> bool:
         if campo not in self.CAMPOS_ACTIVABLES:
-            return True  # correo y celular
+            return True  # nombres, correo y celular
         return getattr(self, f"{campo}_activo")
 
     def obligatorio(self, campo: str) -> bool:
+        """El invitado debe terminar teniendo este dato (mismo significado en ambos modos)."""
+        if campo in self.CAMPOS_FIJOS:
+            return True
         return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
+
+    def requerido_al_registrar(self, campo: str) -> bool:
+        """
+        El anfitrión debe darlo al registrar en el panel: los obligatorios en registro interno; ninguno en registro externo,
+        `modo_formulario` (ahí solo se exige correo o celular, ver `contacto_por_invitado`).
+        """
+        return not self.modo_formulario and self.obligatorio(campo)
+
+    # --- Campos de la respuesta (alergias, palabras para la quinceañera): grupo propio
+    CAMPOS_RESPUESTA = ("alergias", "mensaje")
+
+    def respuesta_activo(self, campo: str) -> bool:
+        """El formulario de confirmación pide este campo (inactivo: no se pide, no se guarda, no se muestra)."""
+        return getattr(self, f"{campo}_activo")
+
+    def respuesta_obligatorio(self, campo: str) -> bool:
+        """El "sí" con formulario lo exige (solo si está activo)."""
+        return self.respuesta_activo(campo) and getattr(self, f"{campo}_obligatorio")
+
+    @property
+    def contacto_por_invitado(self) -> bool:
+        """
+        Cada invitado debe tener correo o celular (cualquiera), siempre: en ambos registros y con cualquier
+        combinación de `correo_obligatorio` / `telefono_obligatorio` (que pueden quedar los dos opcionales).
+        """
+        return True
 
     @property
     def solicitar_dni(self) -> bool:
@@ -193,34 +243,100 @@ class ConfiguracionPanel(models.Model):
         return self.dni_activo
 
     def errores(self) -> dict:
-        """Reglas de la configuración: al menos un medio de contacto obligatorio."""
-        if not (self.correo_obligatorio or self.telefono_obligatorio):
-            return {"contacto": "El correo o el celular (al menos uno) debe ser obligatorio."}
+        """
+        Reglas de la configuración: hoy ninguna. Correo y celular pueden quedar los dos opcionales; el medio de
+        contacto se exige por invitado (`contacto_por_invitado`).
+        """
         return {}
 
-    # --- Datos faltantes: participantes registrados antes de que un campo fuera obligatorio
-    CAMPO_MODELO = {"dni": "documento", "ap_materno": "ap_materno", "correo": "correo", "telefono": "telefono"}
+    # --- Datos faltantes: lo que el invitado debe completar y aún tiene vacío
+    CAMPO_MODELO = {"nombres": "nombres", "ap_paterno": "ap_paterno", "ap_materno": "ap_materno",
+                    "dni": "documento", "correo": "correo", "telefono": "telefono"}
+
+    def nombre_visible(self, invitado) -> str:
+        """Nombre completo sin el apellido materno si está inactivo (el de la BD no cambia)."""
+        partes = [invitado.nombres, invitado.ap_paterno]
+        partes += [invitado.ap_materno] if self.activo("ap_materno") else []
+        return " ".join(p for p in partes if p)
 
     def obligatorios(self) -> list:
+        """Campos que el invitado debe terminar teniendo (activos y obligatorios, más el nombre)."""
         return [c for c in self.CAMPOS if self.obligatorio(c)]
 
-    def datos_faltantes(self, invitado) -> list:
-        """Campos obligatorios ahora mismo que el participante tiene vacíos (p. ej. `["telefono"]`)."""
+    # Quien ya respondió que NO asistirá no tiene datos que completar (pedido del dueño). Una sola definición
+    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación, el del panel
+    # (`confirmacion_service`) y el cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
+    @staticmethod
+    def no_asistira(invitado) -> bool:
+        return invitado.estado == EstadoInvitado.RECHAZADO
+
+    Q_NO_ASISTIRA = models.Q(estado=EstadoInvitado.RECHAZADO)
+
+    def datos_faltantes(self, invitado, ignorar_respuesta: bool = False) -> list:
+        """
+        Campos que el invitado debe completar y tiene vacíos (p. ej. `["telefono"]`). `[]` si respondió que no
+        asistirá, salvo con `ignorar_respuesta` (lo usa la respuesta pública: un "sí" nuevo los vuelve a exigir).
+        """
+        if not ignorar_respuesta and self.no_asistira(invitado):
+            return []
         return [c for c in self.obligatorios()
                 if not str(getattr(invitado, self.CAMPO_MODELO[c]) or "").strip()]
 
-    def filtro_incompletos(self) -> models.Q:
-        """Q de los participantes con algún dato obligatorio vacío."""
+    # Exención del PANEL (avisos, incompletos, conteos, "pedir datos"): quien no asistirá y, con
+    # `modo_formulario`, quien aún no responde (nace sin datos a propósito: los da al confirmar). La invitación
+    # pública no usa esta exención: al pendiente le sigue pidiendo la lista real.
+    def q_exento_en_panel(self) -> models.Q:
+        q = self.Q_NO_ASISTIRA
+        if self.modo_formulario:
+            q |= models.Q(estado=EstadoInvitado.PENDIENTE)
+        return q
+
+    def exento_en_panel(self, invitado) -> bool:
+        return self.no_asistira(invitado) or (
+            self.modo_formulario and invitado.estado == EstadoInvitado.PENDIENTE)
+
+    def datos_faltantes_panel(self, invitado) -> list:
+        """Lo que el panel avisa como faltante (`datos_faltantes` del serializer de invitados)."""
+        if self.exento_en_panel(invitado):
+            return []
+        return self.datos_faltantes(invitado)
+
+    # Invitación bloqueada (pedido del dueño): quien tiene el aviso "Faltan datos" en el panel no puede responder
+    # ni recibir invitaciones hasta completar sus datos (por `/datos/`, que sigue abierto). Misma definición que
+    # el aviso: Python = `datos_faltantes_panel` no vacío; SQL = `filtro_incompletos()`.
+    MOTIVO_BLOQUEO = "datos_incompletos"
+
+    def invitacion_bloqueada(self, invitado) -> bool:
+        return bool(self.datos_faltantes_panel(invitado))
+
+    def datos_faltantes_si_asiste(self, invitado) -> list:
+        """
+        Lo que se le exigirá si responde "sí" (la lista real, sin la exención por "no asistirá"). Es la misma
+        función que usa `validar_datos_faltantes` al validar la respuesta.
+        """
+        return self.datos_faltantes(invitado, ignorar_respuesta=True)
+
+    def filtro_vacios(self) -> models.Q:
+        """Q de los participantes con algún dato por completar vacío, sin mirar su respuesta."""
         filtro = models.Q(pk__in=[])
         for campo in self.obligatorios():
             filtro |= models.Q(**{self.CAMPO_MODELO[campo]: ""})
         return filtro
 
+    def filtro_incompletos(self) -> models.Q:
+        """Q de los participantes que el panel avisa como incompletos (sin los exentos del panel)."""
+        return self.filtro_vacios() & ~self.q_exento_en_panel()
+
     def conteo_faltantes(self) -> dict:
-        """`{campo: n}` participantes (no eliminados) sin cada dato obligatorio, más `total` con alguno."""
-        conteo = {c: Invitado.objects.filter(**{self.CAMPO_MODELO[c]: ""}).count() for c in self.obligatorios()}
+        """`{campo: n}` participantes (no eliminados) sin cada dato por completar, más `total` con alguno."""
+        base = Invitado.objects.exclude(self.q_exento_en_panel())
+        conteo = {c: base.filter(**{self.CAMPO_MODELO[c]: ""}).count() for c in self.obligatorios()}
         conteo["total"] = Invitado.objects.filter(self.filtro_incompletos()).count()
         return conteo
+
+
+# Saludo de quien aún no tiene nombre (con `modo_formulario` lo completa en su formulario)
+SALUDO_SIN_NOMBRE = "querido(a) invitado(a)"
 
 
 def configuracion_panel() -> ConfiguracionPanel:
@@ -280,7 +396,8 @@ class InvitadoActivoManager(models.Manager):
 class Invitado(models.Model):
     """Participante / Invitado a la fiesta (RF-013, RF-014, RF-024)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="invitados", null=True, blank=True)
-    nombres = models.CharField(max_length=60)
+    # Vacío solo con `ConfiguracionPanel.modo_formulario` (el invitado lo completa); ver `saludo`
+    nombres = models.CharField(max_length=60, blank=True)
     ap_paterno = models.CharField(max_length=40, blank=True)
     ap_materno = models.CharField(max_length=40, blank=True, help_text="Si está vacío, el invitado lo completa en la invitación")
     telefono = models.CharField(max_length=20, blank=True, help_text="Formato E.164 (+51...)")
@@ -348,6 +465,11 @@ class Invitado(models.Model):
     @nombre_completo.setter
     def nombre_completo(self, valor: str):
         self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
+
+    @property
+    def saludo(self) -> str:
+        """Nombre para "Hola, …": el completo o, si aún no lo completó (registro externo), uno genérico."""
+        return self.nombre_completo or SALUDO_SIN_NOMBRE
 
     @property
     def pases_totales(self) -> int:

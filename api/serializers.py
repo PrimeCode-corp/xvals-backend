@@ -55,6 +55,10 @@ def config_de(serializer) -> ConfiguracionPanel:
     return config
 
 
+# Campos de la respuesta → clave en el serializer de invitados del panel
+CLAVES_RESPUESTA = {'alergias': 'restricciones_alimentarias', 'mensaje': 'mensaje_para_quinceanera'}
+
+
 def dni_visible(serializer) -> bool:
     return config_de(serializer).activo("dni")
 
@@ -66,6 +70,9 @@ def ocultar_inactivos(data: dict, config: ConfiguracionPanel) -> dict:
             for clave in claves:
                 if clave in data:
                     data[clave] = None
+    for campo, clave in CLAVES_RESPUESTA.items():
+        if not config.respuesta_activo(campo) and clave in data:
+            data[clave] = None
     return data
 
 
@@ -270,9 +277,14 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfiguracionPanel
         fields = [
-            'dni_activo', 'dni_obligatorio',
+            'modo_formulario',  # false = registro interno, true = registro externo: solo cambia quién da los obligatorios
             'ap_materno_activo', 'ap_materno_obligatorio',
-            'correo_obligatorio', 'telefono_obligatorio',  # correo y celular siempre activos
+            'dni_activo', 'dni_obligatorio',
+            # nombres y apellido paterno: siempre activos y obligatorios; correo y celular: siempre activos
+            'correo_obligatorio', 'telefono_obligatorio',
+            # Campos de la respuesta del invitado (formulario de confirmación)
+            'alergias_activo', 'alergias_obligatorio',
+            'mensaje_activo', 'mensaje_obligatorio',
             'solicitar_dni', 'actualizado_en',
         ]
         read_only_fields = ['actualizado_en']
@@ -311,13 +323,11 @@ class TutorSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-# Siempre obligatorios al registrar (y no se pueden dejar vacíos al editar). La clave es el campo del error.
-CAMPOS_OBLIGATORIOS = {
-    'nombres': 'Ingresa los nombres.',
-    'ap_paterno': 'Ingresa el apellido paterno.',
-}
-# Obligatorios según el panel (`ConfiguracionPanel`): campo configurable → (campo del modelo, mensaje)
+# Lo que el anfitrión debe dar al registrar (`ConfiguracionPanel.requerido_al_registrar`): campo → (campo del
+# modelo, mensaje). En registro interno, los obligatorios (el nombre siempre); en registro externo, ninguno.
 CAMPOS_CONFIGURABLES = {
+    'nombres': ('nombres', 'Ingresa los nombres.'),
+    'ap_paterno': ('ap_paterno', 'Ingresa el apellido paterno.'),
     'dni': ('documento', 'Ingresa el DNI.'),
     'ap_materno': ('ap_materno', 'Ingresa el apellido materno.'),
     'correo': ('correo', 'Ingresa el correo electrónico.'),
@@ -325,18 +335,18 @@ CAMPOS_CONFIGURABLES = {
 }
 
 
+MENSAJE_CONTACTO = 'Ingresa el correo o el celular (al menos uno).'
+
+
 def obligatorios_segun(config: ConfiguracionPanel) -> dict:
-    """{campo del modelo: mensaje} de todo lo que hay que exigir con esta configuración."""
-    obligatorios = dict(CAMPOS_OBLIGATORIOS)
-    for campo, (campo_modelo, mensaje) in CAMPOS_CONFIGURABLES.items():
-        if config.obligatorio(campo):
-            obligatorios[campo_modelo] = mensaje
-    return obligatorios
+    """{campo del modelo: mensaje} de lo que hay que exigir al registrar en el panel con esta configuración."""
+    return {campo_modelo: mensaje for campo, (campo_modelo, mensaje) in CAMPOS_CONFIGURABLES.items()
+            if config.requerido_al_registrar(campo)}
 
 
 class InvitadoSerializer(serializers.ModelSerializer):
     """
-    Invitado para el panel. Siempre obligatorios: nombres y ap_paterno. DNI, ap_materno, correo y telefono se
+    Invitado para el panel. Siempre obligatorio: nombres. ap_paterno, ap_materno, DNI, correo y telefono se
     piden según `ConfiguracionPanel`: si el campo es obligatorio se exige; si está inactivo, lo que llegue se
     ignora (nunca borra lo guardado) y sale en null. `nombre_completo` y `dni` se mantienen por compatibilidad:
     al escribir `nombre_completo` (sin `nombres`) se separa en nombres y apellidos;
@@ -356,6 +366,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
     pases_totales = serializers.IntegerField(read_only=True)
     ultima_respuesta = serializers.SerializerMethodField(read_only=True)
     datos_faltantes = serializers.SerializerMethodField(read_only=True)
+    invitacion_bloqueada = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -386,6 +397,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'canal_preferido',
             'ultima_respuesta',
             'datos_faltantes',
+            'invitacion_bloqueada',
             'tutor',
             'activa',
             'vence',
@@ -398,12 +410,14 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'creado_en',
         ]
         read_only_fields = ['token', 'creado_en', 'respondido_en']
-        extra_kwargs = {'nombres': {'required': False}}
+        # Se exige en `validate` (con modo_formulario puede quedar vacío: lo completa el invitado)
+        extra_kwargs = {'nombres': {'required': False, 'allow_blank': True}}
 
     def to_internal_value(self, data):
         # Campos inactivos en el panel: se descartan antes de validarlos (ni su formato frena el registro)
         config = config_de(self)
         inactivas = [c for campo, claves in CLAVES_CAMPO.items() if not config.activo(campo) for c in claves]
+        inactivas += [clave for campo, clave in CLAVES_RESPUESTA.items() if not config.respuesta_activo(campo)]
         if inactivas and hasattr(data, 'keys'):
             data = {k: v for k, v in data.items() if k not in inactivas}
         return super().to_internal_value(data)
@@ -411,13 +425,20 @@ class InvitadoSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         config = config_de(self)
         data = ocultar_inactivos(super().to_representation(instance), config)
-        if not config.activo('ap_materno') and 'nombre_completo' in data:
-            data['nombre_completo'] = " ".join(p for p in (instance.nombres, instance.ap_paterno) if p)
+        if 'nombre_completo' in data:
+            data['nombre_completo'] = config.nombre_visible(instance)  # sin los apellidos inactivos
         return data
 
     def get_datos_faltantes(self, obj):
-        """Campos obligatorios hoy que el participante tiene vacíos (registrado cuando no lo eran)."""
-        return config_de(self).datos_faltantes(obj)
+        """
+        Campos obligatorios que el participante tiene vacíos, como los avisa el panel: nunca para quien no
+        asistirá ni, con `modo_formulario`, para quien aún no responde (`exento_en_panel`).
+        """
+        return config_de(self).datos_faltantes_panel(obj)
+
+    def get_invitacion_bloqueada(self, obj):
+        """Con el aviso "Faltan datos", su enlace solo sirve para completar datos (no responde ni se le envía)."""
+        return config_de(self).invitacion_bloqueada(obj)
 
     def get_ultima_respuesta(self, obj):
         """Última respuesta desde la invitación pública: canal verificado, canal elegido y si salió la confirmación."""
@@ -454,8 +475,9 @@ class InvitadoSerializer(serializers.ModelSerializer):
         completo = attrs.pop('nombre_completo', None)
         if completo is not None and not attrs.get('nombres'):
             attrs['nombres'], attrs['ap_paterno'], attrs['ap_materno'] = separar_nombre_completo(completo)
-            if not config.activo('ap_materno'):
-                attrs.pop('ap_materno')  # inactivo: el nombre completo no lo sobrescribe
+            for apellido in ('ap_paterno', 'ap_materno'):
+                if not config.activo(apellido):
+                    attrs.pop(apellido)  # inactivo: el nombre completo no lo sobrescribe
         dni = attrs.pop('dni', None)
         # `dni` vacío no borra un carné o pasaporte ya cargado (el panel solo edita DNI)
         conserva_otro_doc = (
@@ -464,8 +486,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
         if dni is not None and 'documento' not in attrs and not conserva_otro_doc:
             attrs['tipo_doc'], attrs['documento'] = TipoDocumento.DNI, dni
 
-        # Obligatorios (fijos + los que el panel marcó): al crear deben venir; al editar, si vienen, no
-        # pueden quedar vacíos. El error del documento sale como `dni` si así lo envió el panel.
+        # Lo que el anfitrión debe dar (`requerido_al_registrar`): al crear debe venir; al editar, si viene, no
+        # puede quedar vacío. El error del documento sale como `dni` si así lo envió el panel.
         errores = {}
         for campo, mensaje in obligatorios_segun(config).items():
             if self.instance is not None and campo not in attrs:
@@ -476,6 +498,14 @@ class InvitadoSerializer(serializers.ModelSerializer):
                     clave = 'nombre_completo'
                     mensaje = 'Ingresa nombres y apellido paterno.'
                 errores[clave] = mensaje
+        # Siempre (ambos registros, cualquier combinación de obligatorios): el invitado debe tener correo o
+        # celular, para poder escribirle. Se mira cómo queda el registro: al editar, lo que no llega se conserva.
+        if config.contacto_por_invitado and not any(
+            str(attrs.get(c, getattr(self.instance, c, '') if self.instance else '') or '').strip()
+            for c in ('correo', 'telefono')
+        ):
+            for campo in ('correo', 'telefono'):
+                errores.setdefault(campo, MENSAJE_CONTACTO)
         if errores:
             raise serializers.ValidationError(errores)
 
@@ -618,22 +648,25 @@ def datos_de_confirmacion_anterior(anterior, mensaje: str, canal: dict) -> dict:
     return datos
 
 
-ETIQUETAS_CAMPO = {"dni": "DNI", "ap_materno": "Apellido materno", "correo": "Correo electrónico",
-                   "telefono": "Celular"}
-MENSAJES_FALTANTE = {"dni": "Ingresa tu DNI.", "ap_materno": "Ingresa tu apellido materno.",
-                     "correo": "Ingresa tu correo electrónico.", "telefono": "Ingresa tu celular."}
+ETIQUETAS_CAMPO = {"nombres": "Nombres", "ap_paterno": "Apellido paterno", "ap_materno": "Apellido materno",
+                   "dni": "DNI", "correo": "Correo electrónico", "telefono": "Celular"}
+MENSAJES_FALTANTE = {"nombres": "Ingresa tus nombres.",
+                     "ap_paterno": "Ingresa tu apellido paterno.", "ap_materno": "Ingresa tu apellido materno.",
+                     "dni": "Ingresa tu DNI.", "correo": "Ingresa tu correo electrónico.",
+                     "telefono": "Ingresa tu celular."}
 
 
 def validar_datos_faltantes(invitado, valores: dict, config: ConfiguracionPanel, exigir: bool,
                             campos=ConfiguracionPanel.CAMPOS) -> tuple:
     """
-    Datos que el invitado completa desde la invitación pública: solo los que hoy son obligatorios y tiene
-    vacíos (`config.datos_faltantes`), dentro de `campos`. Nunca toca lo que ya registró el anfitrión.
+    Datos que el invitado completa desde la invitación pública: los que debe completar y tiene vacíos
+    (`config.datos_faltantes`, sin mirar si antes dijo que no: lo que cuenta es la respuesta que está
+    enviando), dentro de `campos`. Nunca toca lo que ya registró el anfitrión.
     Devuelve `(limpios, errores)`: limpios = {campo: valor normalizado}; con `exigir`, cada faltante sin
     valor es un error.
     """
     limpios, errores = {}, {}
-    for campo in config.datos_faltantes(invitado):
+    for campo in config.datos_faltantes_si_asiste(invitado):
         if campo not in campos:
             continue
         valor = str(valores.get(campo) or "").strip()
@@ -657,11 +690,12 @@ def validar_datos_faltantes(invitado, valores: dict, config: ConfiguracionPanel,
             if not re.match(TELEFONO_E164, valor):
                 errores[campo] = "Ingresa un celular válido."
                 continue
-        elif campo == "ap_materno":
+        elif campo in ("nombres", "ap_paterno", "ap_materno"):
+            maximo = 60 if campo == "nombres" else 40
             try:
-                valor = _validar_nombre(valor, 2, 40, campo)
+                valor = _validar_nombre(valor, 2, maximo, campo)
             except serializers.ValidationError:
-                errores[campo] = "Usa solo letras, espacios, ' o - (2 a 40 caracteres)."
+                errores[campo] = f"Usa solo letras, espacios, ' o - (2 a {maximo} caracteres)."
                 continue
         limpios[campo] = valor
     return limpios, errores
@@ -672,16 +706,27 @@ class DatosFaltantesSerializer(serializers.Serializer):
     `POST /api/invitacion/<token>/datos/`: el invitado completa los datos obligatorios que le faltan.
     Requiere `context={"invitado", "config"}`. Exige todos los faltantes (para eso es la página).
     """
-    dni = serializers.CharField(required=False, allow_blank=True, default="")
+    nombres = serializers.CharField(required=False, allow_blank=True, default="")
+    ap_paterno = serializers.CharField(required=False, allow_blank=True, default="")
     ap_materno = serializers.CharField(required=False, allow_blank=True, default="")
+    dni = serializers.CharField(required=False, allow_blank=True, default="")
     correo = serializers.CharField(required=False, allow_blank=True, default="")
     telefono = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
-        limpios, errores = validar_datos_faltantes(self.context["invitado"], attrs, self.context["config"], True)
+        invitado, config = self.context["invitado"], self.context["config"]
+        # Quien respondió que no asistirá no tiene nada que completar: no se le exige nada, pero lo que
+        # envíe (válido) se guarda igual
+        limpios, errores = validar_datos_faltantes(invitado, attrs, config, not config.no_asistira(invitado))
         if errores:
             raise serializers.ValidationError(errores)
         return limpios
+
+
+MENSAJES_RESPUESTA_OBLIGATORIA = {
+    "alergias": "Indica tus alergias o restricciones alimentarias (si no tienes, escribe «Ninguna»).",
+    "mensaje": "Escribe unas palabras para la quinceañera.",
+}
 
 
 class RespuestaInvitacionSerializer(serializers.Serializer):
@@ -702,15 +747,17 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
     tutor_nombre = _texto()
     tutor_dni = _texto()
     canal_confirmacion = _texto()
-    # Datos que el invitado completa si hoy son obligatorios y le faltan (`validar_datos_faltantes`)
+    # Datos que el invitado completa si le faltan (`validar_datos_faltantes`); nombres/apellidos están arriba
     dni = _texto()
     correo = _texto()
     telefono = _texto()
 
     def _completar(self, attrs, exigir: bool) -> dict:
-        """{"completar": {campo: valor}} con los faltantes que llegaron; 400 si falta uno y se exige."""
-        limpios, errores = validar_datos_faltantes(
-            self.context["invitado"], attrs, config_de(self), exigir, campos=("dni", "correo", "telefono"))
+        """
+        {"completar": {campo: valor}} con los faltantes que llegaron (solo rellenan vacíos, con su formato); 400 si
+        falta uno y se exige (registro externo). En registro interno nunca se exigen: los da el anfitrión.
+        """
+        limpios, errores = validar_datos_faltantes(self.context["invitado"], attrs, config_de(self), exigir)
         if errores:
             raise serializers.ValidationError(errores)
         return {"completar": limpios} if limpios else {}
@@ -729,6 +776,11 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
         return valor
 
     def validate(self, attrs):
+        config = config_de(self)
+        # Alergias / palabras para la quinceañera desactivadas en el panel: lo que llegue se ignora
+        for campo in ConfiguracionPanel.CAMPOS_RESPUESTA:
+            if not config.respuesta_activo(campo):
+                attrs[campo] = ""
         canal = {"canal_confirmacion": attrs["canal_confirmacion"]} if attrs.get("canal_confirmacion") else {}
         if attrs["asistencia"] == Asistencia.NO:
             # Si no asiste, el mensaje (y el medio para la confirmación) es lo único que se acepta, más los
@@ -742,30 +794,39 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
             anterior = invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).first()
             if anterior:
-                return {**datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal),
-                        **self._completar(attrs, exigir=False)}
-        # Confirmación con formulario: los datos obligatorios que le faltan se exigen
+                datos = {**datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal),
+                         **self._completar(attrs, exigir=False)}
+                for campo in ConfiguracionPanel.CAMPOS_RESPUESTA:  # inactivo: no se copia de la anterior
+                    if not config.respuesta_activo(campo):
+                        datos[campo] = ""
+                return datos
+        # Confirmación con formulario. Registro externo: los datos de registro que le faltan se exigen (el
+        # invitado los da). Registro interno: los da el anfitrión en el panel; aquí solo se aceptan si llegan.
         datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal,
-                 **self._completar(attrs, exigir=True)}
+                 **self._completar(attrs, exigir=config.modo_formulario)}
 
         edad = attrs["edad"]
         if not edad.isdigit() or not 1 <= int(edad) <= 120:
             raise serializers.ValidationError({"edad": "Ingresa una edad entre 1 y 120."})
         datos["edad"] = int(edad)
 
-        materno_activo = config_de(self).activo("ap_materno")
+        # Alergias / palabras para la quinceañera marcadas como obligatorias en el panel
+        for campo in ConfiguracionPanel.CAMPOS_RESPUESTA:
+            if config.respuesta_obligatorio(campo) and not attrs[campo]:
+                raise serializers.ValidationError({campo: MENSAJES_RESPUESTA_OBLIGATORIA[campo]})
+
         for campo, maximo in (("nombres", 60), ("ap_paterno", 40), ("ap_materno", 40)):
             # Nombres y apellido paterno los registra el anfitrión: si ya están, se ignoran. El apellido
-            # materno lo puede corregir el invitado en cada confirmación, salvo que el panel lo desactivó
-            # (entonces ni se pide ni se guarda).
-            if campo == "ap_materno" and not materno_activo:
+            # materno lo puede corregir el invitado en cada confirmación. Un apellido desactivado en el panel
+            # ni se pide ni se guarda.
+            if campo != "nombres" and not config.activo(campo):
                 continue
             if getattr(invitado, campo) and (campo != "ap_materno" or not attrs[campo]):
                 continue
             if attrs[campo]:
                 datos[campo] = _validar_nombre(attrs[campo], 2, maximo, campo)
-            elif campo == "ap_materno":
-                raise serializers.ValidationError({"ap_materno": "Ingresa tu apellido materno."})
+            # Vacío: nunca se exige aquí. Registro externo: lo exige `_completar` si es obligatorio y falta;
+            # registro interno: lo completa el anfitrión en el panel.
 
         esperado = "on" if datos["edad"] >= 14 else "tutor"
         if attrs["consentimiento"] != esperado:

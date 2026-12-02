@@ -2,7 +2,7 @@
 
 {% if asiste %}✓ ASISTENCIA CONFIRMADA{% else %}RESPUESTA REGISTRADA{% endif %}
 
-Hola, {{ invitado.nombre_completo }}
+Hola, {{ invitado.saludo }}
 
 {{ mensaje_principal }}
 

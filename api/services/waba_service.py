@@ -120,10 +120,10 @@ def lugar_evento(evento) -> str:
 
 
 def nombre_saludo(invitado) -> str:
-    """Primer nombre + apellido paterno: 'Jhosep Gómez'."""
+    """Primer nombre + apellido paterno: 'Jhosep Gómez' (o un saludo genérico si aún no tiene nombre)."""
     primero = (invitado.nombres or "").split()
     nombre = " ".join(p for p in ((primero[0] if primero else ""), invitado.ap_paterno or "") if p)
-    return nombre or invitado.nombre_completo
+    return nombre or invitado.saludo
 
 
 def imagen_cabecera_waba() -> str:
@@ -774,7 +774,7 @@ def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None)
         components = componentes_confirmacion(invitado, resumen)
     else:
         components = [{"type": "body", "parameters": [
-            {"type": "text", "text": invitado.nombres or invitado.nombre_completo}]}]
+            {"type": "text", "text": invitado.nombres or invitado.saludo}]}]
     resultado = _enviar_plantilla(invitado.telefono, plantilla, components, config)
     if not resultado.get("success"):
         logger.info("Meta rechazó la confirmación (%s, %s)", plantilla, resultado.get("error"))

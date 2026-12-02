@@ -37,7 +37,7 @@
 <body style="margin:0;padding:0;background:#F6BFD0;">
   <!-- Texto de vista previa (lo que se ve junto al asunto en la bandeja) -->
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
-    {% if invitado.nombres %}{{ invitado.nombres.split.0 }}{% else %}{{ invitado.nombre_completo.split.0 }}{% endif %}, tienes una invitación personal: abre el cuento y confirma tu asistencia.
+    {% if invitado.nombres %}{{ invitado.nombres.split.0 }}, tienes{% else %}Tienes{% endif %} una invitación personal: abre el cuento y confirma tu asistencia.
   </div>
 
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F6BFD0" style="background:#F6BFD0;">
@@ -82,7 +82,7 @@
                 <tr>
                   <td class="contenido" align="center" style="padding:18px 40px 4px 40px;text-align:center;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;color:#4A2235;">
                     <p style="margin:0;font-size:21px;line-height:1.35;font-style:italic;font-weight:600;color:#6B2B45;">
-                      Hola, {{ invitado.nombre_completo }}
+                      Hola, {{ invitado.saludo }}
                     </p>
                     <p style="margin:10px 0 0 0;font-size:18px;line-height:1.5;">
                       Con mucha ilusión, {{ nombre_quinceanera }} y su familia te invitan a celebrar sus quince años.

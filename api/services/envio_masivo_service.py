@@ -14,7 +14,7 @@ silencio, también con `invitado_ids`, sin crear un `Envio` fallido (`filtros.om
 """
 from django.db.models import Exists, OuterRef
 
-from api.models import Canal, Envio, EstadoEnvio, EstadoInvitado, Invitado
+from api.models import Canal, ConfiguracionPanel, Envio, EstadoEnvio, EstadoInvitado, Invitado
 
 DESTINATARIOS_TODOS = "todos"
 DESTINATARIOS_PENDIENTES = "pendientes"
@@ -42,16 +42,20 @@ def _campo_contacto(canal: str) -> str:
 def invitados_para_envio_masivo(canal: str, datos) -> tuple:
     """
     Devuelve (queryset, filtros_aplicados). Lanza EnvioMasivoError si `destinatarios` no es válido.
-    Deja fuera, sin error, a quien no tiene el dato del canal (celular para WhatsApp, correo para correo);
-    `filtros.omitidos_sin_dato` dice cuántos fueron.
+    Deja fuera, sin error ni `Envio`: a quien no tiene el dato del canal (celular para WhatsApp, correo para
+    correo; `filtros.omitidos_sin_dato`) y a quien tiene la invitación bloqueada por datos incompletos (aviso
+    "Faltan datos"; `filtros.omitidos_datos_incompletos`), también con `invitado_ids`.
     """
     campo = _campo_contacto(canal)
+    bloqueados = ConfiguracionPanel.actual().filtro_incompletos()
     ids = datos.get("invitado_ids") or []
     if ids:
         elegidos = Invitado.objects.filter(id__in=ids)
         con_dato = elegidos.exclude(**{campo: ""})
-        return con_dato.order_by("id"), {
+        incompletos = con_dato.filter(bloqueados).count()
+        return con_dato.exclude(bloqueados).order_by("id"), {
             "invitado_ids": list(ids), "omitidos_sin_dato": elegidos.count() - con_dato.count(),
+            "omitidos_datos_incompletos": incompletos,
         }
 
     destinatarios = str(datos.get("destinatarios") or DESTINATARIOS_TODOS).strip().lower()
@@ -70,5 +74,8 @@ def invitados_para_envio_masivo(canal: str, datos) -> tuple:
         )
     sin_dato = invitados.filter(**{campo: ""}).count()
     invitados = invitados.exclude(**{campo: ""})
-    filtros = {"destinatarios": destinatarios, "omitir_enviados": omitir_enviados, "omitidos_sin_dato": sin_dato}
+    incompletos = invitados.filter(bloqueados).count()
+    invitados = invitados.exclude(bloqueados)
+    filtros = {"destinatarios": destinatarios, "omitir_enviados": omitir_enviados, "omitidos_sin_dato": sin_dato,
+               "omitidos_datos_incompletos": incompletos}
     return invitados.order_by("id"), filtros

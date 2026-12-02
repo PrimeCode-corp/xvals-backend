@@ -2,7 +2,7 @@
 
 COMPLETA TUS DATOS
 
-Hola, {{ invitado.nombre_completo }}
+Hola, {{ invitado.saludo }}
 
 Para organizar los XV de {{ nombre_quinceanera }} necesitamos que completes algunos datos de tu invitación.
 

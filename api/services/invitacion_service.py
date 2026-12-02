@@ -10,6 +10,7 @@ Flujo:
 Los errores se lanzan como `InvitacionError(status, data)`; la vista los convierte en respuesta HTTP.
 Ninguna función depende del objeto `request`.
 """
+import copy
 import hashlib
 import hmac
 import logging
@@ -26,7 +27,7 @@ from django.utils import timezone
 
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
-    TipoDocumento, configuracion_panel, contacto_invitado,
+    TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
@@ -119,22 +120,51 @@ def datos_publicos(invitado: Invitado) -> dict:
         "invitado": {
             "nombres": invitado.nombres or None,
             "ap_paterno": invitado.ap_paterno or None,
-            # Inactivo en el panel: no se muestra (y el formulario no lo pide)
+            # Materno inactivo en el panel: no se muestra (y el formulario no lo pide)
             "ap_materno": (invitado.ap_materno or None) if config.activo("ap_materno") else None,
         },
         "contacto": {  # null si no hay dato o el campo está inactivo en el panel
             "whatsapp": enmascarar_telefono(contacto_invitado(invitado, Canal.WHATSAPP, config)),
             "correo": enmascarar_correo(contacto_invitado(invitado, Canal.CORREO, config)),
         },
-        # Qué campos del formulario aplican (el apellido materno puede estar desactivado)
-        "campos": {"ap_materno": config.activo("ap_materno")},
-        # Datos obligatorios hoy que la invitación no tiene: el formulario los pide (tras el OTP)
+        # Qué campos del formulario aplican: el materno puede estar desactivado; `ap_paterno` siempre es true
+        # (ya no se configura; la clave se conserva por compatibilidad)
+        "campos": {"ap_paterno": True, "ap_materno": config.activo("ap_materno"),
+                   # Campos de la respuesta: el formulario los muestra solo si están activos
+                   "alergias": config.respuesta_activo("alergias"), "mensaje": config.respuesta_activo("mensaje")},
+        # El "sí" con formulario los exige (400 en esa clave si llegan vacíos)
+        "campos_obligatorios": {c: config.respuesta_obligatorio(c) for c in config.CAMPOS_RESPUESTA},
+        # Datos que la invitación no tiene y el invitado debe tener (en registro externo el formulario los pide)
         "datos_faltantes": config.datos_faltantes(invitado),
+        # Lo que se le exigirá si responde "sí" en registro externo (igual a datos_faltantes salvo para quien
+        # dijo que no)
+        "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
+        # Registro externo: el anfitrión registró solo el contacto y el invitado completa sus datos (puede faltar
+        # hasta el nombre). Registro interno (false): el invitado solo confirma su asistencia.
+        "modo_formulario": config.modo_formulario,
+        **estado_bloqueo(invitado, config),
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
         # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
         "datos_registrados": invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).exists(),
         "canal_preferido": canal_preferido_publico(invitado),
     }
+
+
+MENSAJE_BLOQUEO = "Tu invitación aún no está lista: primero completa tus datos."
+
+
+def estado_bloqueo(invitado: Invitado, config=None) -> dict:
+    """
+    `{bloqueada, motivo_bloqueo}` de la invitación pública. Bloqueada = tiene el aviso "Faltan datos" del panel
+    (`ConfiguracionPanel.invitacion_bloqueada`): no puede responder ni recibir invitaciones; `/datos/` sigue.
+    """
+    bloqueada = (config or configuracion_panel()).invitacion_bloqueada(invitado)
+    return {"bloqueada": bloqueada, "motivo_bloqueo": ConfiguracionPanel.MOTIVO_BLOQUEO if bloqueada else None}
+
+
+def error_bloqueo(faltantes: list) -> dict:
+    """Cuerpo del 409 para una invitación bloqueada (respuesta o envío)."""
+    return {"motivo": ConfiguracionPanel.MOTIVO_BLOQUEO, "error": MENSAJE_BLOQUEO, "datos_faltantes": faltantes}
 
 
 def canal_preferido_publico(invitado: Invitado):
@@ -152,16 +182,16 @@ def canal_preferido_publico(invitado: Invitado):
 
 def datos_completos(invitado: Invitado) -> dict:
     asistencia = _asistencia(invitado)
+    # Los campos desactivados en el panel no se muestran (siguen guardados)
+    config = configuracion_panel()
     respuesta = None
     if asistencia:
         respuesta = {
             "asistencia": asistencia,
             "edad": str(invitado.edad) if invitado.edad is not None else None,
-            "alergias": invitado.restricciones_alimentarias or None,
-            "mensaje": invitado.mensaje_para_quinceanera or None,
+            "alergias": (invitado.restricciones_alimentarias or None) if config.respuesta_activo("alergias") else None,
+            "mensaje": (invitado.mensaje_para_quinceanera or None) if config.respuesta_activo("mensaje") else None,
         }
-    # Los campos desactivados en el panel no se muestran (siguen guardados)
-    config = configuracion_panel()
     documento = invitado.documento if config.activo("dni") else ""
     return {
         "datos": {
@@ -171,6 +201,8 @@ def datos_completos(invitado: Invitado) -> dict:
             "telefono": telefono_local(contacto_invitado(invitado, Canal.WHATSAPP, config)),
         },
         "datos_faltantes": config.datos_faltantes(invitado),
+        "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
+        **estado_bloqueo(invitado, config),  # tras completar en /datos/, la invitación sabe que ya se desbloqueó
         "respuesta": respuesta,
     }
 
@@ -371,6 +403,22 @@ def estado_permiso(permiso: str, codigo: str) -> dict:
 
 # --------------------------------------------------------------------------- Respuesta
 
+def faltantes_tras_responder(invitado: Invitado, datos: dict) -> list:
+    """
+    El aviso "Faltan datos" que tendría el invitado si se guardara esta respuesta (vacío = no queda bloqueado):
+    con los datos que trae (completar y nombres) y, si es "sí", ya confirmado. Un "no" se evalúa con su estado
+    actual: quien está bloqueado tampoco puede responder que no.
+    """
+    copia = copy.copy(invitado)
+    _aplicar_datos_faltantes(copia, datos.get("completar") or {})
+    for campo in ("nombres", "ap_paterno", "ap_materno"):
+        if datos.get(campo):
+            setattr(copia, campo, datos[campo])
+    if datos["asistencia"] == Asistencia.SI:
+        copia.estado = EstadoInvitado.CONFIRMADO
+    return configuracion_panel().datos_faltantes_panel(copia)
+
+
 def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = "",
                                 permiso_id: str = None):
     """
@@ -392,6 +440,12 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
             raise _sin_permiso("permiso_usado", invitado.token)
         if asiste and invitado.estado == EstadoInvitado.CONFIRMADO:
             raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada."})
+        # Invitación bloqueada por datos incompletos: no puede responder ("sí" ni "no"). Se evalúa sobre cómo
+        # quedaría con lo que trae esta respuesta (en registro externo el "sí" puede completarlos). Antes de
+        # guardar nada: el permiso no se consume.
+        faltantes = faltantes_tras_responder(invitado, datos)
+        if faltantes:
+            raise InvitacionError(409, error_bloqueo(faltantes))
 
         respuesta = RespuestaInvitado.objects.create(
             invitado=invitado,
@@ -423,7 +477,8 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         else:
             invitado.estado = EstadoInvitado.CONFIRMADO
             invitado.edad = datos["edad"]
-            invitado.restricciones_alimentarias = datos.get("alergias", "")
+            if configuracion_panel().respuesta_activo("alergias"):  # inactivo: se conserva lo que había
+                invitado.restricciones_alimentarias = datos.get("alergias", "")
             for campo in ("nombres", "ap_paterno", "ap_materno"):
                 if datos.get(campo):
                     setattr(invitado, campo, datos[campo])
@@ -522,7 +577,8 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
         confirmacion = _confirmar_al_invitado(invitado, respuesta, canal)
     except Exception:
         logger.exception("Falló la confirmación al invitado %s", invitado.pk)
-    if respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", ""):
+    if (respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", "")
+            and configuracion_panel().respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
         try:
             # La política de privacidad promete enviar solo nombre + alergias
             enviar_correo_simple(
@@ -574,12 +630,22 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "cierre": cierre,
         "enlace": enlace_confirmar(invitado.token),  # .../i/<token>/confirmar
     }
+    # Alergias / palabras desactivadas en el panel: fuera del correo. La plantilla de WhatsApp de Meta tiene
+    # esas líneas fijas (sin condicionales), así que ahí salen con "—" (SIN_DATO).
+    config = configuracion_panel()
+    if not config.respuesta_activo("alergias"):
+        resumen["alergias"] = SIN_DATO
+    if not config.respuesta_activo("mensaje"):
+        resumen["mensaje"] = SIN_DATO
     datos = [("Nombre", resumen["nombre"]), ("Respuesta", resumen["respuesta"])]
     if asiste:
-        datos += [("Edad", resumen["edad"]), ("Alergias o restricciones", resumen["alergias"])]
+        datos.append(("Edad", resumen["edad"]))
+        if config.respuesta_activo("alergias"):
+            datos.append(("Alergias o restricciones", resumen["alergias"]))
         if tutor:
             datos.append(("Autoriza (menor de 14)", tutor))
-    datos.append(("Mensaje para la quinceañera", resumen["mensaje"]))
+    if config.respuesta_activo("mensaje"):
+        datos.append(("Mensaje para la quinceañera", resumen["mensaje"]))
     resumen["datos"] = datos
     if tutor:
         resumen["edad"] = f"{resumen['edad']} (autoriza: {tutor})"
