@@ -1075,6 +1075,85 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         self.assertIn("2 pase(s) adicional(es)", texto)
 
 
+@override_settings(API_REQUIERE_TOKEN=False)
+class DniOpcionalTests(TestCase):
+    """`ConfiguracionPanel.solicitar_dni`: el panel decide si el DNI se pide; desactivarlo no lo borra."""
+    DATOS = {"nombres": "Rosa", "ap_paterno": "Diaz", "telefono": "987654321", "correo": "rosa@correo.com"}
+
+    def setUp(self):
+        self.client = APIClient()
+        self.con_dni = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
+                                               documento="12345678")
+        Pase = self.con_dni.pases.model
+        Pase.objects.create(invitado=self.con_dni, numero=1, es_titular=True, dni="12345678")
+
+    def desactivar(self):
+        res = self.client.patch("/api/configuracion/", {"solicitar_dni": False}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertFalse(res.data["solicitar_dni"])
+
+    def test_por_defecto_se_pide(self):
+        self.assertTrue(self.client.get("/api/configuracion/").data["solicitar_dni"])
+        res = self.client.post("/api/invitados/", self.DATOS, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("documento", res.data)
+
+    def test_desactivado_no_se_pide_ni_se_muestra_pero_no_se_borra(self):
+        self.desactivar()
+        res = self.client.post("/api/invitados/", {**self.DATOS, "dni": "123"}, format="json")  # se ignora
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(Invitado.objects.get(pk=res.data["id"]).documento, "")
+
+        detalle = self.client.get(f"/api/invitados/{self.con_dni.pk}/").data
+        self.assertEqual((detalle["dni"], detalle["documento"], detalle["tipo_doc"]), (None, None, None))
+        self.assertIsNone(detalle["pases"][0]["dni"])
+        lista = self.client.get("/api/invitados/").data
+        self.assertTrue(all(i["dni"] is None for i in lista))
+        self.assertEqual(self.client.get("/api/invitados/?search=12345678").data, [])  # no busca por DNI
+
+        # Editar con dni vacío (estado del formulario) no borra el guardado
+        res = self.client.patch(f"/api/invitados/{self.con_dni.pk}/", {"dni": "", "ap_materno": "Soto"},
+                                format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.con_dni.refresh_from_db()
+        self.assertEqual(self.con_dni.documento, "12345678")
+
+        porToken = self.client.get(f"/api/invitados/token/{self.con_dni.token}/").data
+        self.assertEqual((porToken["solicitar_dni"], porToken["dni"]), (False, None))
+
+        # Al reactivarlo vuelve a verse
+        self.client.patch("/api/configuracion/", {"solicitar_dni": True}, format="json")
+        self.assertTrue(self.client.get(f"/api/invitados/token/{self.con_dni.token}/").data["solicitar_dni"])
+        self.assertEqual(self.client.get(f"/api/invitados/{self.con_dni.pk}/").data["dni"], "12345678")
+
+    def test_exportar_sin_columna_dni(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        self.desactivar()
+        res = self.client.get("/api/invitados/exportar/")
+        hoja = load_workbook(BytesIO(res.content)).active
+        self.assertEqual([c.value for c in hoja[1]],
+                         ["NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
+
+    def test_importar_sin_dni_omite_repetidos_por_nombre_y_correo(self):
+        self.desactivar()
+        filas = [
+            {"fila": 2, **self.DATOS},
+            {"fila": 3, **self.DATOS},  # repetida en el archivo
+            {"fila": 4, "nombres": "Ana", "ap_paterno": "Ruiz", "correo": "ANA@test.com", "telefono": "987654322"},
+        ]
+        res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
+        self.assertEqual(res.data["importados"], 1, res.data)
+        self.assertEqual(res.data["errores"][0]["fila"], 3)
+        self.assertEqual(res.data["omitidos"][0]["fila"], 4)
+
+    def test_invitacion_publica_oculta_el_documento(self):
+        from api.services.invitacion_service import datos_completos
+        self.assertEqual(datos_completos(self.con_dni)["datos"]["documento"], "12345678")
+        self.desactivar()
+        self.assertIsNone(datos_completos(self.con_dni)["datos"]["documento"])
+
+
 class ProteccionBdProduccionTests(TestCase):
     """`manage.py` frena los comandos que escriben en la base de producción desde fuera de Railway."""
     PROD = {"HOST": "viaduct.proxy.rlwy.net", "PORT": "19968"}

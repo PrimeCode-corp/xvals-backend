@@ -5,8 +5,8 @@ from rest_framework import serializers
 from api.models import (
     ConfiguracionWABA, ConfiguracionCorreo, Evento, Invitado, Envio, Pase, MensajeChat,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
-    Tutor,
-    separar_nombre_completo,
+    Tutor, ConfiguracionPanel,
+    separar_nombre_completo, dni_solicitado,
 )
 from api.services.waba_service import normalizar_telefono_e164
 from api.services.confirmacion_service import calcular_edad
@@ -32,11 +32,40 @@ def _validar_fecha_nacimiento(value):
     return value
 
 
+CAMPOS_DNI = ('dni', 'documento', 'tipo_doc')
+
+
+def dni_visible(serializer) -> bool:
+    """
+    `ConfiguracionPanel.solicitar_dni`, leído una sola vez por respuesta (se guarda en el contexto del
+    serializer raíz, que comparten la lista y los anidados). `context={"solicitar_dni": ...}` lo fija.
+    """
+    contexto = serializer.context
+    if "solicitar_dni" not in contexto:
+        valor = dni_solicitado()
+        if isinstance(contexto, dict):
+            contexto["solicitar_dni"] = valor
+        return valor
+    return contexto["solicitar_dni"]
+
+
+def ocultar_dni(data: dict) -> dict:
+    """Con el DNI desactivado sale en null (sigue guardado en la BD)."""
+    for campo in CAMPOS_DNI:
+        if campo in data:
+            data[campo] = None
+    return data
+
+
 class PaseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Pase
         fields = ['numero', 'es_titular', 'nombre_completo', 'dni', 'fecha_nacimiento', 'edad', 'ingreso_en']
         read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return data if dni_visible(self) else ocultar_dni(data)
 
 
 class AcompananteSerializer(serializers.Serializer):
@@ -46,6 +75,8 @@ class AcompananteSerializer(serializers.Serializer):
     fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
 
     def validate_dni(self, value):
+        if not dni_visible(self):
+            return None  # DNI desactivado: se ignora y el pase conserva el que tenía
         return _validar_dni(value)
 
     def validate_fecha_nacimiento(self, value):
@@ -219,6 +250,15 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class ConfiguracionPanelSerializer(serializers.ModelSerializer):
+    """`GET/PATCH /api/configuracion/`: opciones del registro de participantes."""
+
+    class Meta:
+        model = ConfiguracionPanel
+        fields = ['solicitar_dni', 'actualizado_en']
+        read_only_fields = ['actualizado_en']
+
+
 class EventoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Evento
@@ -247,7 +287,8 @@ CAMPOS_OBLIGATORIOS = {
 class InvitadoSerializer(serializers.ModelSerializer):
     """
     Invitado para el panel. Obligatorios: nombres, ap_paterno, DNI (`dni` o `documento`),
-    correo y telefono. `nombre_completo` y `dni` se mantienen por compatibilidad:
+    correo y telefono. Si el panel desactivó el DNI (`ConfiguracionPanel.solicitar_dni=False`), el DNI no
+    se pide, lo que llegue se ignora y `dni`/`documento`/`tipo_doc` salen en null (no se borra de la BD). `nombre_completo` y `dni` se mantienen por compatibilidad:
     al escribir `nombre_completo` (sin `nombres`) se separa en nombres y apellidos;
     `dni` equivale a `tipo_doc="DNI"` + `documento`.
     El consentimiento está en `tutor` (tabla 1 a 1); `consentimiento` y `consentimiento_en`
@@ -307,6 +348,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
         read_only_fields = ['token', 'creado_en', 'respondido_en']
         extra_kwargs = {'nombres': {'required': False}}
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return data if dni_visible(self) else ocultar_dni(data)
+
     def get_ultima_respuesta(self, obj):
         """Última respuesta desde la invitación pública: canal verificado, canal elegido y si salió la confirmación."""
         respuestas = list(obj.respuestas.all())  # ordenadas por -creado_en (prefetch en la lista)
@@ -334,6 +379,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return tutor.consentimiento_en if tutor else None
 
     def validate_dni(self, value):
+        if not dni_visible(self):
+            return value  # se descarta en validate(): un DNI mal escrito no debe frenar el registro
         return _validar_dni(value)
 
     def validate(self, attrs):
@@ -341,6 +388,12 @@ class InvitadoSerializer(serializers.ModelSerializer):
         completo = attrs.pop('nombre_completo', None)
         if completo is not None and not attrs.get('nombres'):
             attrs['nombres'], attrs['ap_paterno'], attrs['ap_materno'] = separar_nombre_completo(completo)
+
+        solicitar_dni = dni_visible(self)
+        if not solicitar_dni:
+            # DNI desactivado en el panel: no se pide y lo que llegue se ignora (nunca borra el guardado)
+            for campo in CAMPOS_DNI:
+                attrs.pop(campo, None)
         dni = attrs.pop('dni', None)
         # `dni` vacío no borra un carné o pasaporte ya cargado (el panel solo edita DNI)
         conserva_otro_doc = (
@@ -354,6 +407,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
         errores = {}
         for campo, mensaje in CAMPOS_OBLIGATORIOS.items():
             if self.instance is not None and campo not in attrs:
+                continue
+            if campo == 'documento' and not solicitar_dni:
                 continue
             if not str(attrs.get(campo) or '').strip():
                 clave = 'dni' if campo == 'documento' and dni is not None else campo

@@ -30,6 +30,7 @@ from api.views import (
     InvitacionOtpVerificarView,
     InvitacionPermisoView,
     RespuestaInvitacionView,
+    ConfiguracionPanelView,
 )
 
 urlpatterns = [
@@ -55,8 +56,11 @@ urlpatterns = [
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
     path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
 
+    # Opciones del registro de participantes (p. ej. pedir o no el DNI)
+    path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),
+
     # Gestión de Participantes / Invitados
-    path('invitados/', InvitadoListCreateView.as_view(), name='invitados-list-create'),
+    path('invitados/',InvitadoListCreateView.as_view(), name='invitados-list-create'),
     path('invitados/exportar/', ExportarInvitadosExcelView.as_view(), name='invitados-exportar'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),

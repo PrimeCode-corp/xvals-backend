@@ -13,7 +13,7 @@ from io import BytesIO
 from django.db import transaction
 from openpyxl import load_workbook
 
-from api.models import Evento, Invitado, OrigenInvitado
+from api.models import Evento, Invitado, OrigenInvitado, dni_solicitado
 from api.serializers import CAMPOS_OBLIGATORIOS, InvitadoSerializer
 from api.services.exportacion_service import COLUMNAS
 
@@ -72,8 +72,12 @@ def _texto_celda(valor, campo: str) -> str:
     return texto
 
 
-def leer_excel(contenido: bytes) -> list:
-    """Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías."""
+def leer_excel(contenido: bytes, solicitar_dni: bool = True) -> list:
+    """
+    Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
+    Con el DNI desactivado en el panel la columna DNI no es obligatoria.
+    """
+    requeridas = COLUMNAS_REQUERIDAS if solicitar_dni else COLUMNAS_REQUERIDAS - {"dni"}
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -88,12 +92,13 @@ def leer_excel(contenido: bytes) -> list:
         campo = ENCABEZADOS.get(_normalizar_encabezado(valor))
         if campo and campo not in indices:
             indices[campo] = indice
-    faltan = [COLUMNAS[CAMPOS.index(c)] for c in CAMPOS if c in COLUMNAS_REQUERIDAS and c not in indices]
+    faltan = [COLUMNAS[CAMPOS.index(c)] for c in CAMPOS if c in requeridas and c not in indices]
     if faltan:
         libro.close()
+        formato = COLUMNAS if solicitar_dni else COLUMNAS[1:]
         raise ImportacionError(
             f"Al archivo le faltan columnas: {', '.join(faltan)}. Usa el formato de la exportación: "
-            f"{', '.join(COLUMNAS)}."
+            f"{', '.join(formato)}."
         )
 
     resultado = []
@@ -113,7 +118,7 @@ def leer_excel(contenido: bytes) -> list:
     return resultado
 
 
-def _errores_fila(errores, datos: dict) -> dict:
+def _errores_fila(errores, datos: dict, solicitar_dni: bool = True) -> dict:
     """
     Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa los obligatorios si
     otro campo ya falló, así que se agregan aquí para mostrar todo lo que hay que corregir de una vez.
@@ -123,46 +128,71 @@ def _errores_fila(errores, datos: dict) -> dict:
         mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
         plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
     for campo, mensaje in CAMPOS_OBLIGATORIOS.items():
+        if campo == "documento" and not solicitar_dni:
+            continue
         clave = "dni" if campo == "documento" else campo
         if not datos.get(clave):
             plano.setdefault(clave, mensaje)
     return plano
 
 
-def importar_filas(filas: list) -> dict:
+def _clave_persona(nombres, ap_paterno, correo) -> tuple:
+    """Sin DNI, un participante se reconoce por nombres + apellido paterno + correo."""
+    return tuple(" ".join(str(v or "").lower().split()) for v in (nombres, ap_paterno, correo))
+
+
+def importar_filas(filas: list, solicitar_dni: bool = None) -> dict:
     """
     Registra cada fila con las reglas del panel. Devuelve el resumen:
     `{total, importados, omitidos: [{fila, datos, motivo}], errores: [{fila, datos, errores: {campo: msg}}]}`.
+    Con el DNI activo, un DNI ya registrado se omite. Con el DNI desactivado en el panel, el DNI de la fila
+    se ignora y se omite quien ya esté registrado con los mismos nombres, apellido paterno y correo.
     """
     if len(filas) > MAX_FILAS:
         raise ImportacionError(f"Se pueden importar hasta {MAX_FILAS} participantes por vez.")
+    if solicitar_dni is None:
+        solicitar_dni = dni_solicitado()
     evento = evento_por_defecto()
-    existentes = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
+    if solicitar_dni:
+        existentes = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
+    else:
+        existentes = {_clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo")}
     vistos = {}
     importados, omitidos, errores = [], [], []
 
     for posicion, fila in enumerate(filas, start=1):
         numero = fila.get("fila") or posicion
         datos = {c: str(fila.get(c) or "").strip() for c in CAMPOS}
-        dni = datos["dni"]
+        if solicitar_dni:
+            clave = datos["dni"]
+            repetido, ya_registrado = "DNI repetido", "Ya hay un participante con este DNI."
+            campo_error = "dni"
+        else:
+            datos["dni"] = ""
+            clave = _clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"])
+            clave = clave if all(clave) else None
+            repetido = "Participante repetido (mismo nombre y correo)"
+            ya_registrado = "Ya hay un participante con este nombre y correo."
+            campo_error = "general"
 
-        if dni and dni in vistos:
+        if clave and clave in vistos:
             errores.append({"fila": numero, "datos": datos,
-                            "errores": {"dni": f"DNI repetido en la fila {vistos[dni]} del archivo."}})
+                            "errores": {campo_error: f"{repetido} en la fila {vistos[clave]} del archivo."}})
             continue
-        if dni and dni in existentes:
-            omitidos.append({"fila": numero, "datos": datos, "motivo": "Ya hay un participante con este DNI."})
+        if clave and clave in existentes:
+            omitidos.append({"fila": numero, "datos": datos, "motivo": ya_registrado})
             continue
 
-        serializer = InvitadoSerializer(data=datos)
+        serializer = InvitadoSerializer(data=datos, context={"solicitar_dni": solicitar_dni})
         if not serializer.is_valid():
-            errores.append({"fila": numero, "datos": datos, "errores": _errores_fila(serializer.errors, datos)})
+            errores.append({"fila": numero, "datos": datos,
+                            "errores": _errores_fila(serializer.errors, datos, solicitar_dni)})
             continue
         with transaction.atomic():
             invitado = serializer.save(evento=evento, origen=OrigenInvitado.IMPORTACION)
-        if dni:
-            vistos[dni] = numero
-            existentes.add(invitado.documento)
+        if clave:
+            vistos[clave] = numero
+            existentes.add(clave)
         importados.append(invitado.id)
 
     return {

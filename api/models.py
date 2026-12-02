@@ -143,6 +143,36 @@ class ConfiguracionCorreo(models.Model):
         return f"Mailtrap ({self.sender_email or 'Sin configurar'})"
 
 
+class ConfiguracionPanel(models.Model):
+    """
+    Opciones del registro de participantes que el anfitrión decide desde el panel (fila única, pk=1).
+    `solicitar_dni=False`: el DNI deja de pedirse, mostrarse, exportarse y buscarse, pero los ya guardados
+    se conservan en la BD y reaparecen al volver a activarlo.
+    """
+    solicitar_dni = models.BooleanField(
+        default=True, help_text="Pedir y mostrar el DNI del participante (False = oculto; no se borra)"
+    )
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "configuracion_panel"
+        verbose_name = "Configuración del panel"
+        verbose_name_plural = "Configuración del panel"
+
+    def __str__(self):
+        return f"Configuración del panel (DNI {'activo' if self.solicitar_dni else 'oculto'})"
+
+    @classmethod
+    def actual(cls) -> "ConfiguracionPanel":
+        """La fila única; sin guardar nada si aún no existe (valores por defecto)."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+
+def dni_solicitado() -> bool:
+    """¿El panel pide y muestra el DNI? (`ConfiguracionPanel.solicitar_dni`, True por defecto)."""
+    return ConfiguracionPanel.actual().solicitar_dni
+
+
 class Evento(models.Model):
     """Datos de la fiesta de quince años (RF-012, RF-023)."""
     slug = models.SlugField(max_length=80, unique=True, default="xv-amanda")

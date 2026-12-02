@@ -26,6 +26,7 @@ from django.utils import timezone
 
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
+    dni_solicitado,
 )
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
@@ -153,10 +154,12 @@ def datos_completos(invitado: Invitado) -> dict:
             "alergias": invitado.restricciones_alimentarias or None,
             "mensaje": invitado.mensaje_para_quinceanera or None,
         }
+    # Con el DNI desactivado en el panel no se muestra (sigue guardado)
+    documento = invitado.documento if dni_solicitado() else ""
     return {
         "datos": {
-            "tipo_doc": invitado.tipo_doc if invitado.documento else None,
-            "documento": invitado.documento or None,
+            "tipo_doc": invitado.tipo_doc if documento else None,
+            "documento": documento or None,
             "correo": invitado.correo or None,
             "telefono": telefono_local(invitado.telefono),
         },

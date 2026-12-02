@@ -19,11 +19,12 @@ from datetime import datetime
 
 from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
-    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal
+    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel, dni_solicitado,
 )
 from api.serializers import (
     ConfiguracionWABASerializer, InvitadoSerializer, EnvioSerializer,
-    EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer
+    EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
+    ConfiguracionPanelSerializer,
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
 from api.services import invitacion_service, auth_service, exportacion_service, importacion_service
@@ -194,17 +195,37 @@ class WABATestConnectionView(APIView):
         return Response(resultado, status=status.HTTP_200_OK if resultado["success"] else status.HTTP_400_BAD_REQUEST)
 
 
-def _filtrar_invitados(queryset, search: str):
+def _filtrar_invitados(queryset, search: str, solicitar_dni: bool = True):
     if search:
-        queryset = queryset.annotate(
-            nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
-        ).filter(
+        filtro = (
             Q(nombre_busqueda__icontains=search) |
             Q(telefono__icontains=search) |
-            Q(correo__icontains=search) |
-            Q(documento__icontains=search)
+            Q(correo__icontains=search)
         )
+        if solicitar_dni:  # con el DNI oculto, buscar por él revelaría quién lo tiene
+            filtro |= Q(documento__icontains=search)
+        queryset = queryset.annotate(
+            nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
+        ).filter(filtro)
     return queryset
+
+
+class ConfiguracionPanelView(APIView):
+    """
+    `GET/PATCH /api/configuracion/`: opciones del registro de participantes (`solicitar_dni`).
+    Desactivar el DNI no borra los ya guardados: dejan de pedirse y mostrarse hasta reactivarlo.
+    """
+    def get(self, request):
+        return Response(ConfiguracionPanelSerializer(ConfiguracionPanel.actual()).data)
+
+    def patch(self, request):
+        serializer = ConfiguracionPanelSerializer(ConfiguracionPanel.actual(), data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer.save()
+        return Response(serializer.data)
+
+    post = patch  # el panel guarda las demás configuraciones con POST
 
 
 class ExportarInvitadosExcelView(APIView):
@@ -212,8 +233,10 @@ class ExportarInvitadosExcelView(APIView):
 
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        queryset = _filtrar_invitados(Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search)
-        contenido = exportacion_service.excel_invitados(queryset)
+        solicitar_dni = dni_solicitado()
+        queryset = _filtrar_invitados(
+            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, solicitar_dni)
+        contenido = exportacion_service.excel_invitados(queryset, incluir_dni=solicitar_dni)
         nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
         respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
         respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
@@ -231,15 +254,16 @@ class ImportarInvitadosExcelView(APIView):
 
     def post(self, request):
         try:
+            solicitar_dni = dni_solicitado()
             archivo = request.FILES.get('archivo')
             if archivo:
-                filas = importacion_service.leer_excel(archivo.read())
+                filas = importacion_service.leer_excel(archivo.read(), solicitar_dni)
             else:
                 filas = request.data.get('filas')
                 if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
                     return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
                                     status=status.HTTP_400_BAD_REQUEST)
-            return Response(importacion_service.importar_filas(filas))
+            return Response(importacion_service.importar_filas(filas, solicitar_dni))
         except importacion_service.ImportacionError as e:
             return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -250,9 +274,11 @@ class InvitadoListCreateView(APIView):
     """
     def get(self, request):
         search = request.query_params.get('search', '').strip()
+        solicitar_dni = dni_solicitado()
         queryset = _filtrar_invitados(
-            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'), search)
-        serializer = InvitadoSerializer(queryset, many=True)
+            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
+            search, solicitar_dni)
+        serializer = InvitadoSerializer(queryset, many=True, context={"solicitar_dni": solicitar_dni})
         return Response(serializer.data)
 
     def post(self, request):
@@ -308,6 +334,7 @@ class InvitadoByTokenView(APIView):
     def get(self, request, token):
         invitado = get_object_or_404(Invitado, token=token)
         evento = invitado.evento
+        solicitar_dni = dni_solicitado()
         return Response({
             "id": invitado.id,
             "nombre_completo": invitado.nombre_completo,
@@ -319,12 +346,14 @@ class InvitadoByTokenView(APIView):
             "token": invitado.token,
             "respondido_en": invitado.respondido_en,
             "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera,
-            "dni": invitado.dni,
+            "solicitar_dni": solicitar_dni,  # el formulario oculta el DNI (titular y acompañantes) si es False
+            "dni": invitado.dni if solicitar_dni else None,
             "fecha_nacimiento": invitado.fecha_nacimiento,
             "edad": invitado.edad,
             "restricciones_alimentarias": invitado.restricciones_alimentarias,
             "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
-            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True).data,
+            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
+                                           context={"solicitar_dni": solicitar_dni}).data,
             "evento": {
                 "nombre_quinceanera": evento.nombre_quinceanera if evento else "Amanda Claribel",
                 "fecha": evento.fecha if evento else None,
