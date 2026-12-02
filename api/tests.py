@@ -540,8 +540,8 @@ class InvitacionPublicaTests(TestCase):
         for caso in casos:
             self.assertEqual(self.responder(permiso, **caso).status_code, 400, caso)
 
-    def test_registro_interno_no_exige_apellido_materno(self, *mocks):
-        # Antes era la regla híbrida ("obligatorio si falta"); en registro interno el invitado solo confirma
+    def test_no_exige_apellido_materno_opcional(self, *mocks):
+        # El materno no es obligatorio por defecto: el "sí" no lo exige (ya no hay regla "si falta")
         res = self.responder(self.verificar()["token"], asistencia="si", edad="25", consentimiento="on")
         self.assertEqual(res.status_code, 201, res.data)
 
@@ -798,8 +798,8 @@ class ObligatoriosTests(TestCase):
     def test_registro_exige_campos(self):
         res = APIClient().post("/api/invitados/", {"nombres": "Ana"}, format="json")
         self.assertEqual(res.status_code, 400)
-        for campo in ("ap_paterno", "documento", "correo", "telefono"):  # correo/telefono: falta al menos uno
-            self.assertIn(campo, res.data)
+        # Lo obligatorio que exige el panel (no nombres ni apellido paterno: los completa el invitado)
+        self.assertEqual(set(res.data), {"documento", "correo", "telefono"})
 
     def test_editar_no_deja_vaciar(self):
         inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="a@b.com", telefono="+51900000000",
@@ -834,18 +834,22 @@ class ConfiguracionCamposTests(TestCase):
              "alergias_activo": True, "alergias_obligatorio": False,
              "mensaje_activo": True, "mensaje_obligatorio": False},
         )
-        self.assertFalse(data["modo_formulario"])  # por defecto, registro interno
-        # Solo Activo y Obligatorio: ni columna Formulario ni nombre ni apellido paterno configurables
-        self.assertFalse([k for k in data if (k.endswith("_formulario") and k != "modo_formulario")
-                          or k.startswith(("nombres_", "ap_paterno_"))])
+        # Solo Activo y Obligatorio: ni modos, ni columna Formulario, ni nombre ni apellido paterno configurables
+        self.assertFalse([k for k in data if k.endswith("_formulario") or k.startswith(("nombres_", "ap_paterno_"))])
+
+    def test_claves_viejas_se_ignoran(self):
+        data = self.configurar(modo_formulario=True, nombres_obligatorio=False, dni_formulario=False,
+                               ap_paterno_activo=False, ap_paterno_obligatorio=False)
+        self.assertFalse([k for k in data if k.endswith("_formulario") or k.startswith(("nombres_", "ap_paterno_"))])
+        self.assertTrue(data["dni_obligatorio"])
 
     def test_apellido_paterno_siempre_activo_y_obligatorio(self):
-        # Las claves viejas se ignoran: no se puede desactivar ni volver opcional
-        data = self.configurar(ap_paterno_activo=False, ap_paterno_obligatorio=False)
-        self.assertFalse([k for k in data if k.startswith("ap_paterno_")])
+        # No se puede desactivar ni volver opcional; el panel no lo exige (lo completa el invitado)
         base = {"nombres": "Ana", "correo": "a@b.com", "telefono": "987654321", "dni": "12345678"}
         res = self.client.post("/api/invitados/", base, format="json")
-        self.assertEqual(set(res.data), {"ap_paterno"})  # modo apagado: el anfitrión lo da
+        self.assertEqual(res.status_code, 201, res.data)
+        from api.services.invitacion_service import datos_publicos
+        self.assertEqual(datos_publicos(Invitado.objects.get(pk=res.data["id"]))["datos_faltantes"], ["ap_paterno"])
 
         inv = Invitado.objects.create(nombres="Luz", ap_paterno="Paz", ap_materno="Rey", correo="l@b.com",
                                       telefono="+51911111111", documento="33333333")
@@ -860,39 +864,31 @@ class ConfiguracionCamposTests(TestCase):
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/").content)).active
         self.assertIn("APELLIDO PATERNO", [c.value for c in hoja[1]])
 
-    def test_apellido_paterno_en_modo_formulario(self):
-        # Modo encendido: no se exige al registrar; vacío, lo completa el invitado
-        self.configurar(modo_formulario=True)
-        res = self.client.post("/api/invitados/", {"nombres": "Ana", "telefono": "987654321"}, format="json")
-        self.assertEqual(res.status_code, 201, res.data)
-        from api.services.invitacion_service import datos_publicos
-        self.assertIn("ap_paterno", datos_publicos(Invitado.objects.get(pk=res.data["id"]))["datos_faltantes"])
-
     def test_sin_apellido_paterno_guardado_figura_como_faltante(self):
         inv = Invitado.objects.create(nombres="Sol", correo="s@b.com", telefono="+51911111112",
                                       documento="44444444", estado="confirmado")
         self.assertEqual(self.client.get(f"/api/invitados/{inv.pk}/").data["datos_faltantes"], ["ap_paterno"])
 
-    def test_contacto_en_las_cuatro_combinaciones_y_ambos_registros(self):
+    def test_contacto_en_las_cuatro_combinaciones(self):
         """Ajustes admite las 4 combinaciones; cada invitado necesita correo o celular, siempre."""
         from itertools import product
         n = 0
-        for modo, correo_obl, tel_obl in product((False, True), repeat=3):
-            with self.subTest(externo=modo, correo=correo_obl, telefono=tel_obl):
-                self.configurar(modo_formulario=modo, correo_obligatorio=correo_obl, telefono_obligatorio=tel_obl)
+        for correo_obl, tel_obl in product((False, True), repeat=2):
+            with self.subTest(correo=correo_obl, telefono=tel_obl):
+                self.configurar(correo_obligatorio=correo_obl, telefono_obligatorio=tel_obl)
                 n += 1
                 base = {**self.BASE, "dni": f"{n:08d}"}
                 # Crear sin ningún contacto: 400 en ambas claves
                 res = self.client.post("/api/invitados/", base, format="json")
                 self.assertEqual(res.status_code, 400)
                 self.assertTrue({"correo", "telefono"} <= set(res.data), res.data)
-                # El mensaje conjunto, salvo que el campo tenga su propio "obligatorio" (registro interno)
+                # El mensaje conjunto, salvo que el campo tenga su propio "obligatorio"
                 for campo, obligatorio in (("correo", correo_obl), ("telefono", tel_obl)):
-                    if not (obligatorio and not modo):
+                    if not obligatorio:
                         self.assertEqual(str(res.data[campo][0]), "Ingresa el correo o el celular (al menos uno).")
-                # Crear con solo el celular: válido salvo que el correo sea obligatorio en registro interno
+                # Crear con solo el celular: válido salvo que el correo sea obligatorio
                 res = self.client.post("/api/invitados/", {**base, "telefono": f"9{n:08d}"}, format="json")
-                exige_correo = correo_obl and not modo
+                exige_correo = correo_obl
                 self.assertEqual(res.status_code, 400 if exige_correo else 201, res.data)
                 if exige_correo:
                     self.assertEqual(set(res.data), {"correo"})
@@ -912,9 +908,8 @@ class ConfiguracionCamposTests(TestCase):
                 self.assertEqual(set(res.data["errores"][0]["errores"]) >= {"correo", "telefono"}, True, res.data)
 
     def test_ambos_opcionales_ya_no_da_400(self):
-        for modo in (False, True):
-            data = self.configurar(modo_formulario=modo, correo_obligatorio=False, telefono_obligatorio=False)
-            self.assertEqual((data["correo_obligatorio"], data["telefono_obligatorio"]), (False, False))
+        data = self.configurar(correo_obligatorio=False, telefono_obligatorio=False)
+        self.assertEqual((data["correo_obligatorio"], data["telefono_obligatorio"]), (False, False))
         # Con ambos opcionales, quien tiene solo uno no tiene faltantes de contacto
         inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", telefono="+51987654321",
                                       documento="12345678", estado="confirmado")
@@ -1514,8 +1509,7 @@ class CompletarDatosPublicoTests(TestCase):
         res = self.completar(self.permiso(), dni="33334444")
         self.assertEqual(res.status_code, 200, res.data)  # sin 409: no cambia su respuesta
 
-    def test_registro_externo_exige_el_faltante_sin_gastar_el_permiso(self, *_):
-        ConfiguracionPanel.objects.create(pk=1, modo_formulario=True)
+    def test_si_exige_el_faltante_sin_gastar_el_permiso(self, *_):
         permiso = self.permiso()
         res = self.responder(permiso, **self.SI)
         self.assertEqual(res.status_code, 400)
@@ -1526,28 +1520,29 @@ class CompletarDatosPublicoTests(TestCase):
         self.assertEqual(self.invitado.documento, "12345678")
         self.assertEqual(self.invitado.pases.get(numero=1).dni, "12345678")
 
-    def test_registro_interno_no_exige_lo_opcional(self, *_):
-        # Con todo lo obligatorio, el "sí" no pide lo opcional (el apellido materno ya no "si falta")
+    def test_no_exige_lo_opcional(self, *_):
+        # Con todo lo obligatorio, el "sí" no exige lo opcional (el apellido materno no es obligatorio)
         Invitado.objects.filter(pk=self.invitado.pk).update(ap_materno="", documento="12345678")
         res = self.responder(self.permiso(), **self.SI)
         self.assertEqual(res.status_code, 201, res.data)
         self.invitado.refresh_from_db()
         self.assertEqual((self.invitado.estado, self.invitado.ap_materno), ("confirmado", ""))
 
-    def test_registro_interno_con_faltante_bloqueada_hasta_completar(self, *_):
-        # Le falta el DNI (obligatorio): el panel avisa y su invitación queda bloqueada
+    def test_con_faltante_que_no_da_al_confirmar_queda_bloqueada(self, *_):
+        # Le falta el DNI (obligatorio, no es de los que completa al confirmar): aviso y bloqueo, aun pendiente
         with override_settings(API_REQUIERE_TOKEN=False):
             detalle = APIClient().get(f"/api/invitados/{self.invitado.pk}/").data
         self.assertEqual((detalle["datos_faltantes"], detalle["invitacion_bloqueada"]), (["dni"], True))
         publico = self.client.get(self.base).data
         self.assertEqual((publico["bloqueada"], publico["motivo_bloqueo"]), (True, "datos_incompletos"))
         permiso = self.permiso()  # el código funciona aunque esté bloqueada (lo usa /datos)
-        for cuerpo in (self.SI, {"asistencia": "no"}):
-            res = self.responder(permiso, **cuerpo)
-            self.assertEqual(res.status_code, 409, res.data)
-            self.assertEqual(res.data, {"motivo": "datos_incompletos",
-                                        "error": "Tu invitación aún no está lista: primero completa tus datos.",
-                                        "datos_faltantes": ["dni"]})
+        res = self.responder(permiso, asistencia="no")
+        self.assertEqual(res.status_code, 409, res.data)
+        self.assertEqual(res.data, {"motivo": "datos_incompletos",
+                                    "error": "Tu invitación aún no está lista: primero completa tus datos.",
+                                    "datos_faltantes": ["dni"]})
+        res = self.responder(permiso, **self.SI)  # el "sí" sin el dato: lo exige el formulario (400)
+        self.assertEqual((res.status_code, set(res.data["errores"])), (400, {"dni"}))
         self.assertEqual(RespuestaInvitado.objects.count(), 0)  # el permiso no se consumió
         # Si el propio "sí" trae el dato y queda completo, se acepta
         self.assertEqual(self.responder(permiso, **self.SI, dni="12345678").status_code, 201)
@@ -1562,7 +1557,7 @@ class CompletarDatosPublicoTests(TestCase):
         self.assertFalse(self.client.get(self.base).data["bloqueada"])
         self.assertEqual(self.responder(permiso, **self.SI).status_code, 201)
 
-    def test_registro_interno_acepta_datos_si_llegan(self, *_):
+    def test_acepta_datos_si_llegan(self, *_):
         res = self.responder(self.permiso(), **self.SI, dni="12345678", ap_materno="Ríos")
         self.assertEqual(res.status_code, 201, res.data)
         self.invitado.refresh_from_db()
@@ -1572,16 +1567,13 @@ class CompletarDatosPublicoTests(TestCase):
         res = self.responder(self.permiso(), **self.SI, dni="1")  # ya tiene DNI: se ignora
         self.assertEqual(res.status_code, 201, res.data)
 
-    def test_no_asistir_bloqueada_en_interno_y_libre_en_externo(self, *_):
-        # Interno: pendiente con faltante = bloqueada, tampoco puede decir que no
-        self.assertEqual(self.responder(self.permiso(), asistencia="no").status_code, 409)
-        # Externo: el pendiente está exento del aviso (da sus datos al confirmar): puede decir que no sin el DNI
-        ConfiguracionPanel.objects.update_or_create(pk=1, defaults={"modo_formulario": True})
-        self.assertFalse(self.client.get(self.base).data["bloqueada"])
+    def test_pendiente_sin_nombre_no_esta_bloqueado_y_puede_decir_que_no(self, *_):
+        # Solo le falta lo que completa al confirmar (nombres, apellido paterno): sin aviso ni bloqueo
+        Invitado.objects.filter(pk=self.invitado.pk).update(nombres="", ap_paterno="", documento="12345678")
+        publico = self.client.get(self.base).data
+        self.assertEqual((publico["bloqueada"], set(publico["datos_faltantes"])), (False, {"nombres", "ap_paterno"}))
         res = self.responder(self.permiso(), asistencia="no")
         self.assertEqual(res.status_code, 201, res.data)
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.documento, "")
 
 
 @override_settings(API_REQUIERE_TOKEN=False)
@@ -1631,152 +1623,10 @@ class PedirDatosFaltantesTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=False)
-class ModoFormularioPanelTests(TestCase):
-    """Registro externo: en el panel basta el correo o el celular."""
-
-    def setUp(self):
-        self.client = APIClient()
-
-    def configurar(self, **campos):
-        res = self.client.patch("/api/configuracion/", campos, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        return res.data
-
-    def modo(self, **extra):
-        return self.configurar(modo_formulario=True, **extra)
-
-    def test_apagado_nada_cambia(self):
-        # Registro interno: el anfitrión da todo lo obligatorio (el nombre siempre)
-        res = self.client.post("/api/invitados/", {"correo": "a@b.com", "telefono": "987654321",
-                                                   "dni": "12345678"}, format="json")
-        self.assertEqual(set(res.data), {"nombres", "ap_paterno"})
-
-    def test_registrar_solo_con_correo_o_celular(self):
-        # Con la configuración por defecto (todo obligatorio salvo el materno) basta un medio de contacto
-        self.modo()
-        res = self.client.post("/api/invitados/", {"telefono": "987654321"}, format="json")
-        self.assertEqual(res.status_code, 201, res.data)
-        self.assertEqual((res.data["nombres"], res.data["nombre_completo"]), ("", ""))
-        # El panel no lo avisa mientras no responda; la invitación le pide lo obligatorio vacío (el correo
-        # también: los dos son obligatorios)
-        self.assertEqual(res.data["datos_faltantes"], [])
-        from api.services.invitacion_service import datos_publicos
-        self.assertEqual(set(datos_publicos(Invitado.objects.get(pk=res.data["id"]))["datos_faltantes"]),
-                         {"nombres", "ap_paterno", "dni", "correo"})
-        res = self.client.post("/api/invitados/", {"correo": "x@b.com"}, format="json")
-        self.assertEqual(res.status_code, 201, res.data)
-        res = self.client.post("/api/invitados/", {"nombres": "Ana"}, format="json")
-        self.assertEqual(set(res.data), {"correo", "telefono"})  # alguno de los dos
-        # Editar tampoco exige más, pero no deja al invitado sin ningún medio de contacto
-        inv = Invitado.objects.get(correo="x@b.com")
-        res = self.client.patch(f"/api/invitados/{inv.pk}/", {"correo": ""}, format="json")
-        self.assertEqual(set(res.data), {"correo", "telefono"})
-        self.assertEqual(self.client.patch(f"/api/invitados/{inv.pk}/", {"dni": ""}, format="json").status_code,
-                         200)
-
-    def test_formato_se_valida_igual(self):
-        self.modo()
-        res = self.client.post("/api/invitados/", {"telefono": "987654321", "dni": "123"}, format="json")
-        self.assertIn("dni", res.data)
-
-    def test_inactivo_nunca_falta_y_opcional_tampoco(self):
-        self.modo(dni_activo=False, ap_materno_obligatorio=False, correo_obligatorio=False)
-        res = self.client.post("/api/invitados/", {"telefono": "987654321"}, format="json")
-        Invitado.objects.filter(pk=res.data["id"]).update(estado="confirmado")  # ya respondió: el panel avisa
-        detalle = self.client.get(f"/api/invitados/{res.data['id']}/").data
-        # Nombre y apellido paterno siempre son obligatorios; el DNI inactivo y lo opcional, nunca
-        self.assertEqual(detalle["datos_faltantes"], ["nombres", "ap_paterno"])
-
-    def test_claves_viejas_se_ignoran(self):
-        data = self.configurar(modo_formulario=True, nombres_obligatorio=False, nombres_formulario=False,
-                               dni_formulario=False, correo_formulario=False)
-        self.assertFalse([k for k in data if (k.endswith("_formulario") and k != "modo_formulario") or k.startswith("nombres_")])
-        self.assertTrue(data["dni_obligatorio"])
-
-    def test_encender_o_apagar_no_toca_otros_ajustes(self):
-        antes = self.configurar(ap_materno_obligatorio=True, dni_activo=False)
-        despues = self.configurar(modo_formulario=True)
-        sin_modo = lambda d: {k: v for k, v in d.items() if k not in ("modo_formulario", "actualizado_en", "faltantes")}
-        self.assertEqual(sin_modo(antes), sin_modo(despues))
-        self.assertEqual(sin_modo(self.configurar(modo_formulario=False)), sin_modo(antes))
-
-    def test_saludo_sin_nombre(self):
-        from api.services.waba_service import nombre_saludo
-        from api.services.pedir_datos_service import contenido_correo
-        self.modo()
-        inv = Invitado.objects.create(correo="x@b.com")
-        self.assertEqual(nombre_saludo(inv), "querido(a) invitado(a)")
-        self.assertIn("Hola, querido(a) invitado(a)", contenido_correo(inv, ["nombres"])["texto"])
-
-    def test_importar_solo_con_contacto(self):
-        self.modo()
-        filas = [{"fila": 2, "telefono": "987654321"}, {"fila": 3, "correo": "b@b.com"},
-                 {"fila": 4, "telefono": "987654321"}, {"fila": 5, "nombres": "Sin Contacto"}]
-        res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
-        self.assertEqual(res.data["importados"], 2, res.data)
-        errores = {e["fila"]: set(e["errores"]) for e in res.data["errores"]}
-        self.assertEqual(errores[5], {"correo", "telefono"})
-        self.assertIn(4, errores)  # repetida por contacto en el archivo
-
-
-@override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
-class ModoFormularioPublicoTests(TestCase):
-    """El invitado registrado solo con su celular completa todo desde la invitación."""
-
-    def setUp(self):
-        cache.clear()
-        # Configuración por defecto (el materno no es obligatorio) con el modo encendido
-        ConfiguracionPanel.objects.create(pk=1, modo_formulario=True)
-        self.invitado = Invitado.objects.create(telefono="+51987654321")
-        self.base = f"/api/invitacion/{self.invitado.token}/"
-        _, auth, secret = auth_service.crear_cliente("invitacion")
-        self.client = APIClient()
-        bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
-
-    def permiso(self):
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        return self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO},
-                                format="json").data["token"]
-
-    def test_get_publico(self, *_):
-        data = self.client.get(self.base).data
-        self.assertTrue(data["modo_formulario"])
-        self.assertIsNone(data["invitado"]["nombres"])
-        self.assertEqual(set(data["datos_faltantes"]), {"nombres", "ap_paterno", "dni", "correo"})
-
-    def test_confirmar_exige_lo_obligatorio_que_falta(self, *_):
-        permiso = self.permiso()
-        responder = lambda **d: APIClient().post("/api/respuestas/", {
-            "codigo": self.invitado.token, "asistencia": "si", "edad": "30", "consentimiento": "on", **d},
-            format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
-        res = responder()
-        self.assertEqual(res.status_code, 400)
-        self.assertEqual(set(res.data["errores"]), {"nombres", "ap_paterno", "dni", "correo"})
-        res = responder(nombres="Rosa María", ap_paterno="Díaz", dni="12345678", correo="Rosa@Correo.com")
-        self.assertEqual(res.status_code, 201, res.data)
-        self.invitado.refresh_from_db()
-        self.assertEqual((self.invitado.nombres, self.invitado.ap_paterno, self.invitado.documento,
-                          self.invitado.correo), ("Rosa María", "Díaz", "12345678", "rosa@correo.com"))
-        self.assertEqual(self.invitado.pases.get(numero=1).nombre_completo, "Rosa María Díaz")
-
-    def test_pagina_de_datos(self, *_):
-        res = APIClient().post(self.base + "datos/", {"nombres": "Rosa", "ap_paterno": "Díaz", "dni": "12345678",
-                                                      "correo": "r@c.com"},
-                               format="json", HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(res.data["datos_faltantes"], [])
-
-
-@override_settings(API_REQUIERE_TOKEN=False)
-class ModoFormularioDatosGuardadosTests(TestCase):
+class DatosGuardadosNuncaFaltanTests(TestCase):
     """
-    Regresión: un dato que ya está guardado nunca figura como faltante, en registro interno o
-    encendido y con cualquier combinación de `_activo` / `_obligatorio`.
+    Regresión: un dato que ya está guardado nunca figura como faltante, con cualquier combinación de
+    `_activo` / `_obligatorio`.
     """
     # campo de la configuración → (clave en la respuesta del invitado, valor guardado)
     GUARDADO = {"nombres": ("nombres", "Ana María"), "ap_paterno": ("ap_paterno", "Ruiz"),
@@ -1787,7 +1637,7 @@ class ModoFormularioDatosGuardadosTests(TestCase):
         from itertools import product
         self.product = product
         self.client = APIClient()
-        # Registrado con el modo apagado y todos sus datos, como en el panel
+        # Registrado con todos sus datos, como en el panel
         res = self.client.post("/api/invitados/", {
             "nombres": "Ana María", "ap_paterno": "Ruiz", "ap_materno": "Soto", "dni": "12345678",
             "correo": "ana@test.com", "telefono": "987654321"}, format="json")
@@ -1817,34 +1667,26 @@ class ModoFormularioDatosGuardadosTests(TestCase):
                           invitado.correo, invitado.telefono),
                          ("Ana María", "Ruiz", "Soto", "12345678", "ana@test.com", "+51987654321"))
 
-    def test_apagado_y_al_encender_no_falta_nada(self):
+    def test_con_la_configuracion_por_defecto_no_falta_nada(self):
         self.comprobar_sin_faltantes(self.client.get("/api/configuracion/").data)
-        # Se enciende la casilla sin tocar nada más (lo que hace el panel)
-        self.comprobar_sin_faltantes(self.configurar(modo_formulario=True))
-        self.comprobar_sin_faltantes(self.configurar(modo_formulario=False))
 
     def test_campos_activables_en_todas_las_combinaciones(self):
-        for modo in (False, True):
-            self.configurar(modo_formulario=modo)
-            for campo in ConfiguracionPanel.CAMPOS_ACTIVABLES:
-                for activo, obligatorio in self.product((True, False), repeat=2):
-                    with self.subTest(modo=modo, campo=campo, activo=activo, obligatorio=obligatorio):
-                        config = self.configurar(**{f"{campo}_activo": activo, f"{campo}_obligatorio": obligatorio})
-                        self.comprobar_sin_faltantes(config, inactivos=() if activo else (campo,))
-                self.configurar(**{f"{campo}_activo": True})
+        for campo in ConfiguracionPanel.CAMPOS_ACTIVABLES:
+            for activo, obligatorio in self.product((True, False), repeat=2):
+                with self.subTest(campo=campo, activo=activo, obligatorio=obligatorio):
+                    config = self.configurar(**{f"{campo}_activo": activo, f"{campo}_obligatorio": obligatorio})
+                    self.comprobar_sin_faltantes(config, inactivos=() if activo else (campo,))
+            self.configurar(**{f"{campo}_activo": True})
 
     def test_todos_los_apellidos_y_dni_inactivos_a_la_vez(self):
-        config = self.configurar(modo_formulario=True, ap_materno_activo=False, dni_activo=False)
+        config = self.configurar(ap_materno_activo=False, dni_activo=False)
         self.comprobar_sin_faltantes(config, inactivos=("ap_materno", "dni"))
 
     def test_correo_y_celular_en_todas_las_combinaciones(self):
-        for modo in (False, True):
-            for correo, telefono in self.product((True, False), repeat=2):
-                if not (correo or telefono):
-                    continue  # no se permite: al menos un medio de contacto obligatorio
-                with self.subTest(modo=modo, correo=correo, telefono=telefono):
-                    self.comprobar_sin_faltantes(self.configurar(
-                        modo_formulario=modo, correo_obligatorio=correo, telefono_obligatorio=telefono))
+        for correo, telefono in self.product((True, False), repeat=2):
+            with self.subTest(correo=correo, telefono=telefono):
+                self.comprobar_sin_faltantes(self.configurar(correo_obligatorio=correo,
+                                                             telefono_obligatorio=telefono))
 
     def test_solo_figura_lo_obligatorio_que_de_verdad_esta_vacio(self):
         # Sin materno ni DNI (los dos opcionales al registrarlo)
@@ -1852,26 +1694,20 @@ class ModoFormularioDatosGuardadosTests(TestCase):
         sin_materno = self.client.post("/api/invitados/", {
             "nombres": "Beto", "ap_paterno": "Paz", "correo": "beto@test.com", "telefono": "987654322"},
             format="json").data["id"]
-        # Ya confirmó: el panel lo avisa en ambos modos (el pendiente queda exento con el modo encendido)
-        Invitado.objects.filter(pk=sin_materno).update(estado="confirmado")
-        for modo in (False, True):  # mismo resultado en ambos modos: el modo no cambia qué es obligatorio
-            with self.subTest(modo=modo):
-                self.configurar(modo_formulario=modo, ap_materno_obligatorio=False, dni_obligatorio=False)
-                self.assertEqual(self.client.get(f"/api/invitados/{sin_materno}/").data["datos_faltantes"], [])
-                config = self.configurar(ap_materno_obligatorio=True, dni_obligatorio=True)
-                self.assertEqual(self.client.get(f"/api/invitados/{sin_materno}/").data["datos_faltantes"],
-                                 ["ap_materno", "dni"])
-                self.assertEqual(config["faltantes"], {"nombres": 0, "ap_paterno": 0, "ap_materno": 1, "dni": 1,
-                                                       "correo": 0, "telefono": 0, "total": 1})
-                self.assertEqual([i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data],
-                                 [sin_materno])
+        self.assertEqual(self.client.get(f"/api/invitados/{sin_materno}/").data["datos_faltantes"], [])
+        config = self.configurar(ap_materno_obligatorio=True, dni_obligatorio=True)
+        self.assertEqual(self.client.get(f"/api/invitados/{sin_materno}/").data["datos_faltantes"],
+                         ["ap_materno", "dni"])
+        self.assertEqual(config["faltantes"], {"nombres": 0, "ap_paterno": 0, "ap_materno": 1, "dni": 1,
+                                               "correo": 0, "telefono": 0, "total": 1})
+        self.assertEqual([i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data], [sin_materno])
 
     def test_documento_que_no_es_dni_no_falta(self):
         # Pasaporte o carné: `dni` sale vacío por compatibilidad, pero el documento está guardado y no falta
         from api.models import TipoDocumento
         otro = next(t for t in TipoDocumento.values if t != TipoDocumento.DNI)
         Invitado.objects.filter(pk=self.completo).update(tipo_doc=otro, documento="AB123456")
-        config = self.configurar(modo_formulario=True, dni_obligatorio=True)
+        config = self.configurar(dni_obligatorio=True)
         data = self.client.get(f"/api/invitados/{self.completo}/").data
         self.assertEqual((data["datos_faltantes"], data["dni"], data["documento"]), ([], "", "AB123456"))
         self.assertEqual(config["faltantes"]["total"], 0)
@@ -1879,7 +1715,6 @@ class ModoFormularioDatosGuardadosTests(TestCase):
     def test_exportar_completar_y_pedir_datos_no_lo_incluyen(self):
         from io import BytesIO
         from openpyxl import load_workbook
-        self.configurar(modo_formulario=True)
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/?incompletos=1").content)).active
         self.assertEqual(len(list(hoja.iter_rows(values_only=True))), 1)  # solo el encabezado
         with patch("api.services.pedir_datos_service.enviar_correo_simple") as correo, \
@@ -1897,7 +1732,6 @@ class ModoFormularioDatosGuardadosTests(TestCase):
 
     def test_invitacion_publica_no_pide_lo_guardado(self):
         from api.services.invitacion_service import datos_completos, datos_publicos
-        self.configurar(modo_formulario=True)
         invitado = Invitado.objects.get(pk=self.completo)
         publicos = datos_publicos(invitado)
         self.assertEqual(publicos["datos_faltantes"], [])
@@ -1911,7 +1745,7 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        # Sin DNI: le falta con la configuración por defecto (y en registro externo)
+        # Sin DNI: le falta con la configuración por defecto (también estando pendiente)
         self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
                                            telefono="+51987654321")
         self.otro = Invitado.objects.create(nombres="Beto", ap_paterno="Paz", correo="beto@test.com",
@@ -1957,9 +1791,7 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
     def test_ciclo_modo_hibrido(self):
         self.ciclo()
 
-    def test_ciclo_modo_formulario(self):
-        ConfiguracionPanel.objects.create(pk=1, modo_formulario=True)
-        # Con el modo encendido el pendiente está exento en el panel: el ciclo parte de "confirmado"
+    def test_ciclo_desde_confirmado(self):
         Invitado.objects.filter(pk__in=[self.inv.pk, self.otro.pk]).update(estado="confirmado")
         self.ciclo()
 
@@ -2042,13 +1874,10 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
         res = APIClient().post(self.base + "datos/", {}, format="json",
                                HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
         self.assertEqual((res.status_code, res.data["completados"], res.data["datos_faltantes"]), (200, [], []))
-        # Un "sí" sin el DNI no pasa: externo lo exige (400); interno no lo exige, pero quedaría bloqueada (409)
+        # Un "sí" sin el DNI no pasa: el formulario lo exige (400)
         res = self.responder(**self.SI)
-        if ConfiguracionPanel.actual().modo_formulario:
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("dni", res.data["errores"])
-        else:
-            self.assertEqual((res.status_code, res.data["datos_faltantes"]), (409, ["dni"]))
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("dni", res.data["errores"])
         self.assertEqual(self.responder(**self.SI, dni="12345678").status_code, 201)
         publico = self.client.get(self.base).data
         self.assertEqual((publico["datos_faltantes"], publico["datos_faltantes_si_asiste"]), ([], []))
@@ -2057,11 +1886,7 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
         publico = self.client.get(self.base).data
         self.assertEqual((publico["datos_faltantes"], publico["datos_faltantes_si_asiste"]), ([], ["dni"]))
 
-    def test_ciclo_registro_interno(self, *_):
-        self.ciclo()
-
-    def test_ciclo_registro_externo(self, *_):
-        ConfiguracionPanel.objects.create(pk=1, modo_formulario=True)
+    def test_ciclo(self, *_):
         self.ciclo()
 
     def test_pendiente_ambas_listas_coinciden(self, *_):
@@ -2077,73 +1902,6 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
         res = APIClient().post(self.base + "datos/", {"dni": "1"}, format="json",
                                HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
         self.assertEqual(res.status_code, 200)  # ya no le falta: se ignora
-
-
-@override_settings(API_REQUIERE_TOKEN=False)
-class SinResponderModoFormularioTests(TestCase):
-    """
-    En registro externo, el panel no avisa faltantes de quien aún no responde
-    (nace sin datos a propósito); la invitación pública sí se los pide.
-    """
-
-    def setUp(self):
-        self.client = APIClient()
-        self.client.patch("/api/configuracion/", {"modo_formulario": True}, format="json")
-        self.pendiente = Invitado.objects.get(pk=self.client.post(
-            "/api/invitados/", {"telefono": "987654321"}, format="json").data["id"])
-
-    def panel_sin_avisos(self, invitado):
-        self.assertEqual(self.client.get(f"/api/invitados/{invitado.pk}/").data["datos_faltantes"], [])
-        self.assertEqual(next(i for i in self.client.get("/api/invitados/").data
-                              if i["id"] == invitado.pk)["datos_faltantes"], [])
-        self.assertNotIn(invitado.pk, [i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data])
-
-    def test_pendiente_exento_en_el_panel_pero_no_en_la_invitacion(self):
-        from io import BytesIO
-        from openpyxl import load_workbook
-        from api.services.invitacion_service import datos_completos, datos_publicos
-        self.panel_sin_avisos(self.pendiente)
-        self.assertEqual(self.client.get("/api/configuracion/").data["faltantes"]["total"], 0)
-        hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/?incompletos=1").content)).active
-        self.assertEqual(len(list(hoja.iter_rows(values_only=True))), 1)  # solo el encabezado
-        reales = {"nombres", "ap_paterno", "dni", "correo"}
-        publicos = datos_publicos(self.pendiente)
-        self.assertEqual(set(publicos["datos_faltantes"]), reales)
-        self.assertEqual(set(publicos["datos_faltantes_si_asiste"]), reales)
-        self.assertEqual(set(datos_completos(self.pendiente)["datos_faltantes"]), reales)
-
-    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
-    def test_pedir_datos_no_le_envia_nada(self, mock_correo, mock_waba):
-        for cuerpo in ({}, {"invitado_ids": [self.pendiente.pk]}):
-            res = self.client.post("/api/invitados/pedir-datos/", cuerpo, format="json")
-            self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_responder"],
-                              res.data["omitidos_no_asistiran"]), (0, 1, 0), res.data)
-        mock_correo.assert_not_called()
-        mock_waba.assert_not_called()
-
-    def test_confirmado_con_obligatorio_vacio_vuelve_a_figurar(self):
-        # Confirma con todo lo obligatorio de ese momento (el materno no lo es)
-        Invitado.objects.filter(pk=self.pendiente.pk).update(
-            estado="confirmado", nombres="Rosa", ap_paterno="Díaz", documento="12345678", correo="r@c.com")
-        self.panel_sin_avisos(self.pendiente)
-        # Después el materno se vuelve obligatorio: ahora sí se avisa
-        config = self.client.patch("/api/configuracion/", {"ap_materno_obligatorio": True}, format="json").data
-        self.assertEqual(self.client.get(f"/api/invitados/{self.pendiente.pk}/").data["datos_faltantes"],
-                         ["ap_materno"])
-        self.assertEqual(config["faltantes"]["total"], 1)
-        self.assertIn(self.pendiente.pk, [i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data])
-        with patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True}):
-            res = self.client.post("/api/invitados/pedir-datos/", {}, format="json")
-        self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_responder"]), (1, 0))
-
-    def test_modo_apagado_avisa_al_pendiente(self):
-        self.client.patch("/api/configuracion/", {"modo_formulario": False}, format="json")
-        self.assertNotEqual(self.client.get(f"/api/invitados/{self.pendiente.pk}/").data["datos_faltantes"], [])
-        self.assertEqual(self.client.get("/api/configuracion/").data["faltantes"]["total"], 1)
-        with patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True}):
-            res = self.client.post("/api/invitados/pedir-datos/", {}, format="json")
-        self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_responder"]), (1, 0))
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="catering@test.com")
@@ -2255,7 +2013,7 @@ class CamposRespuestaConfigurablesTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=False)
 class GarantiasFormularioPanelTests(TestCase):
-    """Lo que el panel da por hecho al editar e importar en registro interno y externo."""
+    """Lo que el panel da por hecho al editar e importar."""
 
     def setUp(self):
         self.client = APIClient()
@@ -2267,24 +2025,28 @@ class GarantiasFormularioPanelTests(TestCase):
     def patch(self, datos):
         return self.client.patch(f"/api/invitados/{self.inv.pk}/", datos, format="json")
 
-    def test_interno_exige_lo_obligatorio_que_llega_vacio(self):
-        for clave in ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono"):
+    def test_exige_lo_obligatorio_que_llega_vacio(self):
+        for clave in ("ap_materno", "dni", "correo", "telefono"):
             with self.subTest(clave=clave):
                 res = self.patch({clave: ""})  # ya vacío (dni, materno) o intentando vaciarlo (el resto)
                 self.assertEqual(res.status_code, 400)
                 self.assertIn(clave, res.data)
 
-    def test_interno_lo_que_no_llega_no_se_exige(self):
+    def test_nombres_y_paterno_nunca_se_exigen_en_el_panel(self):
+        # Los completa el invitado al confirmar
+        for clave in ("nombres", "ap_paterno"):
+            with self.subTest(clave=clave):
+                self.assertEqual(self.patch({clave: ""}).status_code, 200)
+
+    def test_lo_que_no_llega_no_se_exige(self):
         # Cambio rápido de estado: solo estado y pases_confirmados, aunque le falten DNI y materno
         res = self.patch({"estado": "confirmado", "pases_confirmados": 1})
         self.assertEqual(res.status_code, 200, res.data)
 
-    def test_externo_no_exige_al_editar(self):
-        self.client.patch("/api/configuracion/", {"modo_formulario": True}, format="json")
-        for clave in ("nombres", "ap_paterno", "ap_materno", "dni", "correo"):
-            with self.subTest(clave=clave):
-                self.assertEqual(self.patch({clave: ""}).status_code, 200)
-        # Solo la regla conjunta: no puede quedarse sin ningún medio de contacto
+    def test_no_puede_quedar_sin_contacto(self):
+        self.client.patch("/api/configuracion/", {"correo_obligatorio": False, "telefono_obligatorio": False},
+                          format="json")
+        self.assertEqual(self.patch({"correo": ""}).status_code, 200)  # le queda el celular
         res = self.patch({"telefono": ""})
         self.assertEqual(set(res.data), {"correo", "telefono"})
 
@@ -2315,20 +2077,25 @@ class GarantiasFormularioPanelTests(TestCase):
             "archivo": self.excel(encabezado, fila), "modo": "completar"}, format="multipart")
 
     def test_completar_sin_columnas_del_alta(self):
-        # Interno: basta NOMBRE (+ lo que identifica y lo que se llena); sin CORREO/TELEFONO ni el resto
+        # Ninguna columna mínima: basta lo que identifica (aquí el DNI) y lo que se llena
         Invitado.objects.filter(pk=self.inv.pk).update(documento="12345678")
-        res = self.completar_excel(["DNI", "NOMBRE", "APELLIDO MATERNO"], ["12345678", "Ana", "Soto"])
+        res = self.completar_excel(["DNI", "APELLIDO MATERNO"], ["12345678", "Soto"])
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["completados"], [{"fila": 2, "id": self.inv.pk, "campos": ["ap_materno"]}])
-        # Sin NOMBRE, en interno, falta esa columna
-        res = self.completar_excel(["DNI", "APELLIDO MATERNO"], ["12345678", "Soto"])
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("NOMBRE", res.data["error"])
-        # Externo: ninguna columna mínima (se identifica por DNI)
-        self.client.patch("/api/configuracion/", {"modo_formulario": True}, format="json")
-        Invitado.objects.filter(pk=self.inv.pk).update(ap_materno="")
-        res = self.completar_excel(["DNI", "APELLIDO MATERNO"], ["12345678", "Soto"])
-        self.assertEqual(res.data["completados"], [{"fila": 2, "id": self.inv.pk, "campos": ["ap_materno"]}])
+
+    def test_importar_al_registrar_sin_nombre(self):
+        # NOMBRE y APELLIDO PATERNO ya no son columnas obligatorias: basta lo que exige el panel y un contacto
+        res = self.client.post("/api/invitados/importar/", {
+            "archivo": self.excel(["DNI", "APELLIDO MATERNO", "CORREO", "TELEFONO"],
+                                  ["22222222", "Soto", "x@t.com", "922222222"])}, format="multipart")
+        self.assertEqual((res.status_code, res.data["importados"]), (200, 1), res.data)
+        nuevo = Invitado.objects.get(documento="22222222")
+        self.assertEqual((nuevo.nombres, nuevo.ap_paterno), ("", ""))
+        # Una fila sin nombre ni DNI que repite el contacto de otro sin nombre: repetida por contacto
+        self.client.patch("/api/configuracion/", {"dni_obligatorio": False}, format="json")
+        res = self.client.post("/api/invitados/importar/", {"filas": [
+            {"fila": 2, "ap_materno": "Rey", "correo": "x@t.com"}]}, format="json")
+        self.assertEqual(len(res.data["omitidos"]), 1, res.data)
 
     def test_completar_reintento_json_solo_con_nombre_y_lo_que_se_llena(self):
         # Formato de lo que se llena: un DNI inválido es error de la fila (no se guarda)
@@ -2397,9 +2164,13 @@ class InvitacionBloqueadaPanelTests(TestCase):
     def test_exenciones_no_bloquean(self):
         Invitado.objects.filter(pk=self.sin_dni.pk).update(estado="rechazado")
         self.assertFalse(self.bloqueada(self.sin_dni))  # no asistirá
-        Invitado.objects.filter(pk=self.sin_dni.pk).update(estado="pendiente")
-        self.client.patch("/api/configuracion/", {"modo_formulario": True}, format="json")
-        self.assertFalse(self.bloqueada(self.sin_dni))  # registro externo, aún no responde
+        # Pendiente al que solo le falta lo que da al confirmar (nombres, apellido paterno): sin bloqueo
+        Invitado.objects.filter(pk=self.sin_dni.pk).update(estado="pendiente", documento="22222222",
+                                                           nombres="", ap_paterno="")
+        self.assertFalse(self.bloqueada(self.sin_dni))
+        # El mismo, ya confirmado: sí cuenta
+        Invitado.objects.filter(pk=self.sin_dni.pk).update(estado="confirmado")
+        self.assertTrue(self.bloqueada(self.sin_dni))
 
     def test_volver_obligatorio_un_campo_bloquea_al_instante_incluso_a_confirmados(self):
         Invitado.objects.filter(pk=self.completo.pk).update(estado="confirmado")
@@ -2415,47 +2186,116 @@ class InvitacionBloqueadaPanelTests(TestCase):
 @patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
-class InvitacionBloqueadaExternoTests(TestCase):
-    """Registro externo: el "sí" con formulario que trae lo que falta se acepta (evalúa cómo quedaría)."""
+class ReglaUnicaTests(TestCase):
+    """
+    Una sola regla: el panel exige lo de Ajustes (salvo nombres y apellido paterno) y el formulario público pide
+    lo obligatorio vacío y pregunta como opcional lo opcional vacío.
+    """
 
     def setUp(self):
         cache.clear()
-        ConfiguracionPanel.objects.create(pk=1, modo_formulario=True)
-        self.invitado = Invitado.objects.create(telefono="+51987654321", estado="confirmado")  # confirmado sin datos
-        self.base = f"/api/invitacion/{self.invitado.token}/"
-        _, auth, secret = auth_service.crear_cliente("invitacion")
+        # Solo el celular es obligatorio en el panel; correo y DNI opcionales, materno opcional (por defecto)
+        ConfiguracionPanel.objects.create(pk=1, dni_obligatorio=False, correo_obligatorio=False)
+        self.panel = APIClient()
         self.client = APIClient()
+        _, auth, secret = auth_service.crear_cliente("invitacion")
         bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
 
-    def permiso(self):
+    def registrar(self, **datos):
+        with override_settings(API_REQUIERE_TOKEN=False):
+            return self.panel.post("/api/invitados/", datos, format="json")
+
+    def permiso(self, invitado):
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(hours=2))
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        return self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO},
+        base = f"/api/invitacion/{invitado.token}/"
+        self.client.post(base + "otp/", {"canal": "whatsapp"}, format="json")
+        return self.client.post(base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO},
                                 format="json").data["token"]
 
-    def test_confirmado_sin_datos_bloqueado_hasta_completar_por_datos(self, *_):
-        self.assertTrue(self.client.get(self.base).data["bloqueada"])
-        res = APIClient().post("/api/respuestas/", {"codigo": self.invitado.token, "asistencia": "no"},
-                               format="json", HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
-        self.assertEqual(res.status_code, 409)
-        res = APIClient().post(self.base + "datos/", {
-            "nombres": "Rosa", "ap_paterno": "Díaz", "dni": "12345678", "correo": "r@c.com"},
-            format="json", HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
-        self.assertEqual((res.status_code, res.data["bloqueada"]), (200, False))
-        res = APIClient().post("/api/respuestas/", {"codigo": self.invitado.token, "asistencia": "no"},
-                               format="json", HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
-        self.assertEqual(res.status_code, 201, res.data)
+    def responder(self, invitado, **datos):
+        return APIClient().post("/api/respuestas/", {"codigo": invitado.token, **datos}, format="json",
+                                HTTP_AUTHORIZATION=f"Bearer {self.permiso(invitado)}")
 
-    def test_pendiente_si_con_los_datos_se_acepta(self, *_):
-        Invitado.objects.filter(pk=self.invitado.pk).update(estado="pendiente")
-        self.assertFalse(self.client.get(self.base).data["bloqueada"])  # exento: los da al confirmar
-        res = APIClient().post("/api/respuestas/", {
-            "codigo": self.invitado.token, "asistencia": "si", "edad": "30", "consentimiento": "on",
-            "nombres": "Rosa", "ap_paterno": "Díaz", "dni": "12345678", "correo": "r@c.com"},
-            format="json", HTTP_AUTHORIZATION=f"Bearer {self.permiso()}")
+    SI = {"asistencia": "si", "edad": "30", "consentimiento": "on"}
+
+    def test_registrado_solo_con_celular_recibe_su_invitacion_y_completa_al_confirmar(self, *_):
+        res = self.registrar(telefono="987654321")
         self.assertEqual(res.status_code, 201, res.data)
+        # Sin aviso ni bloqueo: lo que falta (nombres, apellido paterno) lo da al confirmar
+        self.assertEqual((res.data["datos_faltantes"], res.data["invitacion_bloqueada"]), ([], False))
+        inv = Invitado.objects.get(pk=res.data["id"])
+        with override_settings(API_REQUIERE_TOKEN=False), \
+                patch("api.views.enviar_invitacion_waba", return_value={"success": True}) as mock_waba:
+            res = self.panel.post("/api/invitados/enviar-masivo-waba/", {}, format="json")
+        self.assertEqual([c.kwargs["invitado"].pk for c in mock_waba.call_args_list], [inv.pk])
+        self.assertEqual(res.data["omitidos_datos_incompletos"], 0)
+        # La invitación pública: obligatorios y opcionales vacíos, y compatibilidad `modo_formulario: true`
+        publico = self.client.get(f"/api/invitacion/{inv.token}/").data
+        self.assertEqual(publico["datos_faltantes"], ["nombres", "ap_paterno"])
+        self.assertEqual(publico["datos_faltantes_si_asiste"], ["nombres", "ap_paterno"])
+        self.assertEqual(publico["datos_opcionales"], ["ap_materno", "dni", "correo"])
+        self.assertTrue(publico["modo_formulario"])
+        self.assertFalse(publico["bloqueada"])
+        # El "sí" exige nombres y apellido paterno; los opcionales no
+        res = self.responder(inv, **self.SI)
+        self.assertEqual((res.status_code, set(res.data["errores"])), (400, {"nombres", "ap_paterno"}))
+        res = self.responder(inv, **self.SI, nombres="Rosa", ap_paterno="Díaz")
+        self.assertEqual(res.status_code, 201, res.data)
+        inv.refresh_from_db()
+        self.assertEqual((inv.nombres, inv.ap_paterno, inv.documento, inv.correo), ("Rosa", "Díaz", "", ""))
+
+    def test_opcionales_se_aceptan_si_llegan_con_formato(self, *_):
+        inv = Invitado.objects.get(pk=self.registrar(telefono="987654321").data["id"])
+        res = self.responder(inv, **self.SI, nombres="Rosa", ap_paterno="Díaz", dni="123")
+        self.assertEqual((res.status_code, set(res.data["errores"])), (400, {"dni"}))  # formato
+        res = self.responder(inv, **self.SI, nombres="Rosa", ap_paterno="Díaz", dni="12345678",
+                             correo="Rosa@C.com", ap_materno="Ríos")
+        self.assertEqual(res.status_code, 201, res.data)
+        inv.refresh_from_db()
+        self.assertEqual((inv.documento, inv.correo, inv.ap_materno), ("12345678", "rosa@c.com", "Ríos"))
+        publico = self.client.get(f"/api/invitacion/{inv.token}/").data
+        self.assertEqual((publico["datos_faltantes"], publico["datos_opcionales"]), ([], []))
+
+    def test_pagina_de_datos_exige_obligatorios_y_acepta_opcionales(self, *_):
+        inv = Invitado.objects.get(pk=self.registrar(telefono="987654321").data["id"])
+        Invitado.objects.filter(pk=inv.pk).update(estado="confirmado")  # confirmado sin nombre: aviso y bloqueo
+        base = f"/api/invitacion/{inv.token}/"
+        self.assertTrue(self.client.get(base).data["bloqueada"])
+        permiso = self.permiso(inv)
+        res = APIClient().post(base + "datos/", {"dni": "12345678"}, format="json",
+                               HTTP_AUTHORIZATION=f"Bearer {permiso}")
+        self.assertEqual((res.status_code, set(res.data["errores"])), (400, {"nombres", "ap_paterno"}))
+        res = APIClient().post(base + "datos/", {"nombres": "Rosa", "ap_paterno": "Díaz", "dni": "12345678"},
+                               format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((set(res.data["completados"]), res.data["bloqueada"]),
+                         ({"nombres", "ap_paterno", "dni"}, False))
+        self.assertEqual(res.data["datos_opcionales"], ["ap_materno", "correo"])
+
+    def test_panel_exige_lo_de_ajustes_y_nunca_el_nombre(self, *_):
+        ConfiguracionPanel.objects.filter(pk=1).update(dni_obligatorio=True)
+        res = self.registrar(telefono="987654321")
+        self.assertEqual(set(res.data), {"documento"})  # obligatorio en Ajustes
+        res = self.registrar(telefono="987654321", dni="12345678")
+        self.assertEqual(res.status_code, 201, res.data)  # sin nombre ni apellido paterno
+
+    def test_pedir_datos_omite_al_pendiente_al_que_solo_le_falta_el_nombre(self, *_):
+        sin_nombre = Invitado.objects.get(pk=self.registrar(telefono="987654321").data["id"])
+        ConfiguracionPanel.objects.filter(pk=1).update(dni_obligatorio=True)  # ahora le falta también el DNI
+        otro = Invitado.objects.create(nombres="Luz", ap_paterno="Paz", telefono="+51911111111")
+        with override_settings(API_REQUIERE_TOKEN=False), \
+                patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True}):
+            res = self.panel.post("/api/invitados/pedir-datos/", {}, format="json")
+        # Los dos tienen el aviso por el DNI (no lo da al confirmar): a los dos se les pide
+        self.assertEqual({d["invitado_id"] for d in res.data["detalles"]}, {sin_nombre.pk, otro.pk})
+        Invitado.objects.filter(pk__in=[sin_nombre.pk, otro.pk]).update(documento="12345678")
+        with override_settings(API_REQUIERE_TOKEN=False), \
+                patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True}):
+            res = self.panel.post("/api/invitados/pedir-datos/", {}, format="json")
+        # Ahora al pendiente solo le falta lo que da al confirmar: no se le envía
+        self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_responder"]), (0, 1))
 
 
 class ProteccionBdProduccionTests(TestCase):
@@ -2575,7 +2415,7 @@ class ImportarExcelTests(TestCase):
         self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
         errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
         self.assertIn("repetido", errores[5]["dni"])
-        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo", "telefono"})
+        self.assertEqual(set(errores[6]), {"dni", "correo", "telefono"})  # el nombre lo completa el invitado
         self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
 
     def test_reintenta_filas_corregidas_en_json(self):

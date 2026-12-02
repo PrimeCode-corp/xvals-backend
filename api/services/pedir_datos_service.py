@@ -1,7 +1,7 @@
 """
-"Pedir datos faltantes" (`POST /api/invitados/pedir-datos/`): a los participantes a los que les falta un dato
-que hoy es obligatorio (registrados cuando no lo era) se les envía el enlace a `/i/<token>/datos`, donde lo
-completan tras verificar su código. Por cada participante sale un solo mensaje, por el canal que tenga:
+"Pedir datos faltantes" (`POST /api/invitados/pedir-datos/`): a los participantes con el aviso "Faltan datos"
+(`filtro_incompletos`) se les envía el enlace a `/i/<token>/datos`, donde lo completan tras verificar su
+código. Por cada participante sale un solo mensaje, por el canal que tenga:
 
 - `correo`: correo propio "Completa tus datos" (`emails/datos_faltantes.*`), transaccional, sin `Envio`.
 - `whatsapp`: la plantilla de invitación aprobada en Meta con el botón hacia `/i/<token>/datos` (Meta solo
@@ -9,9 +9,9 @@ completan tras verificar su código. Por cada participante sale un solo mensaje,
 
 `canal`: "auto" (defecto: correo si lo tiene, si no WhatsApp), "correo" o "whatsapp" (solo ese canal; quien no
 tiene el dato se omite). Sin `invitado_ids` van todos los incompletos con invitación vigente. Quien respondió
-que no asistirá nunca recibe nada (tampoco por `invitado_ids`): se cuenta en `omitidos_no_asistiran`. En
-registro externo (`modo_formulario`), quien aún no responde tampoco (completa sus datos al confirmar):
-`omitidos_sin_responder`. Funciona igual en registro interno, como herramienta manual del anfitrión.
+que no asistirá nunca recibe nada (tampoco por `invitado_ids`): se cuenta en `omitidos_no_asistiran`. El
+pendiente al que solo le falta lo que da al confirmar (nombres, apellido paterno) tampoco:
+`omitidos_sin_responder`.
 """
 from django.template.loader import render_to_string
 
@@ -69,11 +69,12 @@ def pedir_datos_faltantes(datos) -> dict:
     else:
         seleccion = Invitado.objects.filter(activa=True).exclude(estado=EstadoInvitado.CANCELADO)
     invitados = seleccion.filter(config.filtro_incompletos())
-    # Los exentos del panel no reciben nada (aunque vengan en `invitado_ids`) y se cuentan aparte: quien no
-    # asistirá y, en registro externo, quien aún no responde (da sus datos al confirmar)
-    con_vacios = seleccion.filter(config.filtro_vacios())
+    # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
+    # se cuenta aparte: quien no asistirá y el pendiente al que solo le falta lo que da al confirmar (nombres,
+    # apellido paterno)
+    con_vacios = seleccion.filter(config.filtro_vacios()).exclude(config.filtro_incompletos())
     no_asistiran = con_vacios.filter(config.Q_NO_ASISTIRA).count()
-    sin_responder = con_vacios.filter(estado=EstadoInvitado.PENDIENTE).count() if config.modo_formulario else 0
+    sin_responder = con_vacios.filter(estado=EstadoInvitado.PENDIENTE).count()
 
     detalles, enviados, fallidos, sin_contacto = [], 0, 0, 0
     for invitado in invitados.select_related("evento").order_by("id"):
@@ -101,7 +102,7 @@ def pedir_datos_faltantes(datos) -> dict:
         "fallidos": fallidos,
         "omitidos_sin_contacto": sin_contacto,
         "omitidos_no_asistiran": no_asistiran,  # siempre presente (0 si no hay): faltan datos, pero no asistirán
-        "omitidos_sin_responder": sin_responder,  # siempre presente: registro externo, aún no responde
+        "omitidos_sin_responder": sin_responder,  # siempre presente: pendiente, solo le falta lo que da al confirmar
         "canal": canal,
         "detalles": detalles,
     }

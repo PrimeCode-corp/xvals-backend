@@ -134,14 +134,15 @@ def datos_publicos(invitado: Invitado) -> dict:
                    "alergias": config.respuesta_activo("alergias"), "mensaje": config.respuesta_activo("mensaje")},
         # El "sí" con formulario los exige (400 en esa clave si llegan vacíos)
         "campos_obligatorios": {c: config.respuesta_obligatorio(c) for c in config.CAMPOS_RESPUESTA},
-        # Datos que la invitación no tiene y el invitado debe tener (en registro externo el formulario los pide)
+        # Datos obligatorios que la invitación no tiene: el formulario los pide (puede faltar hasta el nombre)
         "datos_faltantes": config.datos_faltantes(invitado),
-        # Lo que se le exigirá si responde "sí" en registro externo (igual a datos_faltantes salvo para quien
-        # dijo que no)
+        # Lo que se le exigirá si responde "sí" (igual a datos_faltantes salvo para quien dijo que no)
         "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
-        # Registro externo: el anfitrión registró solo el contacto y el invitado completa sus datos (puede faltar
-        # hasta el nombre). Registro interno (false): el invitado solo confirma su asistencia.
-        "modo_formulario": config.modo_formulario,
+        # Opcionales vacíos: el formulario los pregunta, sin exigirlos
+        "datos_opcionales": config.datos_opcionales(invitado),
+        # COMPATIBILIDAD: ya no hay modos; el formulario siempre pide lo que falta. El frontend anterior solo pide
+        # los datos si ve `true`. Se puede quitar cuando el frontend nuevo esté en producción.
+        "modo_formulario": True,
         **estado_bloqueo(invitado, config),
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
         # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
@@ -202,6 +203,7 @@ def datos_completos(invitado: Invitado) -> dict:
         },
         "datos_faltantes": config.datos_faltantes(invitado),
         "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
+        "datos_opcionales": config.datos_opcionales(invitado),
         **estado_bloqueo(invitado, config),  # tras completar en /datos/, la invitación sabe que ya se desbloqueó
         "respuesta": respuesta,
     }
@@ -441,7 +443,7 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         if asiste and invitado.estado == EstadoInvitado.CONFIRMADO:
             raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada."})
         # Invitación bloqueada por datos incompletos: no puede responder ("sí" ni "no"). Se evalúa sobre cómo
-        # quedaría con lo que trae esta respuesta (en registro externo el "sí" puede completarlos). Antes de
+        # quedaría con lo que trae esta respuesta (el "sí" con formulario puede completarlos). Antes de
         # guardar nada: el permiso no se consume.
         faltantes = faltantes_tras_responder(invitado, datos)
         if faltantes:

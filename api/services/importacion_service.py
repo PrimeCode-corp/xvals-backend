@@ -7,10 +7,11 @@ demás). Las que fallan vuelven con sus datos y el error por campo para corregir
 reenviarlas como JSON (`importar_filas`). Las reglas son las del registro manual (`InvitadoSerializer`)
 con la configuración del panel (`ConfiguracionPanel`):
 
-- Columnas obligatorias: las de lo que el anfitrión debe dar al registrar (registro interno: NOMBRE y los campos
-  obligatorios; con `modo_formulario`, solo CORREO o TELEFONO). Un campo inactivo se ignora aunque venga.
+- Columnas obligatorias: solo CORREO o TELEFONO (como en el panel, lo único obligatorio es un contacto; los
+  "obligatorios" de Ajustes los pide el formulario público). Un campo inactivo se ignora aunque venga.
 - Repetidos: un DNI ya registrado se omite (no se duplica ni se sobrescribe). Si la fila no trae DNI (o el
-  DNI está inactivo), se reconoce por nombres + apellido paterno + correo o celular.
+  DNI está inactivo), se reconoce por nombres + apellido paterno + correo o celular; y un invitado SIN nombre,
+  por su correo o celular (aunque la fila traiga nombre).
 """
 import unicodedata
 from io import BytesIO
@@ -19,14 +20,13 @@ from django.db import transaction
 from openpyxl import load_workbook
 
 from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
-from api.serializers import CAMPOS_CONFIGURABLES, MENSAJE_CONTACTO, InvitadoSerializer, obligatorios_segun
+from api.serializers import MENSAJE_CONTACTO, InvitadoSerializer
 from api.services.waba_service import normalizar_telefono_e164
 from api.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000
 MAX_BYTES = 5 * 1024 * 1024
 CAMPOS = ["dni", "nombres", "ap_paterno", "ap_materno", "correo", "telefono"]
-CAMPOS_FIJOS = ("nombres",)  # siempre se pide; el resto según el panel
 
 # Encabezado (sin tildes ni espacios extra, en mayúsculas) → campo
 ENCABEZADOS = {
@@ -62,7 +62,7 @@ def evento_por_defecto() -> Evento:
 
 def campos_activos(config: ConfiguracionPanel) -> list:
     """Campos de la importación/exportación que aplican con esta configuración (en el orden de COLUMNAS)."""
-    return [c for c in CAMPOS if c in CAMPOS_FIJOS or config.activo(c)]
+    return [c for c in CAMPOS if config.activo(c)]
 
 
 def _normalizar_encabezado(valor) -> str:
@@ -85,16 +85,11 @@ def _texto_celda(valor, campo: str) -> str:
 def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: bool = False) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
-    Al registrar exige las columnas de lo que el anfitrión debe dar y CORREO o TELEFONO. Para completar datos
-    (`completar`) solo exige NOMBRE en registro interno y ninguna en registro externo: el archivo puede traer
-    solo las columnas que identifican (DNI, o NOMBRE + APELLIDO PATERNO + CORREO o TELEFONO) y las que se llenan.
+    Al registrar solo exige una columna CORREO o TELEFONO. Para completar datos (`completar`) ninguna: el archivo
+    puede traer solo las columnas que identifican (DNI, o NOMBRE + APELLIDO PATERNO + CORREO o TELEFONO, o solo
+    CORREO / TELEFONO) y las que se llenan.
     """
     config = config or ConfiguracionPanel.actual()
-    # Columnas de lo que el anfitrión debe dar (`requerido_al_registrar`; ninguna con modo_formulario, donde
-    # basta CORREO o TELEFONO). Para completar datos basta con identificar a la persona.
-    requeridas = set() if config.modo_formulario else set(CAMPOS_FIJOS)
-    if not completar:
-        requeridas |= {c for c in CAMPOS_CONFIGURABLES if config.requerido_al_registrar(c)}
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -109,16 +104,13 @@ def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: b
         campo = ENCABEZADOS.get(_normalizar_encabezado(valor))
         if campo and campo not in indices:
             indices[campo] = indice
-    faltan = [COLUMNAS[CAMPOS.index(c)] for c in CAMPOS if c in requeridas and c not in indices]
     # Al registrar, cada invitado necesita correo o celular. Para completar no: el invitado ya existe (ya tiene
     # uno) y se le reconoce también por DNI; una fila que no corresponda a nadie se omite.
-    if not completar and config.contacto_por_invitado and not {"correo", "telefono"} & indices.keys():
-        faltan.append("CORREO o TELEFONO")
-    if faltan:
+    if not completar and not {"correo", "telefono"} & indices.keys():
         libro.close()
         formato = [COLUMNAS[CAMPOS.index(c)] for c in campos_activos(config)]
         raise ImportacionError(
-            f"Al archivo le faltan columnas: {', '.join(faltan)}. Usa el formato de la exportación: "
+            f"Al archivo le faltan columnas: CORREO o TELEFONO. Usa el formato de la exportación: "
             f"{', '.join(formato)}."
         )
 
@@ -150,15 +142,11 @@ def _plano(errores) -> dict:
 
 def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
     """
-    Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa los obligatorios si
-    otro campo ya falló, así que se agregan aquí para mostrar todo lo que hay que corregir de una vez.
+    Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa el contacto si otro campo ya
+    falló, así que se agrega aquí para mostrar todo lo que hay que corregir de una vez.
     """
     plano = _plano(errores)
-    for campo, mensaje in obligatorios_segun(config).items():
-        clave = "dni" if campo == "documento" else campo
-        if not datos.get(clave):
-            plano.setdefault(clave, mensaje)
-    if config.contacto_por_invitado and not (datos.get("correo") or datos.get("telefono")):
+    if not (datos.get("correo") or datos.get("telefono")):  # lo único obligatorio: correo o celular
         for campo in ("correo", "telefono"):
             plano.setdefault(campo, MENSAJE_CONTACTO)
     return plano
@@ -174,10 +162,8 @@ def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionP
     Se da una clave por cada medio que tenga (correo y celular normalizado a E.164, como se guarda): así se le
     encuentra aunque le falte justo el dato que se quiere completar.
     """
-    # Sin nombre (registro externo: lo completa el invitado) se le reconoce solo por su contacto
+    # Sin nombre (lo completa el invitado al confirmar) se le reconoce solo por su contacto
     nombre = (_normalizar(nombres), _normalizar(ap_paterno))
-    if not nombre[0] and not config.modo_formulario:
-        return set()
     claves = set()
     if config.activo("correo") and _normalizar(correo):
         claves.add(("correo", *nombre, _normalizar(correo)))
@@ -211,6 +197,13 @@ class _Registrados:
             invitado = self.por_persona.get(clave)
             # Mismo nombre y contacto pero otro DNI: es otra persona
             if invitado and not (datos["dni"] and invitado.documento and invitado.documento != datos["dni"]):
+                return invitado, "persona"
+        # Un invitado registrado SIN nombre (lo da al confirmar) coincide con la fila por su correo o celular,
+        # aunque la fila traiga nombre. Uno con otro nombre sigue siendo otra persona (su clave lleva el nombre).
+        for clave in claves_persona("", "", datos["correo"], datos["telefono"], self.config):
+            invitado = self.por_persona.get(clave)
+            if invitado and not invitado.nombres.strip() and not (
+                    datos["dni"] and invitado.documento and invitado.documento != datos["dni"]):
                 return invitado, "persona"
         return None, None
 
