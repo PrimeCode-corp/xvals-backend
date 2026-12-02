@@ -279,15 +279,16 @@ CAMPOS_OBLIGATORIOS = {
     'nombres': 'Ingresa los nombres.',
     'ap_paterno': 'Ingresa el apellido paterno.',
     'documento': 'Ingresa el DNI.',
-    'correo': 'Ingresa el correo electrónico.',
-    'telefono': 'Ingresa el celular.',
 }
+# Correo y celular son opcionales, pero el participante debe tener al menos uno (para enviarle la invitación)
+CAMPOS_CONTACTO = ('correo', 'telefono')
+MENSAJE_CONTACTO = 'Ingresa el correo o el celular (al menos uno).'
 
 
 class InvitadoSerializer(serializers.ModelSerializer):
     """
-    Invitado para el panel. Obligatorios: nombres, ap_paterno, DNI (`dni` o `documento`),
-    correo y telefono. Si el panel desactivó el DNI (`ConfiguracionPanel.solicitar_dni=False`), el DNI no
+    Invitado para el panel. Obligatorios: nombres, ap_paterno, DNI (`dni` o `documento`) y al menos uno
+    de correo o telefono (los dos son opcionales por separado; sin ninguno, el error sale en ambos). Si el panel desactivó el DNI (`ConfiguracionPanel.solicitar_dni=False`), el DNI no
     se pide, lo que llegue se ignora y `dni`/`documento`/`tipo_doc` salen en null (no se borra de la BD). `nombre_completo` y `dni` se mantienen por compatibilidad:
     al escribir `nombre_completo` (sin `nombres`) se separa en nombres y apellidos;
     `dni` equivale a `tipo_doc="DNI"` + `documento`.
@@ -416,6 +417,13 @@ class InvitadoSerializer(serializers.ModelSerializer):
                     clave = 'nombre_completo'
                     mensaje = 'Ingresa nombres y apellido paterno.'
                 errores[clave] = mensaje
+        # Al menos un medio de contacto, mirando cómo queda el registro (al editar, lo que no llega se conserva)
+        if not any(
+            str(attrs.get(c, getattr(self.instance, c, '') if self.instance else '') or '').strip()
+            for c in CAMPOS_CONTACTO
+        ):
+            for campo in CAMPOS_CONTACTO:
+                errores[campo] = MENSAJE_CONTACTO
         if errores:
             raise serializers.ValidationError(errores)
 

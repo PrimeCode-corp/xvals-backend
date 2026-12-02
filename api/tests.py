@@ -792,7 +792,7 @@ class ObligatoriosTests(TestCase):
     def test_registro_exige_campos(self):
         res = APIClient().post("/api/invitados/", {"nombres": "Ana"}, format="json")
         self.assertEqual(res.status_code, 400)
-        for campo in ("ap_paterno", "documento", "correo", "telefono"):
+        for campo in ("ap_paterno", "documento", "correo", "telefono"):  # correo/telefono: falta al menos uno
             self.assertIn(campo, res.data)
 
     def test_editar_no_deja_vaciar(self):
@@ -800,8 +800,27 @@ class ObligatoriosTests(TestCase):
                                       documento="12345678")
         res = APIClient().patch(f"/api/invitados/{inv.pk}/", {"correo": "", "dni": ""}, format="json")
         self.assertEqual(res.status_code, 400)
-        self.assertIn("correo", res.data)
+        self.assertNotIn("correo", res.data)  # le queda el celular
         self.assertIn("dni", res.data)
+
+    def test_basta_correo_o_celular(self):
+        base = {"nombres": "Ana", "ap_paterno": "Ruiz"}
+        res = APIClient().post("/api/invitados/", {**base, "dni": "11111111", "correo": "a@b.com"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = APIClient().post("/api/invitados/", {**base, "dni": "22222222", "telefono": "987654321"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = APIClient().post("/api/invitados/", {**base, "dni": "33333333", "correo": "", "telefono": ""},
+                               format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(set(res.data) & {"correo", "telefono"}, {"correo", "telefono"})
+
+        # Editar: puede vaciar uno, pero no dejar el registro sin ninguno
+        solo_correo = Invitado.objects.get(documento="11111111")
+        res = APIClient().patch(f"/api/invitados/{solo_correo.pk}/", {"correo": ""}, format="json")
+        self.assertEqual(res.status_code, 400)
+        res = APIClient().patch(f"/api/invitados/{solo_correo.pk}/", {"correo": "", "telefono": "987654322"},
+                                format="json")
+        self.assertEqual(res.status_code, 200, res.data)
 
 
 @override_settings(API_REQUIERE_TOKEN=True)
@@ -1271,7 +1290,7 @@ class ImportarExcelTests(TestCase):
         self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
         errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
         self.assertIn("repetido", errores[5]["dni"])
-        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo", "telefono"})
+        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo"})  # celular vacío: basta el correo
         self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
 
     def test_reintenta_filas_corregidas_en_json(self):
@@ -1650,7 +1669,9 @@ class EnvioMasivoTests(TestCase):
         res, ids = self.correo()
         self.assertEqual(res.status_code, 200)
         self.assertEqual(ids, {self.pendiente.id, self.confirmado.id, self.rechazado.id})
-        self.assertEqual(res.data["filtros"], {"destinatarios": "todos", "omitir_enviados": True})
+        self.assertEqual(res.data["filtros"],
+                         {"destinatarios": "todos", "omitir_enviados": True, "omitidos_sin_dato": 1})
+        self.assertEqual(res.data["omitidos_sin_dato"], 1)  # Gino no tiene correo
 
     def test_solo_pendientes(self):
         _, ids = self.correo(destinatarios="pendientes")
@@ -1680,3 +1701,21 @@ class EnvioMasivoTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list},
                          {self.pendiente.id, self.sin_correo.id})
+
+    def test_ignora_a_quien_no_tiene_el_dato_del_canal(self):
+        sin_celular = Invitado.objects.create(nombre_completo="Hugo Sincelular", correo="hugo@example.com")
+        with patch("api.views.enviar_invitacion_waba", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-waba/", {}, format="json")
+        enviados = {c.kwargs["invitado"].id for c in mock.call_args_list}
+        self.assertNotIn(sin_celular.id, enviados)
+        self.assertEqual(res.data["omitidos_sin_dato"], 1)
+        self.assertFalse(Envio.objects.filter(invitado=sin_celular).exists())  # ni un Envio fallido
+
+        # También con ids explícitos
+        _, ids = self.correo(invitado_ids=[self.pendiente.id, self.sin_correo.id])
+        self.assertEqual(ids, {self.pendiente.id})
+        with patch("api.views.enviar_invitacion_waba", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-waba/",
+                                   {"invitado_ids": [self.pendiente.id, sin_celular.id]}, format="json")
+        self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list}, {self.pendiente.id})
+        self.assertEqual(res.data["omitidos_sin_dato"], 1)

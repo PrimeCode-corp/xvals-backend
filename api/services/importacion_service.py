@@ -14,7 +14,8 @@ from django.db import transaction
 from openpyxl import load_workbook
 
 from api.models import Evento, Invitado, OrigenInvitado, dni_solicitado
-from api.serializers import CAMPOS_OBLIGATORIOS, InvitadoSerializer
+from api.serializers import CAMPOS_CONTACTO, CAMPOS_OBLIGATORIOS, MENSAJE_CONTACTO, InvitadoSerializer
+from api.services.waba_service import normalizar_telefono_e164
 from api.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000
@@ -35,8 +36,9 @@ ENCABEZADOS = {
     "TELEFONO": "telefono",
     "CELULAR": "telefono",
 }
-# Columnas que deben estar en el archivo (el apellido materno puede faltar)
-COLUMNAS_REQUERIDAS = {"dni", "nombres", "ap_paterno", "correo", "telefono"}
+# Columnas que deben estar en el archivo (el apellido materno puede faltar; de CORREO y TELEFONO basta una)
+COLUMNAS_REQUERIDAS = {"dni", "nombres", "ap_paterno"}
+COLUMNAS_CONTACTO = {"correo", "telefono"}
 
 
 class ImportacionError(Exception):
@@ -93,6 +95,8 @@ def leer_excel(contenido: bytes, solicitar_dni: bool = True) -> list:
         if campo and campo not in indices:
             indices[campo] = indice
     faltan = [COLUMNAS[CAMPOS.index(c)] for c in CAMPOS if c in requeridas and c not in indices]
+    if not COLUMNAS_CONTACTO & indices.keys():
+        faltan.append("CORREO o TELEFONO")
     if faltan:
         libro.close()
         formato = COLUMNAS if solicitar_dni else COLUMNAS[1:]
@@ -133,12 +137,19 @@ def _errores_fila(errores, datos: dict, solicitar_dni: bool = True) -> dict:
         clave = "dni" if campo == "documento" else campo
         if not datos.get(clave):
             plano.setdefault(clave, mensaje)
+    if not any(datos.get(c) for c in CAMPOS_CONTACTO):
+        for campo in CAMPOS_CONTACTO:
+            plano.setdefault(campo, MENSAJE_CONTACTO)
     return plano
 
 
-def _clave_persona(nombres, ap_paterno, correo) -> tuple:
-    """Sin DNI, un participante se reconoce por nombres + apellido paterno + correo."""
-    return tuple(" ".join(str(v or "").lower().split()) for v in (nombres, ap_paterno, correo))
+def _clave_persona(nombres, ap_paterno, correo, telefono) -> tuple:
+    """
+    Sin DNI, un participante se reconoce por nombres + apellido paterno + su contacto: el correo o,
+    si no tiene, el celular (normalizado a E.164, como se guarda).
+    """
+    contacto = correo or (normalizar_telefono_e164(telefono) if telefono else "")
+    return tuple(" ".join(str(v or "").lower().split()) for v in (nombres, ap_paterno, contacto))
 
 
 def importar_filas(filas: list, solicitar_dni: bool = None) -> dict:
@@ -156,7 +167,9 @@ def importar_filas(filas: list, solicitar_dni: bool = None) -> dict:
     if solicitar_dni:
         existentes = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
     else:
-        existentes = {_clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo")}
+        existentes = {
+            _clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo", "telefono")
+        }
     vistos = {}
     importados, omitidos, errores = [], [], []
 
@@ -169,10 +182,10 @@ def importar_filas(filas: list, solicitar_dni: bool = None) -> dict:
             campo_error = "dni"
         else:
             datos["dni"] = ""
-            clave = _clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"])
+            clave = _clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"])
             clave = clave if all(clave) else None
-            repetido = "Participante repetido (mismo nombre y correo)"
-            ya_registrado = "Ya hay un participante con este nombre y correo."
+            repetido = "Participante repetido (mismo nombre y correo o celular)"
+            ya_registrado = "Ya hay un participante con este nombre y correo o celular."
             campo_error = "general"
 
         if clave and clave in vistos:

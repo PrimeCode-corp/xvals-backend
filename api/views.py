@@ -438,6 +438,7 @@ class EnviarMasivoWABAView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": fallidos_count,
+            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
             "filtros": filtros,
             "detalles": resultados
         }, status=status.HTTP_200_OK)
@@ -482,6 +483,7 @@ class EnviarMasivoCorreoView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": len(resultados) - enviados_count,
+            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
             "filtros": filtros,
             "detalles": resultados,
         }, status=status.HTTP_200_OK)
