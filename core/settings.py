@@ -67,8 +67,12 @@ INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
 
-    # Local apps
-    'api',
+    # Apps del proyecto, en orden de dependencia (cada una solo importa de las anteriores)
+    'common',        # transversal: IP real, throttle, utilidades, salud y diagnóstico
+    'messaging',     # proveedores: Mailtrap, Meta, Prime Code
+    'security',      # usuarios del panel, clientes de la API, autenticación y permisos
+    'invitations',   # evento, invitados, invitación pública, respuestas, envíos
+    'api',           # historial de migraciones 0001–0029, raíz de URLs y tests de integración
 ]
 
 MIDDLEWARE = [
@@ -172,6 +176,9 @@ STORAGES = {
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Tests sin red: cualquier llamada HTTP real sin `patch` falla en vez de salir (core/pruebas.py)
+TEST_RUNNER = 'core.pruebas.RunnerSinRed'
+
 
 # Caché (hoy solo la usan los límites por IP de DRF).
 # Producción: FileBasedCache, compartida entre los workers de gunicorn del mismo contenedor (LocMemCache es por
@@ -247,7 +254,7 @@ AUTH_INVITACION_HORAS = int(os.getenv('AUTH_INVITACION_HORAS', '72'))
 PANEL_BASE_URL = (os.getenv('PANEL_BASE_URL') or 'http://localhost:5173').rstrip('/')
 
 # IP real del visitante: CF-Connecting-IP solo se acepta si quien se conectó a Railway está en los rangos de
-# Cloudflare (constante en api/services/ip_cliente.py). PROXIES_CONFIABLES (CIDR separados por coma, opcional)
+# Cloudflare (constante en common/services/ip_cliente.py). PROXIES_CONFIABLES (CIDR separados por coma, opcional)
 # agrega rangos, p. ej. si Cloudflare publica nuevos antes de actualizar el código.
 PROXIES_CONFIABLES = tuple(c.strip() for c in os.getenv('PROXIES_CONFIABLES', '').split(',') if c.strip())
 

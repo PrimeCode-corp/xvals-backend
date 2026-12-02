@@ -32,8 +32,8 @@ from api.models import (
     rol_usuario,
 )
 from api.services import login_service
-from api.services.invitacion_service import enmascarar_correo
-from api.services.mailtrap_service import enviar_correo_simple
+from common.services.utilidades import enmascarar_correo
+from api.services.correo_transporte import enviar_correo_simple
 
 logger = logging.getLogger(__name__)
 

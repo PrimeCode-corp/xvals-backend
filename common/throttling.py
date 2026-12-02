@@ -1,11 +1,11 @@
 from django.conf import settings
 from rest_framework.throttling import ScopedRateThrottle
 
-from api.services.ip_cliente import ip_del_cliente
+from common.services.ip_cliente import ip_del_cliente
 
 
 def ip_de_meta(meta):
-    """IP del visitante a partir de `request.META` (ver `api.services.ip_cliente`)."""
+    """IP del visitante a partir de `request.META` (ver `common.services.ip_cliente`)."""
     return ip_del_cliente(
         meta.get("REMOTE_ADDR", ""),
         meta.get("HTTP_X_FORWARDED_FOR", ""),
