@@ -23,13 +23,13 @@ def _fila(invitado) -> list:
     ]
 
 
-def excel_invitados(invitados, incluir_dni: bool = True) -> bytes:
+def excel_invitados(invitados, columnas: list = None) -> bytes:
     """
     Devuelve el .xlsx. DNI y teléfono van como texto para no perder ceros ni el '+'.
-    Con el DNI desactivado en el panel (`incluir_dni=False`) la columna DNI no sale.
+    `columnas`: las que salen (subconjunto de COLUMNAS en su orden); las de campos inactivos en el panel no.
     """
-    inicio = 0 if incluir_dni else 1
-    columnas = COLUMNAS[inicio:]
+    columnas = [c for c in COLUMNAS if c in columnas] if columnas else list(COLUMNAS)
+    indices = [COLUMNAS.index(c) for c in columnas]
     libro = Workbook()
     hoja = libro.active
     hoja.title = "Participantes"
@@ -41,7 +41,8 @@ def excel_invitados(invitados, incluir_dni: bool = True) -> bytes:
         celda.alignment = Alignment(horizontal="center", vertical="center")
 
     for invitado in invitados:
-        hoja.append(_fila(invitado)[inicio:])
+        fila = _fila(invitado)
+        hoja.append([fila[i] for i in indices])
 
     texto = [columnas.index(c) for c in ("DNI", "TELEFONO") if c in columnas]
     for fila in hoja.iter_rows(min_row=2):

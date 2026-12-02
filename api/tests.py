@@ -800,27 +800,115 @@ class ObligatoriosTests(TestCase):
                                       documento="12345678")
         res = APIClient().patch(f"/api/invitados/{inv.pk}/", {"correo": "", "dni": ""}, format="json")
         self.assertEqual(res.status_code, 400)
-        self.assertNotIn("correo", res.data)  # le queda el celular
+        self.assertIn("correo", res.data)
         self.assertIn("dni", res.data)
 
-    def test_basta_correo_o_celular(self):
-        base = {"nombres": "Ana", "ap_paterno": "Ruiz"}
-        res = APIClient().post("/api/invitados/", {**base, "dni": "11111111", "correo": "a@b.com"}, format="json")
-        self.assertEqual(res.status_code, 201, res.data)
-        res = APIClient().post("/api/invitados/", {**base, "dni": "22222222", "telefono": "987654321"}, format="json")
-        self.assertEqual(res.status_code, 201, res.data)
-        res = APIClient().post("/api/invitados/", {**base, "dni": "33333333", "correo": "", "telefono": ""},
-                               format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertEqual(set(res.data) & {"correo", "telefono"}, {"correo", "telefono"})
 
-        # Editar: puede vaciar uno, pero no dejar el registro sin ninguno
-        solo_correo = Invitado.objects.get(documento="11111111")
-        res = APIClient().patch(f"/api/invitados/{solo_correo.pk}/", {"correo": ""}, format="json")
+@override_settings(API_REQUIERE_TOKEN=False)
+class ConfiguracionCamposTests(TestCase):
+    """`/api/configuracion/`: activar y marcar como obligatorios DNI, apellido materno, correo y celular."""
+    BASE = {"nombres": "Ana", "ap_paterno": "Ruiz"}
+
+    def setUp(self):
+        self.client = APIClient()
+
+    def configurar(self, **campos):
+        res = self.client.patch("/api/configuracion/", campos, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data
+
+    def test_por_defecto(self):
+        data = self.client.get("/api/configuracion/").data
+        self.assertEqual(
+            {k: v for k, v in data.items() if k.endswith(("_activo", "_obligatorio"))},
+            {"dni_activo": True, "dni_obligatorio": True, "ap_materno_activo": True,
+             "ap_materno_obligatorio": False, "correo_activo": True, "correo_obligatorio": True,
+             "telefono_activo": True, "telefono_obligatorio": True},
+        )
+
+    def test_correo_o_celular_al_menos_uno_activo_y_obligatorio(self):
+        for invalida in (
+            {"correo_obligatorio": False, "telefono_obligatorio": False},   # los dos activos, ninguno obligatorio
+            {"correo_activo": False, "telefono_obligatorio": False},       # solo el celular activo, opcional
+            {"correo_activo": False, "telefono_activo": False},            # ninguno activo
+        ):
+            res = self.client.patch("/api/configuracion/", invalida, format="json")
+            self.assertEqual(res.status_code, 400, invalida)
+            self.assertIn("contacto", res.data)
+        # Válidas: solo celular obligatorio, solo correo obligatorio, o solo uno activo y obligatorio
+        self.configurar(correo_obligatorio=False, telefono_obligatorio=True)
+        self.configurar(correo_obligatorio=True, telefono_obligatorio=False)
+        self.configurar(telefono_activo=False)
+
+    def test_obligatorios_segun_configuracion(self):
+        self.configurar(correo_obligatorio=False, ap_materno_obligatorio=True, dni_obligatorio=False)
+        res = self.client.post("/api/invitados/", {**self.BASE, "telefono": "987654321"}, format="json")
         self.assertEqual(res.status_code, 400)
-        res = APIClient().patch(f"/api/invitados/{solo_correo.pk}/", {"correo": "", "telefono": "987654322"},
+        self.assertEqual(set(res.data), {"ap_materno"})  # DNI y correo opcionales; materno obligatorio
+        res = self.client.post("/api/invitados/", {**self.BASE, "telefono": "987654321", "ap_materno": "Soto"},
+                               format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.post("/api/invitados/", {**self.BASE, "ap_materno": "Soto"}, format="json")
+        self.assertEqual(set(res.data), {"telefono"})
+
+    def test_campo_inactivo_se_oculta_se_ignora_y_no_se_borra(self):
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", ap_materno="Soto", correo="ana@test.com",
+                                      telefono="+51987654321", documento="12345678")
+        self.configurar(correo_activo=False, ap_materno_activo=False)
+        detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
+        self.assertEqual((detalle["correo"], detalle["ap_materno"], detalle["nombre_completo"]),
+                         (None, None, "Ana Ruiz"))
+        self.assertEqual(self.client.get("/api/invitados/?search=ana@test").data, [])
+        self.assertEqual(self.client.get("/api/invitados/?search=Soto").data, [])
+        # Lo que llegue se ignora, aunque sea inválido o vacío
+        res = self.client.patch(f"/api/invitados/{inv.pk}/", {"correo": "no-es-correo", "ap_materno": ""},
                                 format="json")
         self.assertEqual(res.status_code, 200, res.data)
+        inv.refresh_from_db()
+        self.assertEqual((inv.correo, inv.ap_materno), ("ana@test.com", "Soto"))
+        # Al reactivar vuelve a verse
+        self.configurar(correo_activo=True, ap_materno_activo=True)
+        detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
+        self.assertEqual((detalle["correo"], detalle["ap_materno"]), ("ana@test.com", "Soto"))
+
+    def test_obligatorio_se_recupera_al_reactivar(self):
+        self.configurar(dni_activo=False)
+        self.assertTrue(self.client.get("/api/configuracion/").data["dni_obligatorio"])  # guardado, sin efecto
+        res = self.client.post("/api/invitados/", {**self.BASE, "correo": "a@b.com", "telefono": "987654321"},
+                               format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.configurar(dni_activo=True)
+        res = self.client.post("/api/invitados/", {**self.BASE, "correo": "c@d.com", "telefono": "987654322"},
+                               format="json")
+        self.assertIn("documento", res.data)
+
+    def test_canal_inactivo_no_se_usa_para_enviar(self):
+        from api.services.invitacion_service import datos_publicos, tiene_canal
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
+                                      telefono="+51987654321", documento="12345678")
+        self.configurar(telefono_activo=False)
+        self.assertFalse(tiene_canal(inv, Canal.WHATSAPP))
+        self.assertIsNone(datos_publicos(inv)["contacto"]["whatsapp"])
+        res = self.client.post("/api/invitados/enviar-masivo-waba/", {}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("canal", res.data)
+        res = self.client.post(f"/api/invitados/{inv.pk}/enviar-waba/", {}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(Envio.objects.exists())
+
+    def test_importar_y_exportar_segun_configuracion(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        self.configurar(telefono_activo=False, ap_materno_activo=False, dni_obligatorio=False)
+        hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/").content)).active
+        self.assertEqual([c.value for c in hoja[1]], ["DNI", "NOMBRE", "APELLIDO PATERNO", "CORREO"])
+        filas = [{"fila": 2, **self.BASE, "correo": "a@b.com", "telefono": "987654321", "ap_materno": "X"}]
+        res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
+        self.assertEqual(res.data["importados"], 1, res.data)
+        inv = Invitado.objects.get()
+        self.assertEqual((inv.telefono, inv.ap_materno), ("", ""))  # inactivos: no se guardan
+        res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
+        self.assertEqual(len(res.data["omitidos"]), 1)  # mismo nombre y correo
 
 
 @override_settings(API_REQUIERE_TOKEN=True)
@@ -1290,7 +1378,7 @@ class ImportarExcelTests(TestCase):
         self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
         errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
         self.assertIn("repetido", errores[5]["dni"])
-        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo"})  # celular vacío: basta el correo
+        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo", "telefono"})
         self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
 
     def test_reintenta_filas_corregidas_en_json(self):

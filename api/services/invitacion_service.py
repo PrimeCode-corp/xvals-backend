@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
-    dni_solicitado,
+    configuracion_panel, contacto_invitado,
 )
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
@@ -113,17 +113,21 @@ def _asistencia(invitado: Invitado):
 def datos_publicos(invitado: Invitado) -> dict:
     """Lo que se muestra antes del OTP: sin documento, contactos completos, edad ni mensaje."""
     asistencia = _asistencia(invitado)
+    config = configuracion_panel()
     return {
         "codigo": invitado.token,
         "invitado": {
             "nombres": invitado.nombres or None,
             "ap_paterno": invitado.ap_paterno or None,
-            "ap_materno": invitado.ap_materno or None,
+            # Inactivo en el panel: no se muestra (y el formulario no lo pide)
+            "ap_materno": (invitado.ap_materno or None) if config.activo("ap_materno") else None,
         },
-        "contacto": {
-            "whatsapp": enmascarar_telefono(invitado.telefono),
-            "correo": enmascarar_correo(invitado.correo),
+        "contacto": {  # null si no hay dato o el campo está inactivo en el panel
+            "whatsapp": enmascarar_telefono(contacto_invitado(invitado, Canal.WHATSAPP, config)),
+            "correo": enmascarar_correo(contacto_invitado(invitado, Canal.CORREO, config)),
         },
+        # Qué campos del formulario aplican (el apellido materno puede estar desactivado)
+        "campos": {"ap_materno": config.activo("ap_materno")},
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
         # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
         "datos_registrados": invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).exists(),
@@ -154,14 +158,15 @@ def datos_completos(invitado: Invitado) -> dict:
             "alergias": invitado.restricciones_alimentarias or None,
             "mensaje": invitado.mensaje_para_quinceanera or None,
         }
-    # Con el DNI desactivado en el panel no se muestra (sigue guardado)
-    documento = invitado.documento if dni_solicitado() else ""
+    # Los campos desactivados en el panel no se muestran (siguen guardados)
+    config = configuracion_panel()
+    documento = invitado.documento if config.activo("dni") else ""
     return {
         "datos": {
             "tipo_doc": invitado.tipo_doc if documento else None,
             "documento": documento or None,
-            "correo": invitado.correo or None,
-            "telefono": telefono_local(invitado.telefono),
+            "correo": contacto_invitado(invitado, Canal.CORREO, config) or None,
+            "telefono": telefono_local(contacto_invitado(invitado, Canal.WHATSAPP, config)),
         },
         "respuesta": respuesta,
     }
@@ -175,7 +180,8 @@ def _hash_otp(invitado_id: int, canal: str, codigo: str) -> str:
 
 
 def _destino(invitado: Invitado, canal: str) -> str:
-    return (invitado.telefono if canal == Canal.WHATSAPP else invitado.correo or "").strip()
+    """Dato del canal, o "" si no lo tiene o el campo está inactivo en el panel."""
+    return contacto_invitado(invitado, canal)
 
 
 def _enviar_codigo(invitado: Invitado, canal: str, codigo: str, expira) -> dict:
@@ -452,8 +458,8 @@ AVISO_SIN_PASES_EXTRA = "Tu invitación es personal y válida solo para ti: no i
 
 
 def tiene_canal(invitado: Invitado, canal: str) -> bool:
-    dato = invitado.telefono if canal == Canal.WHATSAPP else invitado.correo
-    return bool((dato or "").strip())
+    """Tiene el dato y el campo está activo en el panel (un canal inactivo no se usa para escribirle)."""
+    return bool(contacto_invitado(invitado, canal))
 
 
 def canales_para_invitado(invitado: Invitado, elegido: str = None, verificado_por: str = None) -> list:

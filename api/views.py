@@ -19,8 +19,9 @@ from datetime import datetime
 
 from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
-    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel, dni_solicitado,
+    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel,
 )
+from api.services.envio_masivo_service import CANAL_INACTIVO
 from api.serializers import (
     ConfiguracionWABASerializer, InvitadoSerializer, EnvioSerializer,
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
@@ -195,25 +196,26 @@ class WABATestConnectionView(APIView):
         return Response(resultado, status=status.HTTP_200_OK if resultado["success"] else status.HTTP_400_BAD_REQUEST)
 
 
-def _filtrar_invitados(queryset, search: str, solicitar_dni: bool = True):
+def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None):
+    """Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene)."""
     if search:
-        filtro = (
-            Q(nombre_busqueda__icontains=search) |
-            Q(telefono__icontains=search) |
-            Q(correo__icontains=search)
-        )
-        if solicitar_dni:  # con el DNI oculto, buscar por él revelaría quién lo tiene
-            filtro |= Q(documento__icontains=search)
-        queryset = queryset.annotate(
-            nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
-        ).filter(filtro)
+        config = config or ConfiguracionPanel.actual()
+        partes = ['nombres', Value(' '), 'ap_paterno']
+        if config.activo('ap_materno'):
+            partes += [Value(' '), 'ap_materno']
+        filtro = Q(nombre_busqueda__icontains=search)
+        for campo, columna in (('telefono', 'telefono'), ('correo', 'correo'), ('dni', 'documento')):
+            if config.activo(campo):
+                filtro |= Q(**{f'{columna}__icontains': search})
+        queryset = queryset.annotate(nombre_busqueda=Concat(*partes)).filter(filtro)
     return queryset
 
 
 class ConfiguracionPanelView(APIView):
     """
-    `GET/PATCH /api/configuracion/`: opciones del registro de participantes (`solicitar_dni`).
-    Desactivar el DNI no borra los ya guardados: dejan de pedirse y mostrarse hasta reactivarlo.
+    `GET/PATCH /api/configuracion/`: campos del participante (DNI, apellido materno, correo, celular), cada uno
+    `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
+    `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
     """
     def get(self, request):
         return Response(ConfiguracionPanelSerializer(ConfiguracionPanel.actual()).data)
@@ -233,10 +235,12 @@ class ExportarInvitadosExcelView(APIView):
 
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        solicitar_dni = dni_solicitado()
+        config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
-            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, solicitar_dni)
-        contenido = exportacion_service.excel_invitados(queryset, incluir_dni=solicitar_dni)
+            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config)
+        columnas = [exportacion_service.COLUMNAS[importacion_service.CAMPOS.index(c)]
+                    for c in importacion_service.campos_activos(config)]
+        contenido = exportacion_service.excel_invitados(queryset, columnas)
         nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
         respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
         respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
@@ -254,16 +258,16 @@ class ImportarInvitadosExcelView(APIView):
 
     def post(self, request):
         try:
-            solicitar_dni = dni_solicitado()
+            config = ConfiguracionPanel.actual()
             archivo = request.FILES.get('archivo')
             if archivo:
-                filas = importacion_service.leer_excel(archivo.read(), solicitar_dni)
+                filas = importacion_service.leer_excel(archivo.read(), config)
             else:
                 filas = request.data.get('filas')
                 if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
                     return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
                                     status=status.HTTP_400_BAD_REQUEST)
-            return Response(importacion_service.importar_filas(filas, solicitar_dni))
+            return Response(importacion_service.importar_filas(filas, config))
         except importacion_service.ImportacionError as e:
             return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -274,11 +278,11 @@ class InvitadoListCreateView(APIView):
     """
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        solicitar_dni = dni_solicitado()
+        config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
             Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
-            search, solicitar_dni)
-        serializer = InvitadoSerializer(queryset, many=True, context={"solicitar_dni": solicitar_dni})
+            search, config)
+        serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
         return Response(serializer.data)
 
     def post(self, request):
@@ -334,11 +338,16 @@ class InvitadoByTokenView(APIView):
     def get(self, request, token):
         invitado = get_object_or_404(Invitado, token=token)
         evento = invitado.evento
-        solicitar_dni = dni_solicitado()
+        config = ConfiguracionPanel.actual()
+        solicitar_dni = config.activo("dni")
+        nombre = invitado.nombre_completo if config.activo("ap_materno") else \
+            " ".join(p for p in (invitado.nombres, invitado.ap_paterno) if p)
         return Response({
             "id": invitado.id,
-            "nombre_completo": invitado.nombre_completo,
-            "telefono": invitado.telefono,
+            "nombre_completo": nombre,
+            "telefono": invitado.telefono if config.activo("telefono") else None,
+            # Campos activos en el panel (el formulario oculta los demás)
+            "configuracion": ConfiguracionPanelSerializer(config).data,
             "pases_asignados": invitado.pases_asignados,  # pases extra
             "pases_totales": invitado.pases_totales,
             "pases_confirmados": invitado.pases_confirmados,
@@ -353,7 +362,7 @@ class InvitadoByTokenView(APIView):
             "restricciones_alimentarias": invitado.restricciones_alimentarias,
             "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
             "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
-                                           context={"solicitar_dni": solicitar_dni}).data,
+                                           context={"config": config}).data,
             "evento": {
                 "nombre_quinceanera": evento.nombre_quinceanera if evento else "Amanda Claribel",
                 "fecha": evento.fecha if evento else None,
@@ -392,6 +401,9 @@ class EnviarInvitacionWABAView(APIView):
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         use_text_fallback = request.data.get('use_text_fallback', False)
+        if not ConfiguracionPanel.actual().canal_activo(Canal.WHATSAPP):
+            return Response({"success": False, "error": CANAL_INACTIVO[Canal.WHATSAPP]},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         resultado = enviar_invitacion_waba(
             invitado=invitado,
@@ -450,6 +462,9 @@ class EnviarInvitacionCorreoView(APIView):
     """
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
+        if not ConfiguracionPanel.actual().canal_activo(Canal.CORREO):
+            return Response({"success": False, "error": CANAL_INACTIVO[Canal.CORREO]},
+                            status=status.HTTP_400_BAD_REQUEST)
         resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)

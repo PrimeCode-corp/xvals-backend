@@ -145,13 +145,27 @@ class ConfiguracionCorreo(models.Model):
 
 class ConfiguracionPanel(models.Model):
     """
-    Opciones del registro de participantes que el anfitrión decide desde el panel (fila única, pk=1).
-    `solicitar_dni=False`: el DNI deja de pedirse, mostrarse, exportarse y buscarse, pero los ya guardados
-    se conservan en la BD y reaparecen al volver a activarlo.
+    Campos del participante que el anfitrión activa y marca como obligatorios desde el panel (fila única, pk=1).
+
+    - `<campo>_activo=False`: el campo deja de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que
+      llegue se ignora; lo ya guardado se conserva en la BD y reaparece al reactivarlo. Un correo o celular
+      inactivo tampoco se usa para escribirle al invitado (invitación, código, confirmación).
+    - `<campo>_obligatorio=True`: se exige al registrar y no se puede vaciar al editar. Sin `activo` no aplica.
+    - Correo y celular: al menos uno debe estar activo **y** ser obligatorio (siempre hay un medio de contacto).
     """
-    solicitar_dni = models.BooleanField(
-        default=True, help_text="Pedir y mostrar el DNI del participante (False = oculto; no se borra)"
+    CAMPOS = ("dni", "ap_materno", "correo", "telefono")
+    CAMPO_DE_CANAL = {"whatsapp": "telefono", "correo": "correo"}
+
+    dni_activo = models.BooleanField(default=True)
+    dni_obligatorio = models.BooleanField(default=True)
+    ap_materno_activo = models.BooleanField(default=True)
+    ap_materno_obligatorio = models.BooleanField(
+        default=False, help_text="Si no es obligatorio, el invitado lo completa en la invitación"
     )
+    correo_activo = models.BooleanField(default=True)
+    correo_obligatorio = models.BooleanField(default=True)
+    telefono_activo = models.BooleanField(default=True)
+    telefono_obligatorio = models.BooleanField(default=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -160,17 +174,50 @@ class ConfiguracionPanel(models.Model):
         verbose_name_plural = "Configuración del panel"
 
     def __str__(self):
-        return f"Configuración del panel (DNI {'activo' if self.solicitar_dni else 'oculto'})"
+        return "Configuración del panel"
 
     @classmethod
     def actual(cls) -> "ConfiguracionPanel":
         """La fila única; sin guardar nada si aún no existe (valores por defecto)."""
         return cls.objects.filter(pk=1).first() or cls(pk=1)
 
+    def activo(self, campo: str) -> bool:
+        return getattr(self, f"{campo}_activo")
+
+    def obligatorio(self, campo: str) -> bool:
+        return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
+
+    def canal_activo(self, canal: str) -> bool:
+        return self.activo(self.CAMPO_DE_CANAL[canal])
+
+    @property
+    def solicitar_dni(self) -> bool:
+        """Compatibilidad con la primera versión (un solo interruptor del DNI)."""
+        return self.dni_activo
+
+    def errores(self) -> dict:
+        """Reglas de la configuración: al menos un medio de contacto activo y obligatorio."""
+        if not (self.obligatorio("correo") or self.obligatorio("telefono")):
+            return {"contacto": "El correo o el celular (al menos uno) debe estar activo y ser obligatorio."}
+        return {}
+
+
+def configuracion_panel() -> ConfiguracionPanel:
+    return ConfiguracionPanel.actual()
+
 
 def dni_solicitado() -> bool:
-    """¿El panel pide y muestra el DNI? (`ConfiguracionPanel.solicitar_dni`, True por defecto)."""
-    return ConfiguracionPanel.actual().solicitar_dni
+    """¿El DNI está activo en el panel? (True por defecto)."""
+    return ConfiguracionPanel.actual().dni_activo
+
+
+def contacto_invitado(invitado, canal: str, config: "ConfiguracionPanel" = None) -> str:
+    """Celular (whatsapp) o correo del invitado, o "" si no lo tiene o ese campo está inactivo en el panel."""
+    config = config or ConfiguracionPanel.actual()
+    if not config.canal_activo(canal):
+        return ""
+    dato = invitado.telefono if canal == "whatsapp" else invitado.correo
+    return (dato or "").strip()
 
 
 class Evento(models.Model):

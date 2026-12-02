@@ -4,8 +4,13 @@ Importación de participantes desde Excel (.xlsx) con el mismo formato que la ex
 
 Las filas válidas se registran de inmediato (cada una por separado: una fila con error no frena a las
 demás). Las que fallan vuelven con sus datos y el error por campo para corregirlas en el panel y
-reenviarlas como JSON (`importar_filas`). Las reglas son las del registro manual (`InvitadoSerializer`);
-el apellido materno es opcional. Un DNI que ya está registrado se omite (no se duplica ni se sobrescribe).
+reenviarlas como JSON (`importar_filas`). Las reglas son las del registro manual (`InvitadoSerializer`)
+con la configuración del panel (`ConfiguracionPanel`):
+
+- NOMBRE y APELLIDO PATERNO siempre son columnas obligatorias; DNI, APELLIDO MATERNO, CORREO y TELEFONO
+  lo son solo si el panel marca ese campo como obligatorio. Un campo inactivo se ignora aunque venga.
+- Repetidos: un DNI ya registrado se omite (no se duplica ni se sobrescribe). Si la fila no trae DNI (o el
+  DNI está inactivo), se reconoce por nombres + apellido paterno + correo (o celular si no hay correo).
 """
 import unicodedata
 from io import BytesIO
@@ -13,14 +18,15 @@ from io import BytesIO
 from django.db import transaction
 from openpyxl import load_workbook
 
-from api.models import Evento, Invitado, OrigenInvitado, dni_solicitado
-from api.serializers import CAMPOS_CONTACTO, CAMPOS_OBLIGATORIOS, MENSAJE_CONTACTO, InvitadoSerializer
+from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
+from api.serializers import CAMPOS_CONFIGURABLES, InvitadoSerializer, obligatorios_segun
 from api.services.waba_service import normalizar_telefono_e164
 from api.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000
 MAX_BYTES = 5 * 1024 * 1024
 CAMPOS = ["dni", "nombres", "ap_paterno", "ap_materno", "correo", "telefono"]
+CAMPOS_FIJOS = ("nombres", "ap_paterno")  # siempre se piden
 
 # Encabezado (sin tildes ni espacios extra, en mayúsculas) → campo
 ENCABEZADOS = {
@@ -36,9 +42,6 @@ ENCABEZADOS = {
     "TELEFONO": "telefono",
     "CELULAR": "telefono",
 }
-# Columnas que deben estar en el archivo (el apellido materno puede faltar; de CORREO y TELEFONO basta una)
-COLUMNAS_REQUERIDAS = {"dni", "nombres", "ap_paterno"}
-COLUMNAS_CONTACTO = {"correo", "telefono"}
 
 
 class ImportacionError(Exception):
@@ -55,6 +58,11 @@ def evento_por_defecto() -> Evento:
     if not evento:
         evento = Evento.objects.create(slug="xv-amanda", nombre_quinceanera="Amanda", lugar_nombre="Local Principal")
     return evento
+
+
+def campos_activos(config: ConfiguracionPanel) -> list:
+    """Campos de la importación/exportación que aplican con esta configuración (en el orden de COLUMNAS)."""
+    return [c for c in CAMPOS if c in CAMPOS_FIJOS or config.activo(c)]
 
 
 def _normalizar_encabezado(valor) -> str:
@@ -74,12 +82,13 @@ def _texto_celda(valor, campo: str) -> str:
     return texto
 
 
-def leer_excel(contenido: bytes, solicitar_dni: bool = True) -> list:
+def leer_excel(contenido: bytes, config: ConfiguracionPanel = None) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
-    Con el DNI desactivado en el panel la columna DNI no es obligatoria.
+    Exige las columnas de los campos obligatorios según el panel.
     """
-    requeridas = COLUMNAS_REQUERIDAS if solicitar_dni else COLUMNAS_REQUERIDAS - {"dni"}
+    config = config or ConfiguracionPanel.actual()
+    requeridas = set(CAMPOS_FIJOS) | {c for c in CAMPOS_CONFIGURABLES if config.obligatorio(c)}
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -95,11 +104,9 @@ def leer_excel(contenido: bytes, solicitar_dni: bool = True) -> list:
         if campo and campo not in indices:
             indices[campo] = indice
     faltan = [COLUMNAS[CAMPOS.index(c)] for c in CAMPOS if c in requeridas and c not in indices]
-    if not COLUMNAS_CONTACTO & indices.keys():
-        faltan.append("CORREO o TELEFONO")
     if faltan:
         libro.close()
-        formato = COLUMNAS if solicitar_dni else COLUMNAS[1:]
+        formato = [COLUMNAS[CAMPOS.index(c)] for c in campos_activos(config)]
         raise ImportacionError(
             f"Al archivo le faltan columnas: {', '.join(faltan)}. Usa el formato de la exportación: "
             f"{', '.join(formato)}."
@@ -122,7 +129,7 @@ def leer_excel(contenido: bytes, solicitar_dni: bool = True) -> list:
     return resultado
 
 
-def _errores_fila(errores, datos: dict, solicitar_dni: bool = True) -> dict:
+def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
     """
     Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa los obligatorios si
     otro campo ya falló, así que se agregan aquí para mostrar todo lo que hay que corregir de una vez.
@@ -131,15 +138,10 @@ def _errores_fila(errores, datos: dict, solicitar_dni: bool = True) -> dict:
     for campo, mensajes in errores.items():
         mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
         plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
-    for campo, mensaje in CAMPOS_OBLIGATORIOS.items():
-        if campo == "documento" and not solicitar_dni:
-            continue
+    for campo, mensaje in obligatorios_segun(config).items():
         clave = "dni" if campo == "documento" else campo
         if not datos.get(clave):
             plano.setdefault(clave, mensaje)
-    if not any(datos.get(c) for c in CAMPOS_CONTACTO):
-        for campo in CAMPOS_CONTACTO:
-            plano.setdefault(campo, MENSAJE_CONTACTO)
     return plano
 
 
@@ -152,60 +154,65 @@ def _clave_persona(nombres, ap_paterno, correo, telefono) -> tuple:
     return tuple(" ".join(str(v or "").lower().split()) for v in (nombres, ap_paterno, contacto))
 
 
-def importar_filas(filas: list, solicitar_dni: bool = None) -> dict:
+def importar_filas(filas: list, config: ConfiguracionPanel = None) -> dict:
     """
     Registra cada fila con las reglas del panel. Devuelve el resumen:
     `{total, importados, omitidos: [{fila, datos, motivo}], errores: [{fila, datos, errores: {campo: msg}}]}`.
-    Con el DNI activo, un DNI ya registrado se omite. Con el DNI desactivado en el panel, el DNI de la fila
-    se ignora y se omite quien ya esté registrado con los mismos nombres, apellido paterno y correo.
     """
     if len(filas) > MAX_FILAS:
         raise ImportacionError(f"Se pueden importar hasta {MAX_FILAS} participantes por vez.")
-    if solicitar_dni is None:
-        solicitar_dni = dni_solicitado()
+    config = config or ConfiguracionPanel.actual()
+    activos = campos_activos(config)
     evento = evento_por_defecto()
-    if solicitar_dni:
-        existentes = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
-    else:
-        existentes = {
-            _clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo", "telefono")
-        }
+
+    def clave_persona(nombres, ap_paterno, correo, telefono):
+        clave = _clave_persona(nombres, ap_paterno,
+                               correo if config.activo("correo") else "",
+                               telefono if config.activo("telefono") else "")
+        return clave if all(clave) else None
+
+    dnis = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
+    personas = {clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo", "telefono")}
     vistos = {}
     importados, omitidos, errores = [], [], []
 
     for posicion, fila in enumerate(filas, start=1):
         numero = fila.get("fila") or posicion
-        datos = {c: str(fila.get(c) or "").strip() for c in CAMPOS}
-        if solicitar_dni:
-            clave = datos["dni"]
-            repetido, ya_registrado = "DNI repetido", "Ya hay un participante con este DNI."
-            campo_error = "dni"
+        # Los campos inactivos en el panel se ignoran aunque vengan en el archivo
+        datos = {c: (str(fila.get(c) or "").strip() if c in activos else "") for c in CAMPOS}
+        if datos["dni"]:
+            clave, registrados = ("dni", datos["dni"]), dnis
+            campo_error, repetido = "dni", "DNI repetido"
+            ya_registrado = "Ya hay un participante con este DNI."
         else:
-            datos["dni"] = ""
-            clave = _clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"])
-            clave = clave if all(clave) else None
-            repetido = "Participante repetido (mismo nombre y correo o celular)"
+            persona = clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"])
+            clave, registrados = (("persona", persona) if persona else None), personas
+            campo_error, repetido = "general", "Participante repetido (mismo nombre y correo o celular)"
             ya_registrado = "Ya hay un participante con este nombre y correo o celular."
-            campo_error = "general"
 
         if clave and clave in vistos:
             errores.append({"fila": numero, "datos": datos,
                             "errores": {campo_error: f"{repetido} en la fila {vistos[clave]} del archivo."}})
             continue
-        if clave and clave in existentes:
+        if clave and clave[1] in registrados:
             omitidos.append({"fila": numero, "datos": datos, "motivo": ya_registrado})
             continue
 
-        serializer = InvitadoSerializer(data=datos, context={"solicitar_dni": solicitar_dni})
+        envio = {c: v for c, v in datos.items() if c in activos}
+        serializer = InvitadoSerializer(data=envio, context={"config": config})
         if not serializer.is_valid():
             errores.append({"fila": numero, "datos": datos,
-                            "errores": _errores_fila(serializer.errors, datos, solicitar_dni)})
+                            "errores": _errores_fila(serializer.errors, datos, config)})
             continue
         with transaction.atomic():
             invitado = serializer.save(evento=evento, origen=OrigenInvitado.IMPORTACION)
         if clave:
             vistos[clave] = numero
-            existentes.add(clave)
+        if invitado.documento:
+            dnis.add(invitado.documento)
+        persona = clave_persona(invitado.nombres, invitado.ap_paterno, invitado.correo, invitado.telefono)
+        if persona:
+            personas.add(persona)
         importados.append(invitado.id)
 
     return {
