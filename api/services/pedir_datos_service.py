@@ -10,8 +10,8 @@ código. Por cada participante sale un solo mensaje, por el canal que tenga:
 `canal`: "auto" (defecto: correo si lo tiene, si no WhatsApp), "correo" o "whatsapp" (solo ese canal; quien no
 tiene el dato se omite). Sin `invitado_ids` van todos los incompletos con invitación vigente. Quien respondió
 que no asistirá nunca recibe nada (tampoco por `invitado_ids`): se cuenta en `omitidos_no_asistiran`. El
-pendiente al que solo le falta lo que da al confirmar (nombres, apellido paterno) tampoco:
-`omitidos_sin_responder`.
+pendiente tampoco (`Q_SIN_AVISO`: todo lo vacío se le pide al confirmar): `omitidos_sin_responder`. Solo se
+envía a confirmados con algún obligatorio vacío.
 """
 from django.template.loader import render_to_string
 
@@ -70,8 +70,7 @@ def pedir_datos_faltantes(datos) -> dict:
         seleccion = Invitado.objects.filter(activa=True).exclude(estado=EstadoInvitado.CANCELADO)
     invitados = seleccion.filter(config.filtro_incompletos())
     # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
-    # se cuenta aparte: quien no asistirá y el pendiente al que solo le falta lo que da al confirmar (nombres,
-    # apellido paterno)
+    # se cuenta aparte: quien no asistirá y el pendiente (todo lo vacío se le pide al confirmar)
     con_vacios = seleccion.filter(config.filtro_vacios()).exclude(config.filtro_incompletos())
     no_asistiran = con_vacios.filter(config.Q_NO_ASISTIRA).count()
     sin_responder = con_vacios.filter(estado=EstadoInvitado.PENDIENTE).count()
@@ -102,7 +101,7 @@ def pedir_datos_faltantes(datos) -> dict:
         "fallidos": fallidos,
         "omitidos_sin_contacto": sin_contacto,
         "omitidos_no_asistiran": no_asistiran,  # siempre presente (0 si no hay): faltan datos, pero no asistirán
-        "omitidos_sin_responder": sin_responder,  # siempre presente: pendiente, solo le falta lo que da al confirmar
+        "omitidos_sin_responder": sin_responder,  # siempre presente: pendiente con vacíos (los da al confirmar)
         "canal": canal,
         "detalles": detalles,
     }

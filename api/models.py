@@ -413,6 +413,13 @@ class Invitado(models.Model):
     respondido_en = models.DateTimeField(null=True, blank=True)
     # Medio que el invitado eligió para que le escribamos (la última `canal_confirmacion` manda)
     canal_preferido = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
+    # La respuesta que cuenta (el historial es la fuente de verdad). Vacía = sin responder o limpiada en el panel.
+    # Los campos de respuesta de arriba se recalculan desde ella (`respuestas_service.aplicar_respuesta_vigente`)
+    respuesta_vigente = models.ForeignKey("RespuestaInvitado", on_delete=models.SET_NULL, null=True, blank=True,
+                                          related_name="+")
+    # Último cambio de la vigente desde el panel (limpiar / revertir / restaurar): los permisos del OTP emitidos
+    # antes ya no sirven
+    respuesta_cambiada_en = models.DateTimeField(null=True, blank=True)
 
     # El consentimiento (Ley 29733) y los datos del tutor están en `Tutor` (1 a 1: `invitado.tutor`)
 
@@ -676,7 +683,10 @@ class Asistencia(models.TextChoices):
 
 class RespuestaInvitado(models.Model):
     """
-    Historial de respuestas desde la invitación pública (no se sobrescribe; la última es la vigente).
+    Historial de respuestas desde la invitación pública: nada se borra ni se sobrescribe, y cada fila basta sola
+    para restaurarla (el "sí" sin formulario copia los datos que reutiliza). La que cuenta es la que apunta
+    `Invitado.respuesta_vigente` (`respuestas_service`), no necesariamente la más reciente: el panel puede
+    limpiarla, revertirla a la anterior o restaurar cualquiera.
     Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha.
     """
     invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="respuestas")
@@ -700,4 +710,4 @@ class RespuestaInvitado(models.Model):
 
     class Meta:
         db_table = "respuesta_invitado"
-        ordering = ["-creado_en"]
+        ordering = ["-creado_en", "-id"]

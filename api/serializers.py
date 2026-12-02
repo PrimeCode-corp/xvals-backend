@@ -5,7 +5,7 @@ from rest_framework import serializers
 from api.models import (
     ConfiguracionWABA, ConfiguracionCorreo, Evento, Invitado, Envio, Pase, MensajeChat,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
-    Tutor, ConfiguracionPanel,
+    Tutor, ConfiguracionPanel, RespuestaInvitado,
     separar_nombre_completo, contacto_invitado,
 )
 from api.services.waba_service import normalizar_telefono_e164
@@ -352,6 +352,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
     ultima_respuesta = serializers.SerializerMethodField(read_only=True)
     datos_faltantes = serializers.SerializerMethodField(read_only=True)
     invitacion_bloqueada = serializers.SerializerMethodField(read_only=True)
+    # Historial de respuestas (`respuestas_service`): la vigente, si "Revertir" tiene a dónde volver y cuántas hay
+    respuesta_vigente_id = serializers.IntegerField(read_only=True)
+    puede_revertir = serializers.SerializerMethodField(read_only=True)
+    total_respuestas = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -383,6 +387,9 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'ultima_respuesta',
             'datos_faltantes',
             'invitacion_bloqueada',
+            'respuesta_vigente_id',
+            'puede_revertir',
+            'total_respuestas',
             'tutor',
             'activa',
             'vence',
@@ -425,13 +432,24 @@ class InvitadoSerializer(serializers.ModelSerializer):
         """Con el aviso "Faltan datos", su enlace solo sirve para completar datos (no responde ni se le envía)."""
         return config_de(self).invitacion_bloqueada(obj)
 
+    def get_puede_revertir(self, obj):
+        from api.services.respuestas_service import anterior_para_revertir
+        return anterior_para_revertir(obj) is not None
+
+    def get_total_respuestas(self, obj):
+        return len(obj.respuestas.all())  # usa el prefetch de la lista
+
     def get_ultima_respuesta(self, obj):
-        """Última respuesta desde la invitación pública: canal verificado, canal elegido y si salió la confirmación."""
-        respuestas = list(obj.respuestas.all())  # ordenadas por -creado_en (prefetch en la lista)
-        if not respuestas:
+        """
+        Respuesta VIGENTE desde la invitación pública (`respuesta_vigente`, no necesariamente la más reciente):
+        canal verificado, canal elegido y si salió la confirmación. Null sin vigente (p. ej. limpiada).
+        """
+        r = next((x for x in obj.respuestas.all() if x.id == obj.respuesta_vigente_id), None) \
+            if obj.respuesta_vigente_id else None  # usa el prefetch de la lista
+        if not r:
             return None
-        r = respuestas[0]
         return {
+            "id": r.id,
             "asistencia": r.asistencia,
             "verificado_por": r.verificado_por,
             "canal_confirmacion": r.canal_confirmacion,
@@ -537,6 +555,31 @@ class InvitadoSerializer(serializers.ModelSerializer):
                 "enviado_en": envio.enviado_en,
             }
         return None
+
+
+class RespuestaHistorialSerializer(serializers.ModelSerializer):
+    """
+    Una respuesta del historial del invitado (`GET /api/invitados/<id>/respuestas/`). `vigente`: es la que cuenta.
+    Alergias / mensaje inactivos en Ajustes salen en null, como en el resto del panel.
+    """
+    vigente = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RespuestaInvitado
+        fields = ['id', 'asistencia', 'edad', 'alergias', 'mensaje', 'consentimiento', 'tutor_parentesco',
+                  'tutor_nombre', 'tutor_dni', 'verificado_por', 'canal_confirmacion', 'confirmacion_enviada',
+                  'creado_en', 'vigente']
+
+    def get_vigente(self, obj):
+        return obj.id == self.context.get("vigente_id")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        config = config_de(self)
+        for campo in ConfiguracionPanel.CAMPOS_RESPUESTA:
+            if not config.respuesta_activo(campo):
+                data[campo] = None
+        return data
 
 
 class EnvioSerializer(serializers.ModelSerializer):
@@ -767,7 +810,10 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
         if not attrs["edad"] and not attrs["consentimiento"]:
             # "Sí" sin formulario (p. ej. "¡Sí podré asistir!" tras un "no"): se reutilizan los datos de su última
             # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
-            anterior = invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).first()
+            # La que define `datos_registrados`: el último "sí" con edad hasta la vigente (ninguna si se limpió).
+            # La fila nueva copia sus datos, así basta sola para restaurarla desde el historial.
+            from api.services.respuestas_service import confirmacion_reutilizable
+            anterior = confirmacion_reutilizable(invitado)
             if anterior:
                 datos = {**datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal),
                          **self._completar(attrs, exigir=False)}
