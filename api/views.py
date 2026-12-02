@@ -312,7 +312,8 @@ class InvitadoByTokenView(APIView):
             "id": invitado.id,
             "nombre_completo": invitado.nombre_completo,
             "telefono": invitado.telefono,
-            "pases_asignados": invitado.pases_asignados,
+            "pases_asignados": invitado.pases_asignados,  # pases extra
+            "pases_totales": invitado.pases_totales,
             "pases_confirmados": invitado.pases_confirmados,
             "estado": invitado.estado,
             "token": invitado.token,
@@ -484,7 +485,7 @@ class ChatAssistantView(APIView):
 
         # Datos en tiempo real
         total_inv = Invitado.objects.count()
-        total_pases = sum(i.pases_asignados for i in Invitado.objects.all())
+        total_pases = sum(i.pases_totales for i in Invitado.objects.all())
         confirmados = Invitado.objects.filter(estado=EstadoInvitado.CONFIRMADO).count()
         pases_confirmados = sum(i.pases_confirmados for i in Invitado.objects.all())
         pendientes = Invitado.objects.filter(estado=EstadoInvitado.PENDIENTE).count()
@@ -610,7 +611,7 @@ class SimularRespuestaInvitadoView(APIView):
         if any(w in txt_lower for w in ["confirmo", "asistire", "asistiré", "si voy", "sí voy"]):
             invitado.estado = EstadoInvitado.CONFIRMADO
             if invitado.pases_confirmados == 0:
-                invitado.pases_confirmados = invitado.pases_asignados
+                invitado.pases_confirmados = invitado.pases_totales
             invitado.save()
 
         return Response(MensajeChatSerializer(msg).data, status=status.HTTP_201_CREATED)

@@ -15,8 +15,8 @@ class ConfirmacionInvitadoTests(TestCase):
         self.client = APIClient()
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
         self.invitado = Invitado.objects.create(
-            evento=self.evento, nombre_completo="Juan Perez", pases_asignados=3, documento="12345678"
-        )
+            evento=self.evento, nombre_completo="Juan Perez", pases_asignados=2, documento="12345678"
+        )  # 2 extra = 3 en total
         self.url = f"/api/invitados/token/{self.invitado.token}/"
 
     def payload(self, **extra):
@@ -89,8 +89,36 @@ class ConfirmacionInvitadoTests(TestCase):
         self.assertEqual((pasaporte.tipo_doc, pasaporte.documento), ("Pasaporte", "PE1234567"))
 
     def test_no_excede_pases_asignados(self):
-        res = self.client.post(self.url, self.payload(pases_confirmados=5), format="json")
+        res = self.client.post(self.url, self.payload(pases_confirmados=4), format="json")
         self.assertEqual(res.status_code, 400)
+        res = self.client.post(self.url, self.payload(pases_confirmados=3), format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_sin_pases_extra_el_registro_ya_da_un_pase(self):
+        inv = Invitado.objects.create(evento=self.evento, nombre_completo="Solo Uno", documento="11112222")
+        self.assertEqual((inv.pases_asignados, inv.pases_totales), (0, 1))
+        url = f"/api/invitados/token/{inv.token}/"
+        sin_pases = self.payload(acompanantes=[])
+        sin_pases.pop("pases_confirmados")
+        res = self.client.post(url, sin_pases, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["pases_confirmados"], 1)
+        res = self.client.post(url, self.payload(pases_confirmados=2), format="json")
+        self.assertEqual(res.status_code, 400)
+
+    def test_panel_pases_extra(self):
+        datos = {"nombres": "Rosa", "ap_paterno": "Diaz", "telefono": "987654321",
+                 "correo": "rosa@correo.com", "dni": "45678912"}
+        res = self.client.post("/api/invitados/", datos, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual((res.data["pases_asignados"], res.data["pases_totales"]), (0, 1))
+        res = self.client.patch(f"/api/invitados/{res.data['id']}/", {"pases_asignados": 2}, format="json")
+        self.assertEqual((res.data["pases_asignados"], res.data["pases_totales"]), (2, 3))
+        for malo in (-1, 20):
+            res = self.client.post("/api/invitados/", {**datos, "dni": "45678913", "pases_asignados": malo},
+                                   format="json")
+            self.assertEqual(res.status_code, 400)
+            self.assertIn("pases_asignados", res.data)
 
     def test_rechazo_no_requiere_datos(self):
         res = self.client.post(self.url, {"estado": "rechazado"}, format="json")
@@ -268,7 +296,7 @@ class InvitacionPublicaTests(TestCase):
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
         self.invitado = Invitado.objects.create(
             evento=self.evento, nombres="María", ap_paterno="Pérez", telefono="+51987654321",
-            correo="maria@correo.com", documento="45678912", pases_asignados=3,
+            correo="maria@correo.com", documento="45678912",
         )
         self.base = f"/api/invitacion/{self.invitado.token}/"
         # Toda petición lleva Bearer: la invitación usa el de un cliente de la API
@@ -1035,6 +1063,63 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
         texto = mock_correo.call_args.args[2]
         self.assertIn("no incluye pases adicionales", texto)
+
+    @patch("api.services.invitacion_service.enviar_correo_simple")
+    def test_con_pases_extra_el_correo_los_menciona(self, mock_correo):
+        from api.models import Asistencia
+        mock_correo.return_value = {"success": True}
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=2)
+        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+        texto = mock_correo.call_args.args[2]
+        self.assertNotIn("no incluye pases adicionales", texto)
+        self.assertIn("2 pase(s) adicional(es)", texto)
+
+
+class ProteccionBdProduccionTests(TestCase):
+    """`manage.py` frena los comandos que escriben en la base de producción desde fuera de Railway."""
+    PROD = {"HOST": "viaduct.proxy.rlwy.net", "PORT": "19968"}
+    QA = {"HOST": "roundhouse.proxy.rlwy.net", "PORT": "16940"}
+
+    def setUp(self):
+        from core import proteccion_bd
+        self.p = proteccion_bd
+        for var in ("RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID", "BD_HOSTS_PRODUCCION"):
+            patcher = patch.dict("os.environ", {var: ""})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_qa_y_comandos_seguros_pasan_sin_preguntar(self):
+        self.assertEqual(self.p.confirmar_si_produccion(["manage.py", "migrate"], db=self.QA), ["manage.py", "migrate"])
+        for comando in ("showmigrations", "check", "makemigrations"):
+            self.p.confirmar_si_produccion(["manage.py", comando], db=self.PROD, interactivo=False)
+        self.p.confirmar_si_produccion(["manage.py", "migrate", "--help"], db=self.PROD, interactivo=False)
+
+    def test_produccion_sin_terminal_se_cancela(self):
+        with self.assertRaises(SystemExit):
+            self.p.confirmar_si_produccion(["manage.py", "migrate"], db=self.PROD, interactivo=False)
+
+    def test_produccion_con_bandera_continua_y_la_quita(self):
+        argv = self.p.confirmar_si_produccion(["manage.py", "migrate", "--prod"], db=self.PROD, interactivo=False)
+        self.assertEqual(argv, ["manage.py", "migrate"])
+
+    def test_produccion_confirmando_en_terminal(self):
+        argv = self.p.confirmar_si_produccion(["manage.py", "shell"], db=self.PROD, interactivo=True,
+                                              entrada=lambda _: "sí")
+        self.assertEqual(argv, ["manage.py", "shell"])
+        with self.assertRaises(SystemExit):
+            self.p.confirmar_si_produccion(["manage.py", "shell"], db=self.PROD, interactivo=True,
+                                           entrada=lambda _: "no")
+
+    def test_en_railway_no_pregunta(self):
+        with patch.dict("os.environ", {"RAILWAY_ENVIRONMENT": "production"}):
+            self.p.confirmar_si_produccion(["manage.py", "migrate"], db=self.PROD, interactivo=False)
+
+    def test_hosts_configurables(self):
+        with patch.dict("os.environ", {"BD_HOSTS_PRODUCCION": "otro.host:5432"}):
+            self.p.confirmar_si_produccion(["manage.py", "migrate"], db=self.PROD, interactivo=False)
+            with self.assertRaises(SystemExit):
+                self.p.confirmar_si_produccion(["manage.py", "migrate"], db={"HOST": "otro.host", "PORT": 5432},
+                                               interactivo=False)
 
 
 @override_settings(API_REQUIERE_TOKEN=False)

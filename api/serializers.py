@@ -75,9 +75,10 @@ class ConfirmacionInvitadoSerializer(serializers.Serializer):
 
         invitado = self.context["invitado"]
         errores = {}
-        pases = attrs.get("pases_confirmados") or invitado.pases_asignados
-        if pases > invitado.pases_asignados:
-            errores["pases_confirmados"] = f"Solo tienes {invitado.pases_asignados} pase(s) asignado(s)."
+        total = invitado.pases_totales  # el del titular + los extra
+        pases = attrs.get("pases_confirmados") or total
+        if pases > total:
+            errores["pases_confirmados"] = f"Solo tienes {total} pase(s) en total (el tuyo y {total - 1} extra)."
         if not attrs.get("fecha_nacimiento"):
             errores["fecha_nacimiento"] = "Ingresa tu fecha de nacimiento."
         if not attrs.get("consentimiento"):
@@ -261,6 +262,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
     ultimo_envio = serializers.SerializerMethodField(read_only=True)
     ultimo_envio_correo = serializers.SerializerMethodField(read_only=True)
     pases = PaseSerializer(many=True, read_only=True)
+    pases_totales = serializers.IntegerField(read_only=True)
     ultima_respuesta = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
@@ -275,6 +277,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'telefono',
             'correo',
             'pases_asignados',
+            'pases_totales',
             'token',
             'estado',
             'pases_confirmados',
@@ -383,8 +386,9 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return value
 
     def validate_pases_asignados(self, value):
-        if value < 1 or value > 20:
-            raise serializers.ValidationError("Los pases asignados deben estar entre 1 y 20.")
+        # Pases extra: el del titular ya viene con el registro (máximo 20 en total)
+        if value is None or value < 0 or value > 19:
+            raise serializers.ValidationError("Los pases extra deben estar entre 0 y 19.")
         return value
 
     def validate_telefono(self, value):

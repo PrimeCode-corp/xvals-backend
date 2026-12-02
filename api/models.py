@@ -190,7 +190,10 @@ class Invitado(models.Model):
     ap_materno = models.CharField(max_length=40, blank=True, help_text="Si está vacío, el invitado lo completa en la invitación")
     telefono = models.CharField(max_length=20, blank=True, help_text="Formato E.164 (+51...)")
     correo = models.EmailField(max_length=254, blank=True)
-    pases_asignados = models.PositiveSmallIntegerField(default=1)
+    # Pases EXTRA (acompañantes). Registrar al invitado ya le da su propio pase: total = 1 + pases_asignados.
+    pases_asignados = models.PositiveSmallIntegerField(
+        default=0, help_text="Pases extra además del pase del titular (0 = solo el invitado)"
+    )
 
     token = models.CharField(max_length=43, unique=True, default=generar_token, editable=False)
 
@@ -250,6 +253,11 @@ class Invitado(models.Model):
     @nombre_completo.setter
     def nombre_completo(self, valor: str):
         self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
+
+    @property
+    def pases_totales(self) -> int:
+        """Pase del titular (siempre incluido al registrarlo) + pases extra."""
+        return 1 + (self.pases_asignados or 0)
 
     @property
     def dni(self) -> str:

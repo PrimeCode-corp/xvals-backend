@@ -505,7 +505,10 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     asiste = respuesta.asistencia == Asistencia.SI
     if asiste:
         mensaje_principal = f"Registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!"
-        cierre = AVISO_SIN_PASES_EXTRA
+        extra = invitado.pases_asignados or 0
+        cierre = AVISO_SIN_PASES_EXTRA if not extra else (
+            f"Tu invitación incluye tu pase y {extra} pase(s) adicional(es) para tus acompañantes."
+        )
     else:
         mensaje_principal = f"Registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisarnos!"
         cierre = "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta."
