@@ -278,7 +278,7 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.utils import timezone
 
-from api.models import CodigoVerificacion, Pase, RespuestaInvitado
+from api.models import CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
 from api.services import auth_service, invitacion_service
 
 OTP_FIJO = "123456"
@@ -418,6 +418,7 @@ class InvitacionPublicaTests(TestCase):
     def test_si_ningun_canal_sale_enviada_false(self, mock_otp, mock_correo, mock_waba, _):
         mock_waba.return_value = {"success": False, "error": "x"}
         permiso = self.verificar()["token"]
+        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
         Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
         res = self.responder(permiso, canal_confirmacion="whatsapp", **self.SI)
         self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": False})
@@ -427,6 +428,7 @@ class InvitacionPublicaTests(TestCase):
         res = self.responder(permiso, canal_confirmacion="sms", **self.SI)
         self.assertEqual(res.status_code, 400)
         self.assertIn("canal_confirmacion", res.data["errores"])
+        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
         Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
         res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
         self.assertEqual(res.status_code, 400)
@@ -1346,6 +1348,134 @@ class DatosFaltantesTests(TestCase):
         res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
         self.assertEqual(len(res.data["omitidos"]), 1)
         self.assertEqual(Invitado.objects.get(pk=self.sin_cel[0]).telefono, "")
+
+
+@override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
+@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+class CompletarDatosPublicoTests(TestCase):
+    """Fase 2: el invitado completa desde la invitación los datos obligatorios que le faltan."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        # Registrado sin DNI cuando no era obligatorio; hoy lo es (configuración por defecto)
+        self.invitado = Invitado.objects.create(nombres="María", ap_paterno="Pérez", ap_materno="Soto",
+                                                telefono="+51987654321", correo="maria@correo.com")
+        self.base = f"/api/invitacion/{self.invitado.token}/"
+        _, auth, secret = auth_service.crear_cliente("invitacion")
+        bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
+
+    def permiso(self):
+        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.assertEqual(res.data["datos_faltantes"], ["dni"])
+        return res.data["token"]
+
+    def completar(self, permiso, **datos):
+        return APIClient().post(self.base + "datos/", datos, format="json", HTTP_AUTHORIZATION=f"Bearer {permiso}")
+
+    def responder(self, permiso, **datos):
+        return APIClient().post("/api/respuestas/", {"codigo": self.invitado.token, **datos}, format="json",
+                                HTTP_AUTHORIZATION=f"Bearer {permiso}")
+
+    SI = {"asistencia": "si", "edad": "25", "consentimiento": "on"}
+
+    def test_get_publico_dice_que_falta(self, *_):
+        self.assertEqual(self.client.get(self.base).data["datos_faltantes"], ["dni"])
+
+    def test_completar_valida_exige_y_no_consume_el_permiso(self, *_):
+        permiso = self.permiso()
+        self.assertEqual(self.completar("")
+                         .status_code, 401)
+        res = self.completar(permiso)
+        self.assertEqual((res.status_code, res.data["errores"]), (400, {"dni": ["Ingresa tu DNI."]}))
+        self.assertEqual(self.completar(permiso, dni="123").status_code, 400)
+        res = self.completar(permiso, dni="12345678", correo="otro@correo.com")  # el correo ya existe: se ignora
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["completados"], res.data["datos_faltantes"]), (["dni"], []))
+        self.invitado.refresh_from_db()
+        self.assertEqual((self.invitado.tipo_doc, self.invitado.documento, self.invitado.correo),
+                         ("DNI", "12345678", "maria@correo.com"))
+        # El mismo permiso sirve después para responder
+        self.assertEqual(self.responder(permiso, **self.SI).status_code, 201)
+
+    def test_quien_ya_confirmo_puede_completar(self, *_):
+        self.assertEqual(self.responder(self.permiso(), **self.SI, dni="11112222").status_code, 201)
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.documento, "11112222")
+        # Después se vuelve obligatorio el apellido materno… que ya tiene; y se borra el DNI en el panel
+        Invitado.objects.filter(pk=self.invitado.pk).update(documento="")
+        cache.clear()
+        CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+        res = self.completar(self.permiso(), dni="33334444")
+        self.assertEqual(res.status_code, 200, res.data)  # sin 409: no cambia su respuesta
+
+    def test_confirmar_exige_el_faltante_sin_gastar_el_permiso(self, *_):
+        permiso = self.permiso()
+        res = self.responder(permiso, **self.SI)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("dni", res.data["errores"])
+        res = self.responder(permiso, **self.SI, dni="12345678")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.documento, "12345678")
+        self.assertEqual(self.invitado.pases.get(numero=1).dni, "12345678")
+
+    def test_no_asistir_no_exige_el_faltante(self, *_):
+        res = self.responder(self.permiso(), asistencia="no")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.invitado.refresh_from_db()
+        self.assertEqual(self.invitado.documento, "")
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class PedirDatosFaltantesTests(TestCase):
+    """Fase 2: el panel pide los datos faltantes por correo (propio) o WhatsApp (plantilla de invitación)."""
+    URL = "/api/invitados/pedir-datos/"
+
+    def setUp(self):
+        crear = lambda **kw: Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", **kw)
+        self.con_correo = crear(correo="a@test.com", telefono="+51911111111")         # falta DNI
+        self.solo_celular = crear(telefono="+51922222222", documento="22222222")     # falta correo
+        self.completo = crear(correo="c@test.com", telefono="+51933333333", documento="33333333")
+
+    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
+    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    def test_auto_correo_si_lo_tiene_si_no_whatsapp(self, mock_correo, mock_waba):
+        res = APIClient().post(self.URL, {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        canales = {d["invitado_id"]: (d["canal"], d["faltantes"]) for d in res.data["detalles"]}
+        self.assertEqual(canales, {self.con_correo.id: ("correo", ["dni"]),
+                                   self.solo_celular.id: ("whatsapp", ["correo"])})
+        self.assertEqual(res.data["enviados_exitosos"], 2)
+        asunto, texto = mock_correo.call_args.args[1:3]
+        self.assertTrue(asunto.startswith("Completa tus datos"))
+        self.assertIn(f"/i/{self.con_correo.token}/datos", texto)
+        self.assertIn("- DNI", texto)
+        self.assertEqual(mock_waba.call_args.kwargs["sufijo"], "/datos")
+
+    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
+    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    def test_solo_un_canal_omite_a_quien_no_lo_tiene(self, mock_correo, mock_waba):
+        res = APIClient().post(self.URL, {"canal": "correo"}, format="json")
+        self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_contacto"]), (1, 1))
+        mock_waba.assert_not_called()
+        res = APIClient().post(self.URL, {"canal": "x"}, format="json")
+        self.assertEqual(res.status_code, 400)
+
+    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    def test_ids_explicitos_solo_si_les_falta_algo(self, mock_correo):
+        res = APIClient().post(self.URL, {"invitado_ids": [self.completo.id, self.con_correo.id]}, format="json")
+        self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.con_correo.id])
+
+    def test_boton_de_whatsapp_lleva_al_formulario_de_datos(self):
+        from api.services.waba_service import componentes_invitacion
+        boton = componentes_invitacion(self.con_correo, "https://x/i/t/datos", "corona", "/datos")[-1]
+        self.assertEqual(boton["parameters"][0]["text"], f"{self.con_correo.token}/datos")
 
 
 class ProteccionBdProduccionTests(TestCase):

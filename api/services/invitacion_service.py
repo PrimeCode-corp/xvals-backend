@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
-    configuracion_panel, contacto_invitado,
+    TipoDocumento, configuracion_panel, contacto_invitado,
 )
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
 from api.services.mailtrap_service import (
@@ -128,6 +128,8 @@ def datos_publicos(invitado: Invitado) -> dict:
         },
         # Qué campos del formulario aplican (el apellido materno puede estar desactivado)
         "campos": {"ap_materno": config.activo("ap_materno")},
+        # Datos obligatorios hoy que la invitación no tiene: el formulario los pide (tras el OTP)
+        "datos_faltantes": config.datos_faltantes(invitado),
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
         # Ya confirmó alguna vez con sus datos: un "si" posterior puede llegar sin formulario y se reutilizan
         "datos_registrados": invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).exists(),
@@ -168,6 +170,7 @@ def datos_completos(invitado: Invitado) -> dict:
             "correo": contacto_invitado(invitado, Canal.CORREO, config) or None,
             "telefono": telefono_local(contacto_invitado(invitado, Canal.WHATSAPP, config)),
         },
+        "datos_faltantes": config.datos_faltantes(invitado),
         "respuesta": respuesta,
     }
 
@@ -407,6 +410,7 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         )
 
         invitado.respondido_en = ahora
+        _aplicar_datos_faltantes(invitado, datos.get("completar") or {})
         if datos.get("canal_confirmacion"):
             invitado.canal_preferido = datos["canal_confirmacion"]
         if datos.get("mensaje"):
@@ -454,7 +458,38 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
     return respuesta, confirmacion
 
 
-AVISO_SIN_PASES_EXTRA = "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
+def _aplicar_datos_faltantes(invitado: Invitado, limpios: dict) -> list:
+    """
+    Pone en el invitado (ya bloqueado) los datos que completó desde la invitación, solo si siguen vacíos:
+    nunca sobrescribe lo que registró el anfitrión. No guarda. Devuelve los campos que llenó.
+    """
+    llenados = []
+    for campo, valor in limpios.items():
+        if campo == "dni":
+            if not (invitado.documento or "").strip():
+                invitado.tipo_doc, invitado.documento = TipoDocumento.DNI, valor
+                llenados.append(campo)
+        elif not str(getattr(invitado, campo) or "").strip():
+            setattr(invitado, campo, valor)
+            llenados.append(campo)
+    return llenados
+
+
+def completar_datos(invitado: Invitado, limpios: dict) -> dict:
+    """
+    `POST /api/invitacion/<token>/datos/`: guarda los datos faltantes que completó el invitado (ya validados
+    por `DatosFaltantesSerializer`). No consume el permiso del OTP ni cambia su respuesta.
+    Devuelve `{"completados": [campos], **datos_completos}`.
+    """
+    with transaction.atomic():
+        invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+        llenados = _aplicar_datos_faltantes(invitado, limpios)
+        if llenados:
+            invitado.save()
+    return {"completados": llenados, **datos_completos(invitado)}
+
+
+AVISO_SIN_PASES_EXTRA ="Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
 
 
 def tiene_canal(invitado: Invitado, canal: str) -> bool:

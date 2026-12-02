@@ -181,11 +181,12 @@ def texto_invitacion_corona(quinceanera: str, saludo: str, enlace: str) -> str:
     return _rellenar(CUERPO_INVITACION_CORONA, [quinceanera, saludo, quinceanera, enlace])
 
 
-def componentes_invitacion(invitado, enlace: str, formato="completa") -> list:
+def componentes_invitacion(invitado, enlace: str, formato="completa", sufijo: str = "") -> list:
     """
     Componentes de la plantilla de invitación (ver `formato_plantilla`): cabecera = imagen,
     cuerpo según el formato y botón URL dinámico {{1}} = token (Meta lo pega al final de
     {INVITACION_BASE_URL}/i/). `formato` acepta también un bool (True = breve) por compatibilidad.
+    `sufijo` (p. ej. "/datos") se agrega al token del botón: Meta solo admite la variable al final de la URL.
     """
     if formato is True:
         formato = "breve"
@@ -207,16 +208,18 @@ def componentes_invitacion(invitado, enlace: str, formato="completa") -> list:
         {"type": "header", "parameters": [{"type": "image", "image": {"link": imagen_cabecera_waba()}}]},
         {"type": "body", "parameters": [{"type": "text", "text": t} for t in textos]},
         {"type": "button", "sub_type": "url", "index": "0",
-         "parameters": [{"type": "text", "text": invitado.token}]},
+         "parameters": [{"type": "text", "text": f"{invitado.token}{sufijo}"}]},
     ]
 
 
-def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_url=None) -> dict:
+def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_url=None, sufijo: str = "") -> dict:
     """
     Envía la invitación al participante por Meta WhatsApp Cloud API con la plantilla configurada
     (`invitacion_xv`: imagen, 6 variables y botón "Confirmar asistencia" con el token).
     Endpoint: POST https://graph.facebook.com/v21.0/{phone_number_id}/messages
     El enlace siempre es https://www.xvals.net/i/<token> (`INVITACION_BASE_URL`); `base_url` solo para pruebas.
+    `sufijo` lleva el enlace (botón y texto) a otra página de la invitación, p. ej. "/datos" para que el
+    invitado complete sus datos faltantes, con la misma plantilla aprobada.
     """
     if not config:
         config = ConfiguracionWABA.objects.first()
@@ -260,7 +263,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
 
     evento = invitado.evento
     nombre_quinceanera = (evento.nombre_quinceanera if evento else "") or "Amanda Claribel"
-    enlace_confirmacion = enlace_invitacion(invitado.token, base_url)
+    enlace_confirmacion = f"{enlace_invitacion(invitado.token, base_url)}{sufijo}"
     plantilla = (config.template_name or "invitacion_xv").strip()
     formato = formato_plantilla(plantilla)
     detalles = "" if formato != "completa" else (
@@ -311,7 +314,7 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
             "template": {
                 "name": plantilla,
                 "language": {"code": (config.language_code or "es").strip()},
-                "components": componentes_invitacion(invitado, enlace_confirmacion, formato),
+                "components": componentes_invitacion(invitado, enlace_confirmacion, formato, sufijo),
             }
         }
 

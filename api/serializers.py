@@ -618,6 +618,72 @@ def datos_de_confirmacion_anterior(anterior, mensaje: str, canal: dict) -> dict:
     return datos
 
 
+ETIQUETAS_CAMPO = {"dni": "DNI", "ap_materno": "Apellido materno", "correo": "Correo electrónico",
+                   "telefono": "Celular"}
+MENSAJES_FALTANTE = {"dni": "Ingresa tu DNI.", "ap_materno": "Ingresa tu apellido materno.",
+                     "correo": "Ingresa tu correo electrónico.", "telefono": "Ingresa tu celular."}
+
+
+def validar_datos_faltantes(invitado, valores: dict, config: ConfiguracionPanel, exigir: bool,
+                            campos=ConfiguracionPanel.CAMPOS) -> tuple:
+    """
+    Datos que el invitado completa desde la invitación pública: solo los que hoy son obligatorios y tiene
+    vacíos (`config.datos_faltantes`), dentro de `campos`. Nunca toca lo que ya registró el anfitrión.
+    Devuelve `(limpios, errores)`: limpios = {campo: valor normalizado}; con `exigir`, cada faltante sin
+    valor es un error.
+    """
+    limpios, errores = {}, {}
+    for campo in config.datos_faltantes(invitado):
+        if campo not in campos:
+            continue
+        valor = str(valores.get(campo) or "").strip()
+        if not valor:
+            if exigir:
+                errores[campo] = MENSAJES_FALTANTE[campo]
+            continue
+        if campo == "dni":
+            if not re.match(DNI_PERU, valor):
+                errores[campo] = "El DNI debe tener 8 dígitos."
+                continue
+        elif campo == "correo":
+            try:
+                serializers.EmailField().run_validation(valor)
+            except serializers.ValidationError:
+                errores[campo] = "Ingresa un correo electrónico válido."
+                continue
+            valor = valor.lower()
+        elif campo == "telefono":
+            valor = normalizar_telefono_e164(valor)
+            if not re.match(TELEFONO_E164, valor):
+                errores[campo] = "Ingresa un celular válido."
+                continue
+        elif campo == "ap_materno":
+            try:
+                valor = _validar_nombre(valor, 2, 40, campo)
+            except serializers.ValidationError:
+                errores[campo] = "Usa solo letras, espacios, ' o - (2 a 40 caracteres)."
+                continue
+        limpios[campo] = valor
+    return limpios, errores
+
+
+class DatosFaltantesSerializer(serializers.Serializer):
+    """
+    `POST /api/invitacion/<token>/datos/`: el invitado completa los datos obligatorios que le faltan.
+    Requiere `context={"invitado", "config"}`. Exige todos los faltantes (para eso es la página).
+    """
+    dni = serializers.CharField(required=False, allow_blank=True, default="")
+    ap_materno = serializers.CharField(required=False, allow_blank=True, default="")
+    correo = serializers.CharField(required=False, allow_blank=True, default="")
+    telefono = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        limpios, errores = validar_datos_faltantes(self.context["invitado"], attrs, self.context["config"], True)
+        if errores:
+            raise serializers.ValidationError(errores)
+        return limpios
+
+
 class RespuestaInvitacionSerializer(serializers.Serializer):
     """
     Respuesta desde la invitación pública (`POST /api/respuestas/`). Todos los valores llegan
@@ -636,6 +702,18 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
     tutor_nombre = _texto()
     tutor_dni = _texto()
     canal_confirmacion = _texto()
+    # Datos que el invitado completa si hoy son obligatorios y le faltan (`validar_datos_faltantes`)
+    dni = _texto()
+    correo = _texto()
+    telefono = _texto()
+
+    def _completar(self, attrs, exigir: bool) -> dict:
+        """{"completar": {campo: valor}} con los faltantes que llegaron; 400 si falta uno y se exige."""
+        limpios, errores = validar_datos_faltantes(
+            self.context["invitado"], attrs, config_de(self), exigir, campos=("dni", "correo", "telefono"))
+        if errores:
+            raise serializers.ValidationError(errores)
+        return {"completar": limpios} if limpios else {}
 
     def validate_canal_confirmacion(self, valor):
         """Opcional: "whatsapp" o "correo", y el invitado debe tener ese dato."""
@@ -653,8 +731,10 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
     def validate(self, attrs):
         canal = {"canal_confirmacion": attrs["canal_confirmacion"]} if attrs.get("canal_confirmacion") else {}
         if attrs["asistencia"] == Asistencia.NO:
-            # Si no asiste, el mensaje (y el medio para la confirmación) es lo único que se acepta
-            return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"], **canal}
+            # Si no asiste, el mensaje (y el medio para la confirmación) es lo único que se acepta, más los
+            # datos faltantes que quiera completar (no se exigen)
+            return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"], **canal,
+                    **self._completar(attrs, exigir=False)}
 
         invitado = self.context["invitado"]
         if not attrs["edad"] and not attrs["consentimiento"]:
@@ -662,8 +742,11 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
             anterior = invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).first()
             if anterior:
-                return datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal)
-        datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal}
+                return {**datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal),
+                        **self._completar(attrs, exigir=False)}
+        # Confirmación con formulario: los datos obligatorios que le faltan se exigen
+        datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal,
+                 **self._completar(attrs, exigir=True)}
 
         edad = attrs["edad"]
         if not edad.isdigit() or not 1 <= int(edad) <= 120:

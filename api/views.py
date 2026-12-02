@@ -27,11 +27,15 @@ from api.serializers import (
     ConfiguracionPanelSerializer,
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
-from api.services import invitacion_service, auth_service, exportacion_service, importacion_service
+from api.services import (
+    invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
+)
 from django.http import HttpResponse
 from django.utils import timezone
 from api.services.invitacion_service import InvitacionError
-from api.serializers import SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer
+from api.serializers import (
+    SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
+)
 from api.services.mailtrap_service import (
     enviar_invitacion_correo, estado_configuracion_mailtrap, enviar_correo_prueba
 )
@@ -518,6 +522,18 @@ class EnviarMasivoCorreoView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class PedirDatosFaltantesView(APIView):
+    """
+    `POST /api/invitados/pedir-datos/` {invitado_ids?, canal?: auto|correo|whatsapp}: envía a los participantes
+    con datos faltantes el enlace para completarlos (ver `pedir_datos_service`).
+    """
+    def post(self, request):
+        try:
+            return Response(pedir_datos_service.pedir_datos_faltantes(request.data))
+        except pedir_datos_service.PedirDatosError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+
+
 class EnvioListView(APIView):
     """
     Lista el historial de envíos realizados con su estado, wamid y posibles errores de Meta.
@@ -842,6 +858,26 @@ class InvitacionPermisoView(InvitacionPublicaBaseView):
 
     def get(self, request, token):
         return Response(invitacion_service.estado_permiso(_permiso_de(request), token))
+
+
+class InvitacionDatosView(InvitacionPublicaBaseView):
+    """
+    `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {dni, ap_materno, correo,
+    telefono}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes`). Solo llena
+    campos vacíos; exige todos los faltantes (400 `{errores: {campo}}`). No consume el permiso ni cambia la
+    respuesta: sirve también a quien ya confirmó. 200 `{completados, datos, respuesta, datos_faltantes}`.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request, token):
+        invitado, _, _, _ = invitacion_service.validar_permiso(_permiso_de(request), token)
+        serializer = DatosFaltantesSerializer(
+            data=request.data, context={"invitado": invitado, "config": ConfiguracionPanel.actual()})
+        if not serializer.is_valid():
+            return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(invitacion_service.completar_datos(invitado, serializer.validated_data))
 
 
 def _ip_cliente(request):
