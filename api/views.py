@@ -6,7 +6,7 @@ import math
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
-from api.permissions import PermisoCliente, PermisoUsuario
+from api.permissions import PermisoCliente, PermisoPanel, PermisoUsuario
 from api.authentication import BearerOpcionalAuthentication
 from api.throttling import ThrottlePorIp, ip_de_meta
 from django.db.models import Value
@@ -1088,7 +1088,9 @@ class UsuariosBaseView(APIView):
     """
     Base de `/api/usuarios/`: superadmin y administrador (el rol cliente y los `ClienteApi` → 403).
     Lo que cada uno ve y puede hacer lo decide `usuarios_service`.
+    Como "Mi cuenta", exige siempre un Bearer de usuario, aunque `API_REQUIERE_TOKEN=False`: sin Bearer → 401.
     """
+    permission_classes = [PermisoUsuario, PermisoPanel]
     solo_usuarios = True  # nunca con Bearer de ClienteApi; el rol cliente no tiene `lectura_cliente`
 
     def handle_exception(self, exc):

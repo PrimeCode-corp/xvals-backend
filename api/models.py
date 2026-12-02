@@ -824,13 +824,23 @@ class PerfilSeguridad(models.Model):
         return f"Seguridad de {self.usuario}"
 
 
+def _autenticado(user) -> bool:
+    return bool(user is not None and getattr(user, "is_authenticated", False) and getattr(user, "pk", None))
+
+
 def perfil_seguridad_de(user) -> "PerfilSeguridad":
+    """Perfil del usuario (se crea al primer uso). Nunca crea una fila para un usuario no autenticado."""
+    if not _autenticado(user):
+        raise ValueError("perfil_seguridad_de: el usuario no está autenticado.")
     perfil, _ = PerfilSeguridad.objects.get_or_create(usuario=user)
     return perfil
 
 
 def rol_usuario(user) -> str:
-    """"superadmin" (is_superuser), o el `rol` de su perfil ("administrador" por defecto, o "cliente")."""
+    """"superadmin" (is_superuser), o el `rol` de su perfil ("administrador" por defecto, o "cliente").
+    Usuario anónimo (API abierta con `API_REQUIERE_TOKEN=False`, sin Bearer) → "" (ningún rol: sin permiso)."""
+    if not _autenticado(user):
+        return ""
     if user.is_superuser:
         return Rol.SUPERADMIN
     return perfil_seguridad_de(user).rol
