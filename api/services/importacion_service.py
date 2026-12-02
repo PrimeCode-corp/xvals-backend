@@ -82,13 +82,16 @@ def _texto_celda(valor, campo: str) -> str:
     return texto
 
 
-def leer_excel(contenido: bytes, config: ConfiguracionPanel = None) -> list:
+def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: bool = False) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
-    Exige las columnas de los campos obligatorios según el panel.
+    Exige las columnas de los campos obligatorios según el panel (para completar datos basta con las del
+    nombre: el archivo puede traer solo las columnas que se quieren llenar).
     """
     config = config or ConfiguracionPanel.actual()
-    requeridas = set(CAMPOS_FIJOS) | {c for c in CAMPOS_CONFIGURABLES if config.obligatorio(c)}
+    requeridas = set(CAMPOS_FIJOS)
+    if not completar:
+        requeridas |= {c for c in CAMPOS_CONFIGURABLES if config.obligatorio(c)}
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -129,15 +132,21 @@ def leer_excel(contenido: bytes, config: ConfiguracionPanel = None) -> list:
     return resultado
 
 
+def _plano(errores) -> dict:
+    """Errores del serializer → `{campo: "mensaje"}` (el primero de cada campo)."""
+    plano = {}
+    for campo, mensajes in errores.items():
+        mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
+        plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
+    return plano
+
+
 def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
     """
     Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa los obligatorios si
     otro campo ya falló, así que se agregan aquí para mostrar todo lo que hay que corregir de una vez.
     """
-    plano = {}
-    for campo, mensajes in errores.items():
-        mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
-        plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
+    plano = _plano(errores)
     for campo, mensaje in obligatorios_segun(config).items():
         clave = "dni" if campo == "documento" else campo
         if not datos.get(clave):
@@ -145,57 +154,133 @@ def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
     return plano
 
 
-def _clave_persona(nombres, ap_paterno, correo, telefono) -> tuple:
-    """
-    Sin DNI, un participante se reconoce por nombres + apellido paterno + su contacto: el correo o,
-    si no tiene, el celular (normalizado a E.164, como se guarda).
-    """
-    contacto = correo or (normalizar_telefono_e164(telefono) if telefono else "")
-    return tuple(" ".join(str(v or "").lower().split()) for v in (nombres, ap_paterno, contacto))
+def _normalizar(valor) -> str:
+    return " ".join(str(valor or "").lower().split())
 
 
-def importar_filas(filas: list, config: ConfiguracionPanel = None) -> dict:
+def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionPanel) -> set:
+    """
+    Sin DNI, un participante se reconoce por nombres + apellido paterno + un medio de contacto activo. Se da
+    una clave por cada medio que tenga (correo y celular normalizado a E.164, como se guarda): así se le
+    encuentra aunque le falte justo el dato que se quiere completar.
+    """
+    nombre = (_normalizar(nombres), _normalizar(ap_paterno))
+    if not all(nombre):
+        return set()
+    claves = set()
+    if config.activo("correo") and _normalizar(correo):
+        claves.add(("correo", *nombre, _normalizar(correo)))
+    if config.activo("telefono") and str(telefono or "").strip():
+        claves.add(("telefono", *nombre, normalizar_telefono_e164(str(telefono).strip())))
+    return claves
+
+
+class _Registrados:
+    """Participantes ya registrados, por DNI y por nombre + contacto (se actualiza al importar)."""
+
+    def __init__(self, config: ConfiguracionPanel):
+        self.config = config
+        self.por_dni, self.por_persona = {}, {}
+        for invitado in Invitado.objects.all():
+            self.agregar(invitado)
+
+    def agregar(self, invitado):
+        if invitado.documento:
+            self.por_dni[invitado.documento] = invitado
+        for clave in claves_persona(invitado.nombres, invitado.ap_paterno, invitado.correo, invitado.telefono,
+                                    self.config):
+            self.por_persona[clave] = invitado
+
+    def buscar(self, datos: dict):
+        """(invitado, "dni"|"persona") del participante que corresponde a la fila, o (None, None)."""
+        if datos["dni"] and datos["dni"] in self.por_dni:
+            return self.por_dni[datos["dni"]], "dni"
+        for clave in claves_persona(datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"],
+                                    self.config):
+            invitado = self.por_persona.get(clave)
+            # Mismo nombre y contacto pero otro DNI: es otra persona
+            if invitado and not (datos["dni"] and invitado.documento and invitado.documento != datos["dni"]):
+                return invitado, "persona"
+        return None, None
+
+
+def _completar(invitado, datos: dict, activos: list, config: ConfiguracionPanel):
+    """
+    Llena solo los datos vacíos del participante con los de la fila. Devuelve (campos completados, errores):
+    `([], None)` si no había nada que completar.
+    """
+    vacios = {}
+    for campo in ("dni", "ap_materno", "correo", "telefono"):
+        actual = invitado.documento if campo == "dni" else getattr(invitado, campo)
+        if campo in activos and datos[campo] and not str(actual or "").strip():
+            vacios[campo] = datos[campo]
+    if not vacios:
+        return [], None
+    serializer = InvitadoSerializer(invitado, data=vacios, partial=True, context={"config": config})
+    if not serializer.is_valid():
+        return [], _plano(serializer.errors)  # solo errores de formato (DNI, correo o celular inválidos)
+    with transaction.atomic():
+        serializer.save()
+    return list(vacios), None
+
+
+def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bool = False) -> dict:
     """
     Registra cada fila con las reglas del panel. Devuelve el resumen:
-    `{total, importados, omitidos: [{fila, datos, motivo}], errores: [{fila, datos, errores: {campo: msg}}]}`.
+    `{total, importados, completados: [{fila, id, campos}], omitidos: [{fila, datos, motivo}],
+    errores: [{fila, datos, errores: {campo: msg}}]}`.
+    `completar=True`: solo completa. Si el participante ya existe (por DNI, o nombre + correo/celular), se le
+    llenan solo los datos vacíos con los de la fila (nunca se sobrescribe lo que ya tiene); una fila que no
+    corresponde a nadie se omite ("No se encontró al participante"), no se registra.
     """
     if len(filas) > MAX_FILAS:
         raise ImportacionError(f"Se pueden importar hasta {MAX_FILAS} participantes por vez.")
     config = config or ConfiguracionPanel.actual()
     activos = campos_activos(config)
     evento = evento_por_defecto()
-
-    def clave_persona(nombres, ap_paterno, correo, telefono):
-        clave = _clave_persona(nombres, ap_paterno,
-                               correo if config.activo("correo") else "",
-                               telefono if config.activo("telefono") else "")
-        return clave if all(clave) else None
-
-    dnis = set(Invitado.objects.exclude(documento="").values_list("documento", flat=True))
-    personas = {clave_persona(*v) for v in Invitado.objects.values_list("nombres", "ap_paterno", "correo", "telefono")}
-    vistos = {}
-    importados, omitidos, errores = [], [], []
+    registrados = _Registrados(config)
+    vistos = {}  # clave → fila del archivo donde apareció primero
+    importados, completados, omitidos, errores = [], [], [], []
 
     for posicion, fila in enumerate(filas, start=1):
         numero = fila.get("fila") or posicion
         # Los campos inactivos en el panel se ignoran aunque vengan en el archivo
         datos = {c: (str(fila.get(c) or "").strip() if c in activos else "") for c in CAMPOS}
-        if datos["dni"]:
-            clave, registrados = ("dni", datos["dni"]), dnis
-            campo_error, repetido = "dni", "DNI repetido"
-            ya_registrado = "Ya hay un participante con este DNI."
-        else:
-            persona = clave_persona(datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"])
-            clave, registrados = (("persona", persona) if persona else None), personas
-            campo_error, repetido = "general", "Participante repetido (mismo nombre y correo o celular)"
-            ya_registrado = "Ya hay un participante con este nombre y correo o celular."
+        claves = ({("dni", datos["dni"])} if datos["dni"] else set()) | claves_persona(
+            datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"], config)
 
-        if clave and clave in vistos:
+        repetida = next((vistos[c] for c in claves if c in vistos), None)
+        if repetida:
+            campo, motivo = ("dni", "DNI repetido") if ("dni", datos["dni"]) in vistos else \
+                ("general", "Participante repetido (mismo nombre y correo o celular)")
             errores.append({"fila": numero, "datos": datos,
-                            "errores": {campo_error: f"{repetido} en la fila {vistos[clave]} del archivo."}})
+                            "errores": {campo: f"{motivo} en la fila {repetida} del archivo."}})
             continue
-        if clave and clave[1] in registrados:
-            omitidos.append({"fila": numero, "datos": datos, "motivo": ya_registrado})
+
+        existente, por = registrados.buscar(datos)
+        if existente:
+            if completar:
+                campos, error = _completar(existente, datos, activos, config)
+                if error:
+                    errores.append({"fila": numero, "datos": datos, "errores": error})
+                    continue
+                if campos:
+                    completados.append({"fila": numero, "id": existente.id, "campos": campos})
+                    registrados.agregar(existente)
+                else:
+                    omitidos.append({"fila": numero, "datos": datos,
+                                     "motivo": "Ya está registrado y no le falta ningún dato del archivo."})
+            else:
+                omitidos.append({"fila": numero, "datos": datos, "motivo":
+                                 "Ya hay un participante con este DNI." if por == "dni"
+                                 else "Ya hay un participante con este nombre y correo o celular."})
+            vistos.update({c: numero for c in claves})
+            continue
+        if completar:
+            # Solo completa: una fila que no es de nadie no se registra (podría ser alguien con el correo
+            # cambiado en el archivo). Los nuevos se suben con la importación normal.
+            omitidos.append({"fila": numero, "datos": datos, "motivo":
+                             "No se encontró al participante (por DNI, o nombre y correo o celular)."})
             continue
 
         envio = {c: v for c, v in datos.items() if c in activos}
@@ -206,19 +291,15 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None) -> dict:
             continue
         with transaction.atomic():
             invitado = serializer.save(evento=evento, origen=OrigenInvitado.IMPORTACION)
-        if clave:
-            vistos[clave] = numero
-        if invitado.documento:
-            dnis.add(invitado.documento)
-        persona = clave_persona(invitado.nombres, invitado.ap_paterno, invitado.correo, invitado.telefono)
-        if persona:
-            personas.add(persona)
+        vistos.update({c: numero for c in claves})
+        registrados.agregar(invitado)
         importados.append(invitado.id)
 
     return {
         "total": len(filas),
         "importados": len(importados),
         "ids_importados": importados,
+        "completados": completados,
         "omitidos": omitidos,
         "errores": errores,
     }

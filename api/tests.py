@@ -1261,6 +1261,105 @@ class DniOpcionalTests(TestCase):
         self.assertIsNone(datos_completos(self.con_dni)["datos"]["documento"])
 
 
+@override_settings(API_REQUIERE_TOKEN=False)
+class DatosFaltantesTests(TestCase):
+    """Participantes registrados cuando un campo no era obligatorio: aviso, filtro y completar por Excel."""
+
+    def setUp(self):
+        self.client = APIClient()
+        # El caso del usuario: celular obligatorio → se desactiva → se registran sin celular → se reactiva
+        self.client.patch("/api/configuracion/", {"telefono_activo": False}, format="json")
+        crear = lambda nombres, correo: self.client.post("/api/invitados/", {
+            "nombres": nombres, "ap_paterno": "Ruiz", "correo": correo, "dni": ""}, format="json")
+        self.client.patch("/api/configuracion/", {"dni_obligatorio": False}, format="json")
+        self.sin_cel = [crear("Ana", "ana@test.com").data["id"], crear("Beto", "beto@test.com").data["id"]]
+        self.completo = Invitado.objects.create(nombres="Caro", ap_paterno="Paz", correo="caro@test.com",
+                                                telefono="+51911111111", documento="11111111")
+
+    def reactivar(self):
+        return self.client.patch("/api/configuracion/", {"telefono_activo": True}, format="json")
+
+    def test_al_reactivar_avisa_cuantos_faltan(self):
+        res = self.reactivar()
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["faltantes"]["telefono"], 2)
+        self.assertEqual(res.data["faltantes"]["total"], 2)
+        self.assertEqual(self.client.get("/api/configuracion/").data["faltantes"]["total"], 2)
+
+    def test_datos_faltantes_y_filtro_incompletos(self):
+        self.reactivar()
+        lista = {i["id"]: i["datos_faltantes"] for i in self.client.get("/api/invitados/").data}
+        self.assertEqual(lista[self.sin_cel[0]], ["telefono"])
+        self.assertEqual(lista[self.completo.id], [])
+        incompletos = [i["id"] for i in self.client.get("/api/invitados/?incompletos=1").data]
+        self.assertEqual(sorted(incompletos), sorted(self.sin_cel))
+        # Mientras el celular estaba inactivo no faltaba nada
+        self.client.patch("/api/configuracion/", {"telefono_activo": False}, format="json")
+        self.assertEqual(self.client.get("/api/invitados/?incompletos=1").data, [])
+
+    def test_editar_exige_el_dato_faltante_solo_si_llega(self):
+        self.reactivar()
+        res = self.client.patch(f"/api/invitados/{self.sin_cel[0]}/", {"notas_internas": "x"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)  # no bloquea otras ediciones
+        res = self.client.patch(f"/api/invitados/{self.sin_cel[0]}/", {"telefono": ""}, format="json")
+        self.assertIn("telefono", res.data)
+
+    def test_exportar_incompletos_y_completar_por_excel(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.reactivar()
+        hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/?incompletos=1").content)).active
+        filas = [list(f) for f in hoja.iter_rows(values_only=True)]
+        self.assertEqual(len(filas), 3)  # encabezado + 2 sin celular
+        tel = filas[0].index("TELEFONO")
+        for fila in filas[1:]:
+            fila[tel] = "987654321" if fila[1] == "Ana" else "987654322"
+        fila_ana = next(f for f in filas[1:] if f[1] == "Ana")
+        fila_ana[filas[0].index("CORREO")] = "otro@test.com"  # nunca sobrescribe lo que ya tiene
+
+        from openpyxl import Workbook
+        libro = Workbook()
+        for fila in filas:
+            libro.active.append(fila)
+        salida = BytesIO()
+        libro.save(salida)
+        res = self.client.post("/api/invitados/importar/",
+                               {"archivo": SimpleUploadedFile("c.xlsx", salida.getvalue()), "modo": "completar"},
+                               format="multipart")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["importados"], len(res.data["completados"])), (0, 1), res.data)
+        self.assertEqual(res.data["completados"][0]["campos"], ["telefono"])
+        # La fila de Ana cambió el correo: no se la reconoce y, en modo completar, no se crea un duplicado
+        self.assertEqual([o["fila"] for o in res.data["omitidos"]], [next(
+            i + 1 for i, f in enumerate(filas) if f[1] == "Ana")])
+        self.assertIn("No se encontró", res.data["omitidos"][0]["motivo"])
+        self.assertEqual(Invitado.objects.filter(nombres="Ana").count(), 1)
+        beto = Invitado.objects.get(nombres="Beto")
+        self.assertEqual(beto.telefono, "+51987654322")
+
+    def test_completar_no_sobrescribe_y_valida_formato(self):
+        self.reactivar()
+        filas = [
+            {"fila": 2, "nombres": "Ana", "ap_paterno": "Ruiz", "correo": "ana@test.com", "telefono": "123"},
+            {"fila": 3, "nombres": "Caro", "ap_paterno": "Paz", "correo": "caro@test.com",
+             "telefono": "999999999", "dni": "11111111"},
+        ]
+        res = self.client.post("/api/invitados/importar/", {"filas": filas, "modo": "completar"}, format="json")
+        self.assertEqual(res.data["errores"][0]["errores"], {"telefono": "Número de celular no válido."})
+        self.assertEqual(res.data["omitidos"][0]["fila"], 3)  # Caro no tenía nada vacío
+        self.completo.refresh_from_db()
+        self.assertEqual(self.completo.telefono, "+51911111111")
+
+    def test_sin_modo_completar_sigue_omitiendo(self):
+        self.reactivar()
+        filas = [{"fila": 2, "nombres": "Ana", "ap_paterno": "Ruiz", "correo": "ana@test.com",
+                  "telefono": "987654321"}]
+        res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
+        self.assertEqual(len(res.data["omitidos"]), 1)
+        self.assertEqual(Invitado.objects.get(pk=self.sin_cel[0]).telefono, "")
+
+
 class ProteccionBdProduccionTests(TestCase):
     """`manage.py` frena los comandos que escriben en la base de producción desde fuera de Railway."""
     PROD = {"HOST": "viaduct.proxy.rlwy.net", "PORT": "19968"}

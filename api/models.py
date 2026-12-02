@@ -201,6 +201,30 @@ class ConfiguracionPanel(models.Model):
             return {"contacto": "El correo o el celular (al menos uno) debe estar activo y ser obligatorio."}
         return {}
 
+    # --- Datos faltantes: participantes registrados antes de que un campo fuera obligatorio
+    CAMPO_MODELO = {"dni": "documento", "ap_materno": "ap_materno", "correo": "correo", "telefono": "telefono"}
+
+    def obligatorios(self) -> list:
+        return [c for c in self.CAMPOS if self.obligatorio(c)]
+
+    def datos_faltantes(self, invitado) -> list:
+        """Campos obligatorios ahora mismo que el participante tiene vacíos (p. ej. `["telefono"]`)."""
+        return [c for c in self.obligatorios()
+                if not str(getattr(invitado, self.CAMPO_MODELO[c]) or "").strip()]
+
+    def filtro_incompletos(self) -> models.Q:
+        """Q de los participantes con algún dato obligatorio vacío."""
+        filtro = models.Q(pk__in=[])
+        for campo in self.obligatorios():
+            filtro |= models.Q(**{self.CAMPO_MODELO[campo]: ""})
+        return filtro
+
+    def conteo_faltantes(self) -> dict:
+        """`{campo: n}` participantes (no eliminados) sin cada dato obligatorio, más `total` con alguno."""
+        conteo = {c: Invitado.objects.filter(**{self.CAMPO_MODELO[c]: ""}).count() for c in self.obligatorios()}
+        conteo["total"] = Invitado.objects.filter(self.filtro_incompletos()).count()
+        return conteo
+
 
 def configuracion_panel() -> ConfiguracionPanel:
     return ConfiguracionPanel.actual()

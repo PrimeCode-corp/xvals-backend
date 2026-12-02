@@ -356,6 +356,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
     pases = PaseSerializer(many=True, read_only=True)
     pases_totales = serializers.IntegerField(read_only=True)
     ultima_respuesta = serializers.SerializerMethodField(read_only=True)
+    datos_faltantes = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -385,6 +386,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'respondido_en',
             'canal_preferido',
             'ultima_respuesta',
+            'datos_faltantes',
             'tutor',
             'activa',
             'vence',
@@ -413,6 +415,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
         if not config.activo('ap_materno') and 'nombre_completo' in data:
             data['nombre_completo'] = " ".join(p for p in (instance.nombres, instance.ap_paterno) if p)
         return data
+
+    def get_datos_faltantes(self, obj):
+        """Campos obligatorios hoy que el participante tiene vacíos (registrado cuando no lo eran)."""
+        return config_de(self).datos_faltantes(obj)
 
     def get_ultima_respuesta(self, obj):
         """Última respuesta desde la invitación pública: canal verificado, canal elegido y si salió la confirmación."""

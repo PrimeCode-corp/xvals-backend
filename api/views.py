@@ -196,10 +196,19 @@ class WABATestConnectionView(APIView):
         return Response(resultado, status=status.HTTP_200_OK if resultado["success"] else status.HTTP_400_BAD_REQUEST)
 
 
-def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None):
-    """Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene)."""
+def _es_verdadero(valor) -> bool:
+    return str(valor or '').strip().lower() in ('1', 'true', 't', 'si', 'sí', 'on')
+
+
+def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None, incompletos: bool = False):
+    """
+    Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene).
+    `incompletos`: solo los que tienen vacío algún campo obligatorio hoy (`datos_faltantes`).
+    """
+    config = config or ConfiguracionPanel.actual()
+    if incompletos:
+        queryset = queryset.filter(config.filtro_incompletos())
     if search:
-        config = config or ConfiguracionPanel.actual()
         partes = ['nombres', Value(' '), 'ap_paterno']
         if config.activo('ap_materno'):
             partes += [Value(' '), 'ap_materno']
@@ -217,27 +226,35 @@ class ConfiguracionPanelView(APIView):
     `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
     `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
     """
+    @staticmethod
+    def _respuesta(config):
+        # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total})
+        return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes()})
+
     def get(self, request):
-        return Response(ConfiguracionPanelSerializer(ConfiguracionPanel.actual()).data)
+        return self._respuesta(ConfiguracionPanel.actual())
 
     def patch(self, request):
         serializer = ConfiguracionPanelSerializer(ConfiguracionPanel.actual(), data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        serializer.save()
-        return Response(serializer.data)
+        return self._respuesta(serializer.save())
 
     post = patch  # el panel guarda las demás configuraciones con POST
 
 
 class ExportarInvitadosExcelView(APIView):
-    """`GET /api/invitados/exportar/[?search=]`: participantes en .xlsx (mismo filtro que la lista)."""
+    """
+    `GET /api/invitados/exportar/[?search=&incompletos=1]`: participantes en .xlsx (mismos filtros que la lista).
+    Con `incompletos=1` sirve para llenar los datos faltantes y subirlo con `modo=completar`.
+    """
 
     def get(self, request):
         search = request.query_params.get('search', '').strip()
         config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
-            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config)
+            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
+            incompletos=_es_verdadero(request.query_params.get('incompletos')))
         columnas = [exportacion_service.COLUMNAS[importacion_service.CAMPOS.index(c)]
                     for c in importacion_service.campos_activos(config)]
         contenido = exportacion_service.excel_invitados(queryset, columnas)
@@ -253,21 +270,25 @@ class ImportarInvitadosExcelView(APIView):
     `POST /api/invitados/importar/`: registra participantes desde el Excel de la exportación
     (multipart, campo `archivo`) o, para reintentar las filas corregidas en el panel, desde JSON
     `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono}]}`.
-    Responde 200 con el resumen (`importados`, `omitidos`, `errores` por fila) aunque haya filas con error.
+    `modo=completar` (campo del multipart o del JSON): solo completa. A los participantes que ya existen les
+    llena los datos vacíos con los del archivo (nunca sobrescribe); las filas que no son de nadie se omiten.
+    Responde 200 con el resumen (`importados`, `completados`, `omitidos`, `errores` por fila) aunque haya
+    filas con error.
     """
 
     def post(self, request):
         try:
             config = ConfiguracionPanel.actual()
+            completar = str(request.data.get('modo') or '').strip().lower() == 'completar'
             archivo = request.FILES.get('archivo')
             if archivo:
-                filas = importacion_service.leer_excel(archivo.read(), config)
+                filas = importacion_service.leer_excel(archivo.read(), config, completar=completar)
             else:
                 filas = request.data.get('filas')
                 if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
                     return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
                                     status=status.HTTP_400_BAD_REQUEST)
-            return Response(importacion_service.importar_filas(filas, config))
+            return Response(importacion_service.importar_filas(filas, config, completar=completar))
         except importacion_service.ImportacionError as e:
             return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -281,7 +302,7 @@ class InvitadoListCreateView(APIView):
         config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
             Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
-            search, config)
+            search, config, incompletos=_es_verdadero(request.query_params.get('incompletos')))
         serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
         return Response(serializer.data)
 
