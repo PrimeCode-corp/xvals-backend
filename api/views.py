@@ -6,9 +6,9 @@ import math
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
-from api.permissions import PermisoCliente
+from api.permissions import PermisoCliente, PermisoUsuario
+from api.authentication import BearerOpcionalAuthentication
 from rest_framework.throttling import ScopedRateThrottle
-from django.contrib.auth import authenticate
 from django.db.models import Value
 from django.db.models.functions import Concat
 from django.shortcuts import get_object_or_404
@@ -17,6 +17,7 @@ from django.conf import settings
 from django.db.models import Q, Exists, OuterRef
 from datetime import datetime
 
+from api.models import Rol, rol_usuario
 from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
     MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel,
@@ -29,8 +30,11 @@ from api.serializers import (
 from api.services.confirmacion_service import registrar_respuesta_invitado
 from api.services import (
     invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
-    respuestas_service,
+    respuestas_service, login_service, cuenta_service, usuarios_service, webhook_service,
 )
+import logging
+
+logger = logging.getLogger(__name__)
 from django.http import HttpResponse
 from django.utils import timezone
 from api.services.invitacion_service import InvitacionError
@@ -80,7 +84,7 @@ def api_status(request):
     config_waba = ConfiguracionWABA.objects.first()
     waba_configured = bool(config_waba and config_waba.phone_number_id and config_waba.access_token)
 
-    return Response({
+    datos = {
         "status": "online",
         "project": "b-XVals (Django Backend)",
         "message": "REST API XVals operando con normalidad",
@@ -103,14 +107,40 @@ def api_status(request):
             "envios_realizados": Envio.objects.filter(estado=EstadoEnvio.ENVIADO).count(),
             "envios_fallidos": Envio.objects.filter(estado=EstadoEnvio.FALLIDO).count(),
         }
-    })
+    }
+    if isinstance(request.auth, dict) and request.auth.get("type") == "access" and \
+            rol_usuario(request.user) == Rol.CLIENTE:
+        datos = _status_para_cliente(datos)
+    return Response(datos)
+
+
+def _status_para_cliente(datos: dict) -> dict:
+    """
+    El rol cliente (solo lectura) recibe las mismas claves, sin identificadores de la infraestructura ni de las
+    integraciones (null o []): solo el estado general y las estadísticas del dashboard.
+    """
+    return {
+        **datos,
+        "database": {
+            "engine": None, "name": None, "connected": datos["database"]["connected"],
+            "status_message": "Base de datos conectada correctamente" if datos["database"]["connected"]
+            else "No se pudo conectar a la base de datos",
+        },
+        "waba": {"configured": datos["waba"]["configured"], "verified": datos["waba"]["verified"],
+                 "phone_number_id": None, "template_name": None},
+        "correo": {"configured": datos["correo"]["configured"], "verified": datos["correo"]["verified"],
+                   "sandbox": None, "sender_email": None, "source": None, "missing": []},
+    }
+
+
+api_status.cls.lectura_cliente = True  # resumen del dashboard: el rol cliente puede leerlo
 
 
 class ConfiguracionWABAView(APIView):
     """
     Obtener o actualizar las credenciales oficiales de Meta WABA (WABA ID, Phone Number ID, Token, Plantilla).
     """
-    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
+    solo_superadmin = True  # credenciales: solo superadmin (nunca administrador, cliente ni ClienteApi)
     def get(self, request):
         config, _ = ConfiguracionWABA.objects.get_or_create(id=1)
         serializer = ConfiguracionWABASerializer(config)
@@ -134,7 +164,7 @@ class ConfiguracionCorreoView(APIView):
     GET devuelve la configuración (token enmascarado) y el estado efectivo.
     POST guarda; DELETE borra la configuración del panel y vuelve a usar el .env.
     """
-    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
+    solo_superadmin = True  # credenciales: solo superadmin (nunca administrador, cliente ni ClienteApi)
     def _respuesta(self, config, mensaje=None, http_status=status.HTTP_200_OK):
         data = {
             "config": ConfiguracionCorreoSerializer(config).data if config else None,
@@ -165,7 +195,7 @@ class ConfiguracionCorreoView(APIView):
 
 class CorreoTestView(APIView):
     """Envía un correo de prueba con las credenciales actuales de Mailtrap."""
-    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
+    solo_superadmin = True  # credenciales: solo superadmin (nunca administrador, cliente ni ClienteApi)
     def post(self, request):
         resultado = enviar_correo_prueba(request.data.get('destino', ''))
         resultado["estado"] = estado_configuracion_mailtrap()
@@ -177,7 +207,7 @@ class WABATestConnectionView(APIView):
     """
     Prueba en vivo de las credenciales de Meta Graph API.
     """
-    solo_usuarios = True  # credenciales: nunca con Bearer de cliente de la API
+    solo_superadmin = True  # credenciales: solo superadmin (nunca administrador, cliente ni ClienteApi)
     def post(self, request):
         phone_number_id = request.data.get('phone_number_id')
         access_token = request.data.get('access_token')
@@ -231,6 +261,7 @@ class ConfiguracionPanelView(APIView):
     `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
     `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     @staticmethod
     def _respuesta(config):
         # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total})
@@ -302,6 +333,7 @@ class InvitadoListCreateView(APIView):
     """
     Lista y registra participantes (invitados) para la fiesta de quince años.
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     def get(self, request):
         search = request.query_params.get('search', '').strip()
         config = ConfiguracionPanel.actual()
@@ -324,6 +356,7 @@ class InvitadoDetailView(APIView):
     """
     Consulta, actualiza o elimina un participante específico.
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     def get(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         return Response(InvitadoSerializer(invitado).data)
@@ -348,6 +381,7 @@ class RespuestasInvitadoView(APIView):
     `GET /api/invitados/<id>/respuestas/`: historial completo de respuestas, de la más reciente a la más antigua,
     cada una con `vigente: bool` (`respuestas_service`).
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     def get(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         return Response(RespuestaHistorialSerializer(
@@ -408,6 +442,7 @@ class InvitadoByTokenView(APIView):
     cuando PANEL_REQUIERE_AUTH está activo). Ya no es pública: devuelve datos sensibles y
     salta la verificación OTP. La invitación pública usa `/api/invitacion/<token>/`.
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     def get(self, request, token):
         invitado = get_object_or_404(Invitado, token=token)
         evento = invitado.evento
@@ -605,6 +640,7 @@ class EnvioListView(APIView):
     """
     Lista el historial de envíos realizados con su estado, wamid y posibles errores de Meta.
     """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
     def get(self, request):
         queryset = Envio.objects.all().order_by('-creado_en')[:100]
         serializer = EnvioSerializer(queryset, many=True)
@@ -766,58 +802,151 @@ class MetaWebhookView(APIView):
     """
     authentication_classes = []
     permission_classes = [AllowAny]
+
+    @staticmethod
+    def _desactivado():
+        # Apagado = cerrado: 404 antes de leer o validar nada (no es un fallo, no se registra)
+        return Response({"error": "Webhook desactivado.", "motivo": "webhook_desactivado"},
+                        status=status.HTTP_404_NOT_FOUND)
+
     def get(self, request):
+        if not settings.META_WEBHOOK_ACTIVO:
+            return self._desactivado()
         mode = request.query_params.get('hub.mode')
         token = request.query_params.get('hub.verify_token')
         challenge = request.query_params.get('hub.challenge')
 
-        # Token configurado en Meta Webhook
-        VERIFY_TOKEN = getattr(settings, 'META_WEBHOOK_VERIFY_TOKEN', 'xvals_webhook_secret_2026')
-
-        if mode == 'subscribe' and token == VERIFY_TOKEN:
-            from django.http import HttpResponse
+        if webhook_service.token_suscripcion_valido(mode, token, settings.META_WEBHOOK_VERIFY_TOKEN):
             return HttpResponse(challenge, content_type="text/plain", status=200)
+        logger.warning("Webhook WhatsApp: verificación de suscripción rechazada (ip=%s)", _ip_cliente(request))
         return Response({"error": "Verificación fallida."}, status=status.HTTP_403_FORBIDDEN)
 
     def post(self, request):
-        payload = request.data
-        WebhookWhatsapp.objects.create(payload=payload)
+        if not settings.META_WEBHOOK_ACTIVO:
+            return self._desactivado()
+        # El cuerpo crudo se lee antes de request.data: la firma se calcula sobre los bytes tal como llegaron
+        cuerpo = request.body
+        secreto = settings.META_APP_SECRET
+        if not secreto and not settings.DEBUG:
+            logger.error("Webhook WhatsApp: META_APP_SECRET vacío con DEBUG=False; evento rechazado (ip=%s)",
+                         _ip_cliente(request))
+            return Response({"error": "Firma inválida."}, status=status.HTTP_403_FORBIDDEN)
+        if not webhook_service.firma_valida(
+            cuerpo, request.headers.get('X-Hub-Signature-256', ''), secreto, permitir_sin_secreto=settings.DEBUG,
+        ):
+            logger.warning("Webhook WhatsApp: firma ausente o incorrecta (ip=%s)", _ip_cliente(request))
+            return Response({"error": "Firma inválida."}, status=status.HTTP_403_FORBIDDEN)
+
+        WebhookWhatsapp.objects.create(payload=request.data)
         return Response({"status": "EVENT_RECEIVED"}, status=status.HTTP_200_OK)
 
 
 # --------------------------------------------------------------------------- Autenticación del panel
 
-class LoginView(APIView):
+class LimiteLogin(Exception):
+    """Throttle por IP de /auth/ (se responde en `AuthAbiertaView.handle_exception`)."""
+
+    def __init__(self, wait):
+        super().__init__("throttled")
+        self.wait = math.ceil(wait) if wait else 60
+
+
+class AuthAbiertaView(APIView):
+    """Base de /auth/ sin Bearer: límite por IP y `LoginError` → respuesta HTTP."""
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def throttled(self, request, wait):
+        raise LimiteLogin(wait)
+
+    def handle_exception(self, exc):
+        if isinstance(exc, login_service.LoginError):
+            return Response(exc.data, status=exc.status)
+        if isinstance(exc, LimiteLogin):
+            return Response({
+                # `detail` es lo que respondía antes /auth/token (lo usa el frontend público): se mantiene
+                "detail": f"Solicitud limitada. Inténtalo en {exc.wait} segundos.",
+                "error": "Demasiadas solicitudes. Inténtalo en unos segundos.",
+                "motivo": "demasiadas_solicitudes", "reintentar_en": exc.wait,
+            }, status=status.HTTP_429_TOO_MANY_REQUESTS, headers={"Retry-After": str(exc.wait)})
+        return super().handle_exception(exc)
+
+    def datos_cliente(self, request) -> dict:
+        return {"ip": _ip_cliente(request), "user_agent": request.META.get("HTTP_USER_AGENT", "")}
+
+
+class LoginView(AuthAbiertaView):
     """
     `POST /api/auth/login` con {username, password} →
     {token, access_token, refresh_token, token_type: "Bearer", expira_en, refresh_expira_en, user}.
     El panel envía luego `Authorization: Bearer <access_token>` (`token` es el mismo valor).
+    Con `AUTH_2FA_ACTIVO`: {requiere_2fa: true, desafio, canal: "correo", destino, expira_en, reenviar_en} y la
+    sesión se emite en `POST /api/auth/2fa/verificar`. 401 {error, intentos_restantes}; 429 `cuenta_bloqueada`
+    o `demasiadas_solicitudes` {reintentar_en}; 502 `envio_fallido`.
     """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "login"
 
     def post(self, request):
-        username = str(request.data.get("username", "")).strip()
-        password = str(request.data.get("password", ""))
-        user = authenticate(request, username=username, password=password) if username and password else None
-        if not user or not user.is_active:
-            return Response({"error": "Usuario o contraseña incorrectos."}, status=status.HTTP_401_UNAUTHORIZED)
-        return Response(auth_service.crear_sesion(
-            user, ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
+        return Response(login_service.iniciar_sesion(
+            str(request.data.get("username", "")), str(request.data.get("password", "")),
+            **self.datos_cliente(request),
         ))
 
 
-class TokenClienteView(APIView):
+class Verificar2FAView(AuthAbiertaView):
+    """`POST /api/auth/2fa/verificar` con {desafio, codigo} → la sesión del login. 400 `codigo_incorrecto`, 410 `desafio_vencido`."""
+
+    def post(self, request):
+        return Response(login_service.verificar_2fa(
+            str(request.data.get("desafio", "")), str(request.data.get("codigo", "")), **self.datos_cliente(request),
+        ))
+
+
+class Reenviar2FAView(AuthAbiertaView):
+    """`POST /api/auth/2fa/reenviar` con {desafio} → {expira_en, reenviar_en}. 429, 410 `desafio_vencido`, 502."""
+
+    def post(self, request):
+        return Response(login_service.reenviar_2fa(str(request.data.get("desafio", ""))))
+
+
+class OlvidePasswordView(AuthAbiertaView):
+    """`POST /api/auth/password/olvide` con {identificador} (usuario o correo) → siempre 200 {mensaje}."""
+    throttle_scope = "recuperacion"
+
+    def post(self, request):
+        return Response(login_service.solicitar_recuperacion(
+            str(request.data.get("identificador", "")), ip=_ip_cliente(request),
+        ))
+
+
+class ValidarRecuperacionView(AuthAbiertaView):
+    """`POST /api/auth/password/validar` con {token} → {valido: true} o 410 `enlace_vencido`."""
+    throttle_scope = "recuperacion"
+
+    def post(self, request):
+        return Response(login_service.validar_recuperacion(str(request.data.get("token", ""))))
+
+
+class RestablecerPasswordView(AuthAbiertaView):
+    """
+    `POST /api/auth/password/restablecer` con {token, password} → {mensaje}; cierra todas las sesiones del
+    usuario. 400 {error, errores: {password}}, 410 `enlace_vencido`.
+    """
+    throttle_scope = "recuperacion"
+
+    def post(self, request):
+        return Response(login_service.restablecer_password(
+            str(request.data.get("token", "")), str(request.data.get("password", "")),
+        ))
+
+
+class TokenClienteView(AuthAbiertaView):
     """
     `POST /api/auth/token` con {auth_token, secret_token} → {access_token, token_type: "Bearer", expira_en}.
-    Para clientes sin usuario (invitación pública, otros sistemas).
+    Para clientes sin usuario (invitación pública, otros sistemas). Su 429 conserva `detail` y suma
+    `error`, `motivo` y `reintentar_en`.
     """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "login"
 
     def post(self, request):
         try:
@@ -828,12 +957,8 @@ class TokenClienteView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_401_UNAUTHORIZED)
 
 
-class RefreshView(APIView):
+class RefreshView(AuthAbiertaView):
     """`POST /api/auth/refresh` con {refresh_token} → tokens nuevos (el refresh anterior deja de servir)."""
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "login"
 
     def post(self, request):
         try:
@@ -843,13 +968,149 @@ class RefreshView(APIView):
 
 
 class LogoutView(APIView):
-    """`POST /api/auth/logout` (opcional {refresh_token}): cierra la sesión; sus tokens dejan de servir."""
+    """
+    `POST /api/auth/logout` (opcional {refresh_token}): cierra la sesión; sus tokens dejan de servir.
+    Nunca responde 401 por el access token: si es válido revoca su sesión (`sid`); si falta, venció o no es
+    válido se ignora y se revoca la del `refresh_token`, si vino. Siempre 204 (no revela si el refresh existía).
+    """
+    authentication_classes = [BearerOpcionalAuthentication]
     permission_classes = [AllowAny]
 
     def post(self, request):
         sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
         auth_service.revocar_sesion(sid=sid, refresh_token=str(request.data.get("refresh_token", "")))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- Mi cuenta / Seguridad
+
+class CuentaBaseView(APIView):
+    """
+    Base de `/api/cuenta/`: solo Bearer de usuario (cliente de la API → 403) y `CuentaError` → respuesta.
+    Las reglas están en `cuenta_service`; aquí solo se pasan el usuario y el `sid` de la sesión actual.
+    """
+    permission_classes = [PermisoUsuario]
+
+    def handle_exception(self, exc):
+        if isinstance(exc, cuenta_service.CuentaError):
+            return Response(exc.data, status=exc.status)
+        return super().handle_exception(exc)
+
+    def sid(self, request):
+        return request.auth.get("sid") if isinstance(request.auth, dict) else None
+
+    def dato(self, request, campo: str) -> str:
+        return str(request.data.get(campo, "") or "")
+
+
+class CuentaView(CuentaBaseView):
+    """`GET /api/cuenta/` → datos del usuario; `PATCH` {nombres?, apellidos?, email?, password_actual?}."""
+
+    def get(self, request):
+        return Response(cuenta_service.datos_cuenta(request.user))
+
+    def patch(self, request):
+        return Response(cuenta_service.actualizar_cuenta(request.user, request.data))
+
+
+class CuentaPasswordView(CuentaBaseView):
+    """`POST /api/cuenta/password/` {password_actual, password_nueva} → {mensaje, sesiones_cerradas}."""
+
+    def post(self, request):
+        return Response(cuenta_service.cambiar_password(
+            request.user, self.sid(request), self.dato(request, "password_actual"),
+            self.dato(request, "password_nueva"),
+        ))
+
+
+class CuentaDosPasosSolicitarView(CuentaBaseView):
+    """`POST /api/cuenta/2fa/solicitar/` → {destino, expira_en, reenviar_en}: código al correo para activar."""
+
+    def post(self, request):
+        return Response(cuenta_service.solicitar_activacion(request.user))
+
+
+class CuentaDosPasosConfirmarView(CuentaBaseView):
+    """`POST /api/cuenta/2fa/confirmar/` {codigo} → la cuenta con `dos_pasos.activo = true`."""
+
+    def post(self, request):
+        return Response(cuenta_service.confirmar_activacion(request.user, self.dato(request, "codigo")))
+
+
+class CuentaDosPasosDesactivarView(CuentaBaseView):
+    """`POST /api/cuenta/2fa/desactivar/` {password_actual} → la cuenta. 409 `obligatorio` si lo impone el entorno."""
+
+    def post(self, request):
+        return Response(cuenta_service.desactivar_dos_pasos(request.user, self.dato(request, "password_actual")))
+
+
+class CuentaSesionesView(CuentaBaseView):
+    """`GET /api/cuenta/sesiones/` → sesiones vigentes, la actual primero."""
+
+    def get(self, request):
+        return Response(cuenta_service.listar_sesiones(request.user, self.sid(request)))
+
+
+class CuentaSesionDetalleView(CuentaBaseView):
+    """`DELETE /api/cuenta/sesiones/<id>/` → 204. 404 ajena o cerrada; 409 `sesion_actual`."""
+
+    def delete(self, request, pk):
+        cuenta_service.cerrar_sesion(request.user, self.sid(request), int(pk))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CuentaCerrarOtrasSesionesView(CuentaBaseView):
+    """`POST /api/cuenta/sesiones/cerrar-otras/` → {cerradas}."""
+
+    def post(self, request):
+        return Response(cuenta_service.cerrar_otras_sesiones(request.user, self.sid(request)))
+
+
+# --------------------------------------------------------------------------- Usuarios del panel
+
+class UsuariosBaseView(APIView):
+    """
+    Base de `/api/usuarios/`: superadmin y administrador (el rol cliente y los `ClienteApi` → 403).
+    Lo que cada uno ve y puede hacer lo decide `usuarios_service`.
+    """
+    solo_usuarios = True  # nunca con Bearer de ClienteApi; el rol cliente no tiene `lectura_cliente`
+
+    def handle_exception(self, exc):
+        if isinstance(exc, usuarios_service.UsuarioError):
+            return Response(exc.data, status=exc.status)
+        return super().handle_exception(exc)
+
+
+class UsuariosView(UsuariosBaseView):
+    """`GET /api/usuarios/` → [USUARIO]; `POST` {username, nombres, apellidos, email, rol} → 201 + invitación."""
+
+    def get(self, request):
+        return Response(usuarios_service.listar(request.user))
+
+    def post(self, request):
+        return Response(usuarios_service.crear(request.user, request.data), status=status.HTTP_201_CREATED)
+
+
+class UsuarioDetalleView(UsuariosBaseView):
+    """`PATCH /api/usuarios/<id>/` {nombres?, apellidos?, email?, rol?, activo?} → USUARIO."""
+
+    def patch(self, request, pk):
+        return Response(usuarios_service.actualizar(request.user, int(pk), request.data))
+
+
+class UsuarioReenviarInvitacionView(UsuariosBaseView):
+    """`POST /api/usuarios/<id>/reenviar-invitacion/` → {enviada, destino}. 409 `ya_activo`, 429."""
+
+    def post(self, request, pk):
+        return Response(usuarios_service.reenviar_invitacion(request.user, int(pk)))
+
+
+class UsuarioCerrarSesionesView(UsuariosBaseView):
+    """`POST /api/usuarios/<id>/cerrar-sesiones/` → {cerradas}."""
+
+    def post(self, request, pk):
+        sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
+        return Response(usuarios_service.cerrar_sesiones(request.user, int(pk), sid=sid))
 
 
 # --------------------------------------------------------------------------- Invitación pública (OTP)

@@ -1,0 +1,5 @@
+Hola {{ nombre }},
+
+Tu código para entrar al panel de XVals es: {{ codigo }}
+
+Vence en {{ minutos }} minutos. Si no fuiste tú, cambia tu contraseña: alguien la conoce.

@@ -308,10 +308,11 @@ def enviar_correo_prueba(destino: str) -> dict:
 
 
 def enviar_correo_simple(destino: str, asunto: str, texto: str, html: str = "", nombre: str = "",
-                         categoria: str = "notificacion") -> dict:
+                         categoria: str = "notificacion", credenciales: CredencialesMailtrap | None = None) -> dict:
     """
     Envía un correo transaccional (OTP, confirmación, aviso) sin registrar `Envio`.
     Devuelve {"success", "message_id"} o {"success": False, "error", "code"}.
+    `credenciales` ya leídas (`obtener_credenciales()`) evitan tocar la BD: sirve para enviar desde un hilo.
     """
     destino = (destino or "").strip()
     try:
@@ -319,7 +320,7 @@ def enviar_correo_simple(destino: str, asunto: str, texto: str, html: str = "", 
     except ValidationError:
         return {"success": False, "error": "Correo de destino no válido.", "code": "INVALID_EMAIL"}
 
-    cred = obtener_credenciales()
+    cred = credenciales or obtener_credenciales()
     if cred.faltantes:
         return {"success": False, "error": _mensaje_error(cred), "code": "CONFIG_MISSING"}
 
