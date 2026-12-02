@@ -4423,34 +4423,47 @@ class CacheCompartidaThrottleTests(TestCase):
 
 # --------------------------------------------------------------------------- IP real del visitante (Cloudflare)
 
-from api.services.ip_cliente import ip_del_cliente  # noqa: E402
+from api.services.ip_cliente import ip_del_cliente, par_inmediato  # noqa: E402
 from api.throttling import ip_de_meta  # noqa: E402
 
 IP_CF = "198.41.230.142"        # rango 198.41.128.0/17 de Cloudflare
 IP_CF_2 = "162.158.10.20"       # rango 162.158.0.0/15 de Cloudflare
 IP_VISITANTE = "38.250.151.184"
 IP_DIRECTA = "203.0.113.5"      # no es Cloudflare: alguien que entra directo a *.up.railway.app
+IP_RAILWAY = "46.151.194.130"   # salto propio de Railway visto al final de X-Forwarded-For en QA
 
 
 class IpClienteTests(TestCase):
     def test_par_cloudflare_usa_cf_connecting_ip(self):
+        self.assertEqual(ip_del_cliente("10.0.0.1", "", IP_VISITANTE, x_real_ip=IP_CF), IP_VISITANTE)
         self.assertEqual(ip_del_cliente("10.0.0.1", IP_CF, IP_VISITANTE), IP_VISITANTE)
+
+    def test_caso_qa_x_real_ip_cloudflare_y_salto_de_railway(self):
+        # Lo observado en QA: XFF "<CF>, <Railway>"; la última entrada NO es el par
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_CF}, {IP_RAILWAY}", IP_VISITANTE, x_real_ip=IP_CF),
+                         IP_VISITANTE)
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_CF}, {IP_RAILWAY}", IP_VISITANTE), IP_VISITANTE)
 
     def test_par_no_cloudflare_ignora_cf_connecting_ip(self):
         self.assertEqual(ip_del_cliente("10.0.0.1", IP_DIRECTA, "1.2.3.4"), IP_DIRECTA)
+        self.assertEqual(ip_del_cliente("10.0.0.1", IP_CF, "1.2.3.4", x_real_ip=IP_DIRECTA), IP_DIRECTA)
 
     def test_cf_connecting_ip_basura_usa_el_par(self):
         for basura in ("", "no-es-ip", "1.2.3.4, 5.6.7.8", "999.1.1.1"):
-            self.assertEqual(ip_del_cliente("10.0.0.1", IP_CF, basura), IP_CF)
+            self.assertEqual(ip_del_cliente("10.0.0.1", "", basura, x_real_ip=IP_CF), IP_CF)
 
-    def test_x_forwarded_for_manda_la_ultima_entrada(self):
-        # Las entradas anteriores las puede poner el cliente: no cuentan
-        self.assertEqual(ip_del_cliente("10.0.0.1", f"1.1.1.1, 9.9.9.9, {IP_DIRECTA}", ""), IP_DIRECTA)
-        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_CF}, {IP_DIRECTA}", "1.2.3.4"), IP_DIRECTA)
-        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_DIRECTA}, {IP_CF}", IP_VISITANTE), IP_VISITANTE)
+    def test_orden_del_par_x_real_ip_luego_primera_de_xff_luego_remote_addr(self):
+        self.assertEqual(str(par_inmediato("10.0.0.1", f"{IP_CF}, {IP_RAILWAY}", IP_DIRECTA)), IP_DIRECTA)
+        self.assertEqual(str(par_inmediato("10.0.0.1", f"{IP_CF}, {IP_RAILWAY}", "")), IP_CF)
+        self.assertEqual(str(par_inmediato("10.0.0.1", "", "")), "10.0.0.1")
 
-    def test_ultima_entrada_invalida_usa_remote_addr(self):
-        self.assertEqual(ip_del_cliente(IP_DIRECTA, "1.1.1.1, basura", ""), IP_DIRECTA)
+    def test_x_real_ip_basura_usa_primera_de_xff(self):
+        self.assertEqual(ip_del_cliente("10.0.0.1", f"{IP_CF}, {IP_RAILWAY}", IP_VISITANTE, x_real_ip="basura"),
+                         IP_VISITANTE)
+        self.assertEqual(str(par_inmediato("10.0.0.1", f"{IP_DIRECTA}, {IP_CF}", "no-ip")), IP_DIRECTA)
+
+    def test_primera_de_xff_invalida_usa_remote_addr(self):
+        self.assertEqual(ip_del_cliente(IP_DIRECTA, f"basura, {IP_CF}", IP_VISITANTE), IP_DIRECTA)
 
     def test_sin_cabeceras_usa_remote_addr(self):
         self.assertEqual(ip_del_cliente(IP_DIRECTA), IP_DIRECTA)
@@ -4458,9 +4471,9 @@ class IpClienteTests(TestCase):
         self.assertIsNone(ip_del_cliente("", "", ""))
 
     def test_ipv6(self):
-        self.assertEqual(ip_del_cliente("", "2606:4700::6810:1", "2001:db8::5"), "2001:db8::5")
-        self.assertEqual(ip_del_cliente("", "2001:db8::1", "2001:db8::5"), "2001:db8::1")
-        self.assertEqual(ip_del_cliente("", IP_CF, "2001:db8::5"), "2001:db8::5")
+        self.assertEqual(ip_del_cliente("", "", "2001:db8::5", x_real_ip="2606:4700::6810:1"), "2001:db8::5")
+        self.assertEqual(ip_del_cliente("", "", "2001:db8::5", x_real_ip="2001:db8::1"), "2001:db8::1")
+        self.assertEqual(ip_del_cliente("", IP_CF, "2803:a3e0:11eb:3870::1"), "2803:a3e0:11eb:3870::1")
         # IPv4 mapeada en IPv6 se trata como IPv4 (también para el rango de Cloudflare)
         self.assertEqual(ip_del_cliente(f"::ffff:{IP_CF}", "", IP_VISITANTE), IP_VISITANTE)
 
@@ -4472,20 +4485,22 @@ class IpClienteTests(TestCase):
 
     @override_settings(PROXIES_CONFIABLES=("10.0.0.0/8",))
     def test_proxies_confiables_desde_settings(self):
-        meta = {"REMOTE_ADDR": "1.1.1.1", "HTTP_X_FORWARDED_FOR": "10.1.2.3", "HTTP_CF_CONNECTING_IP": IP_VISITANTE}
+        meta = {"REMOTE_ADDR": "1.1.1.1", "HTTP_X_REAL_IP": "10.1.2.3", "HTTP_X_FORWARDED_FOR": IP_DIRECTA,
+                "HTTP_CF_CONNECTING_IP": IP_VISITANTE}
         self.assertEqual(ip_de_meta(meta), IP_VISITANTE)
 
 
 @override_settings(API_REQUIERE_TOKEN=True)
 class ThrottlePorIpTests(TestCase):
-    """El contador va por visitante real; cambiar cabeceras fuera de Cloudflare no da un contador nuevo."""
+    """El contador va por visitante real. Las peticiones simulan lo que deja el borde de Railway: X-Real-IP y la
+    primera entrada de X-Forwarded-For = quien se conectó (Cloudflare o un cliente directo)."""
 
     def setUp(self):
         cache.clear()
         self.client = APIClient()
 
-    def login(self, xff, cf=""):
-        extra = {"HTTP_X_FORWARDED_FOR": xff}
+    def login(self, par, cf="", xff_resto=IP_RAILWAY):
+        extra = {"HTTP_X_REAL_IP": par, "HTTP_X_FORWARDED_FOR": f"{par}, {xff_resto}"}
         if cf:
             extra["HTTP_CF_CONNECTING_IP"] = cf
         return self.client.post("/api/auth/login", {"username": "nadie", "password": "x"}, format="json", **extra)
@@ -4497,17 +4512,17 @@ class ThrottlePorIpTests(TestCase):
             self.assertEqual(self.login(IP_CF, IP_VISITANTE).status_code, 429)
             self.assertNotEqual(self.login(IP_CF, "38.250.151.185").status_code, 429)
 
-    def test_mismo_visitante_por_dos_cloudflare_comparte(self):
+    def test_mismo_visitante_por_dos_cloudflare_y_saltos_de_railway_distintos_comparte(self):
         with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
-            self.login(IP_CF, IP_VISITANTE)
-            self.login(IP_CF_2, IP_VISITANTE)
-            self.assertEqual(self.login(IP_CF, IP_VISITANTE).status_code, 429)
+            self.login(IP_CF, IP_VISITANTE, xff_resto="46.151.194.130")
+            self.login(IP_CF_2, IP_VISITANTE, xff_resto="46.151.194.131")
+            self.assertEqual(self.login(IP_CF, IP_VISITANTE, xff_resto="46.151.194.132").status_code, 429)
 
-    def test_fuera_de_cloudflare_cambiar_cabeceras_no_evade(self):
+    def test_fuera_de_cloudflare_cambiar_cf_connecting_ip_no_evade(self):
         with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
             self.login(IP_DIRECTA, "1.1.1.1")
-            self.login(f"8.8.8.8, {IP_DIRECTA}", "2.2.2.2")
-            res = self.login(f"{IP_CF}, 4.4.4.4, {IP_DIRECTA}", "3.3.3.3")
+            self.login(IP_DIRECTA, "2.2.2.2")
+            res = self.login(IP_DIRECTA, "3.3.3.3")
         self.assertEqual(res.status_code, 429)
         self.assertEqual(res.data["motivo"], "demasiadas_solicitudes")
 
@@ -4524,15 +4539,86 @@ class IpSesionLoginTests(TestCase):
         from django.contrib.auth.models import User
         User.objects.create_user("admin", email="admin@correo.com", password="clave-segura-123")
 
+    def _login(self, **extra):
+        return APIClient().post("/api/auth/login", {"username": "admin", "password": "clave-segura-123"},
+                                format="json", **extra)
+
     def test_sesion_guarda_ip_del_visitante_tras_cloudflare(self):
         from api.models import SesionPanel
-        res = APIClient().post("/api/auth/login", {"username": "admin", "password": "clave-segura-123"},
-                               format="json", HTTP_X_FORWARDED_FOR=IP_CF, HTTP_CF_CONNECTING_IP=IP_VISITANTE)
+        res = self._login(HTTP_X_REAL_IP=IP_CF, HTTP_X_FORWARDED_FOR=f"{IP_CF}, {IP_RAILWAY}",
+                          HTTP_CF_CONNECTING_IP=IP_VISITANTE)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(SesionPanel.objects.get().ip, IP_VISITANTE)
 
     def test_sesion_sin_cloudflare_ignora_cf_connecting_ip(self):
         from api.models import SesionPanel
-        APIClient().post("/api/auth/login", {"username": "admin", "password": "clave-segura-123"},
-                         format="json", HTTP_X_FORWARDED_FOR=f"1.1.1.1, {IP_DIRECTA}", HTTP_CF_CONNECTING_IP="9.9.9.9")
+        self._login(HTTP_X_REAL_IP=IP_DIRECTA, HTTP_X_FORWARDED_FOR=f"{IP_DIRECTA}, {IP_RAILWAY}",
+                    HTTP_CF_CONNECTING_IP="9.9.9.9")
         self.assertEqual(SesionPanel.objects.get().ip, IP_DIRECTA)
+
+
+# --------------------------------------------------------------------------- Diagnóstico de red (solo superadmin)
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class DiagnosticoRedTests(TestCase):
+    URL = "/api/diagnostico/red/"
+
+    def setUp(self):
+        cache.clear()
+
+    def test_superadmin_200_con_las_claves(self):
+        _usuario_con_rol("prime", "superadmin")
+        c, _ = _cliente_http("prime")
+        res = c.get(self.URL, HTTP_X_REAL_IP=IP_CF, HTTP_X_FORWARDED_FOR=f"{IP_CF}, {IP_RAILWAY}",
+                    HTTP_CF_CONNECTING_IP=IP_VISITANTE, HTTP_CF_RAY="abc123-LIM", HTTP_X_RAILWAY_EDGE="railway/us-east4",
+                    HTTP_COOKIE="sesion=secreta")
+        self.assertEqual(res.status_code, 200)
+        datos = res.json()
+        self.assertEqual(set(datos), {"ip_resuelta", "par", "par_es_proxy_confiable", "cabeceras", "cache"})
+        self.assertEqual(datos["ip_resuelta"], IP_VISITANTE)
+        self.assertEqual(datos["par"], IP_CF)
+        self.assertIs(datos["par_es_proxy_confiable"], True)
+        self.assertEqual(datos["cabeceras"], {
+            "remote_addr": "127.0.0.1", "x_forwarded_for": f"{IP_CF}, {IP_RAILWAY}", "x_real_ip": IP_CF,
+            "cf_connecting_ip": IP_VISITANTE, "cf_ray": "abc123-LIM", "x_railway_edge": "railway/us-east4",
+        })
+        # Nada de Authorization ni cookies en la respuesta
+        self.assertNotIn("Bearer", res.content.decode())
+        self.assertNotIn("secreta", res.content.decode())
+        self.assertEqual(set(datos["cache"]), {"backend", "pid", "pids_vistos"})
+        self.assertIn(datos["cache"]["pid"], datos["cache"]["pids_vistos"])
+        self.assertTrue(datos["cache"]["backend"].endswith("LocMemCache"))
+
+    def test_pids_vistos_acumula_en_la_cache(self):
+        from django.core.cache import caches as _caches
+        from api.services.diagnostico_service import CLAVE_PIDS
+        _caches["default"].set(CLAVE_PIDS, [1], 600)  # otro worker que ya respondió
+        _usuario_con_rol("prime", "superadmin")
+        c, _ = _cliente_http("prime")
+        pid = c.get(self.URL).json()["cache"]["pid"]
+        self.assertEqual(c.get(self.URL).json()["cache"]["pids_vistos"], sorted([1, pid]))
+
+    def test_sin_cloudflare_par_no_confiable(self):
+        _usuario_con_rol("prime", "superadmin")
+        c, _ = _cliente_http("prime")
+        datos = c.get(self.URL, HTTP_X_REAL_IP=IP_DIRECTA, HTTP_CF_CONNECTING_IP="9.9.9.9").json()
+        self.assertEqual((datos["ip_resuelta"], datos["par"], datos["par_es_proxy_confiable"]),
+                         (IP_DIRECTA, IP_DIRECTA, False))
+
+    def test_administrador_y_cliente_403(self):
+        for username, rol in (("empresa", "administrador"), ("lucia", "cliente")):
+            _usuario_con_rol(username, rol)
+            c, _ = _cliente_http(username)
+            res = c.get(self.URL)
+            self.assertEqual((res.status_code, res.data["motivo"]), (403, "sin_permiso"), rol)
+
+    def test_cliente_api_403(self):
+        for acceso in ("panel", "invitacion"):
+            _, auth, secret = auth_service.crear_cliente(f"diag-{acceso}", acceso)
+            c = APIClient()
+            res = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+            c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
+            self.assertEqual(c.get(self.URL).status_code, 403, acceso)
+
+    def test_sin_bearer_401(self):
+        self.assertEqual(APIClient().get(self.URL).status_code, 401)

@@ -30,7 +30,7 @@ from api.serializers import (
 from api.services.confirmacion_service import registrar_respuesta_invitado
 from api.services import (
     invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
-    respuestas_service, login_service, cuenta_service, usuarios_service, webhook_service,
+    respuestas_service, login_service, cuenta_service, usuarios_service, webhook_service, diagnostico_service,
 )
 import logging
 
@@ -50,6 +50,22 @@ from api.services.envio_masivo_service import EnvioMasivoError, invitados_para_e
 from api.services.waba_service import (
     test_waba_credentials, enviar_invitacion_waba, enviar_mensaje_texto_directo
 )
+
+
+class DiagnosticoRedView(APIView):
+    """`GET /api/diagnostico/red/` (solo superadmin, solo lectura): cabeceras de proxy, IP resuelta y caché."""
+    solo_superadmin = True
+
+    def get(self, request):
+        meta = request.META
+        return Response(diagnostico_service.diagnostico_red({
+            "remote_addr": meta.get("REMOTE_ADDR", ""),
+            "x_forwarded_for": meta.get("HTTP_X_FORWARDED_FOR", ""),
+            "x_real_ip": meta.get("HTTP_X_REAL_IP", ""),
+            "cf_connecting_ip": meta.get("HTTP_CF_CONNECTING_IP", ""),
+            "cf_ray": meta.get("HTTP_CF_RAY", ""),
+            "x_railway_edge": meta.get("HTTP_X_RAILWAY_EDGE", ""),
+        }))
 
 
 class SaludView(APIView):

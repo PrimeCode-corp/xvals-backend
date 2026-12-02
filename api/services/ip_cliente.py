@@ -1,15 +1,27 @@
 """
 IP real del visitante detrás de Cloudflare → borde de Railway → gunicorn.
 
-Función pura (recibe valores de cabeceras, nunca el `request`), usada por `_ip_cliente` (sesiones, logs de seguridad)
-y por el throttle por IP (`api.throttling.ThrottlePorIp`).
+Función pura (recibe valores de cabeceras, nunca el `request`), usada por `_ip_cliente` (sesiones, logs de seguridad),
+el throttle por IP (`api.throttling.ThrottlePorIp`) y el diagnóstico `GET /api/diagnostico/red/`.
 
-1. Par inmediato (quién se conectó al borde de Railway) = ÚLTIMA entrada de `X-Forwarded-For`; sin cabecera
-   (o con un valor que no es IP), `REMOTE_ADDR`. Vale tanto si Railway reemplaza la cabecera como si agrega al final.
+1. Par inmediato (quién se conectó al borde de Railway), en este orden:
+   a. `X-Real-IP`, si es una IP válida (Railway la documenta como la IP de quien se conecta a su borde);
+   b. si no, la PRIMERA entrada de `X-Forwarded-For`, si es válida;
+   c. si no, `REMOTE_ADDR`.
 2. Si el par está en los rangos de Cloudflare (o en `PROXIES_CONFIABLES`) y `CF-Connecting-IP` es una IP válida,
-   el cliente es `CF-Connecting-IP`.
-3. En cualquier otro caso el cliente es el par: quien entra directo a *.up.railway.app no puede inventar
-   `CF-Connecting-IP` ni entradas previas de `X-Forwarded-For`.
+   el cliente es `CF-Connecting-IP`. Cloudflare rechaza (403) peticiones que traen una `CF-Connecting-IP` propia,
+   así que por Cloudflare no se puede falsificar.
+3. En cualquier otro caso el cliente es el par.
+
+Por qué no la ÚLTIMA entrada de X-Forwarded-For (2026-12-02, medido en QA, commit 0a472a8): la cabecera llega como
+"<IP de Cloudflare>, …, <salto propio de Railway>" (p. ej. 46.151.194.130); la última es un nodo de Railway, no
+Cloudflare, así que `CF-Connecting-IP` nunca se usaba y el throttle contaba por nodo de Railway. La primera entrada
+sí era la IP de Cloudflare: el borde de Railway reemplaza la X-Forwarded-For que manda el cliente.
+
+Riesgo conocido: esto confía en que el borde de Railway SOBRESCRIBE `X-Real-IP` y `X-Forwarded-For` en todos los
+caminos. Si en alguno no lo hiciera (p. ej. entrando directo a *.up.railway.app), un cliente podría fingir un par
+de Cloudflare y elegir su `CF-Connecting-IP`. Comprobarlo con `GET /api/diagnostico/red/` (solo superadmin) desde
+ese camino, enviando cabeceras inventadas.
 """
 
 import ipaddress
@@ -75,18 +87,18 @@ def es_proxy_confiable(ip, proxies_extra=()):
     return ip is not None and any(ip in red for red in _redes(tuple(proxies_extra)) if red.version == ip.version)
 
 
-def par_inmediato(remote_addr, x_forwarded_for):
-    """Quién se conectó al borde de Railway: última entrada de X-Forwarded-For, si no REMOTE_ADDR."""
-    if x_forwarded_for:
-        ultima = ip_valida(str(x_forwarded_for).split(",")[-1])
-        if ultima is not None:
-            return ultima
-    return ip_valida(remote_addr)
+def par_inmediato(remote_addr, x_forwarded_for="", x_real_ip=""):
+    """Quién se conectó al borde de Railway: X-Real-IP, si no la primera entrada de X-Forwarded-For, si no
+    REMOTE_ADDR (cada uno solo si es una IP válida)."""
+    par = ip_valida(x_real_ip)
+    if par is None and x_forwarded_for:
+        par = ip_valida(str(x_forwarded_for).split(",")[0])
+    return par if par is not None else ip_valida(remote_addr)
 
 
-def ip_del_cliente(remote_addr, x_forwarded_for="", cf_connecting_ip="", proxies_extra=()):
+def ip_del_cliente(remote_addr, x_forwarded_for="", cf_connecting_ip="", proxies_extra=(), x_real_ip=""):
     """IP del visitante como texto normalizado, o None si no hay ninguna válida."""
-    par = par_inmediato(remote_addr, x_forwarded_for)
+    par = par_inmediato(remote_addr, x_forwarded_for, x_real_ip)
     if es_proxy_confiable(par, proxies_extra):
         cliente = ip_valida(cf_connecting_ip)
         if cliente is not None:
