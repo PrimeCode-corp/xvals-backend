@@ -75,7 +75,7 @@ Single app `api`, mounted at `/api/` (`core/urls.py`). Every route in `api/urls.
 
 - `PermisoPanel` (DRF default, deny by default) = user Bearer, or API client with `acceso=panel`. Each view declares what restricts it, read by `puede_por_rol(rol, metodo, view)`: `solo_usuarios` (never an API client), `solo_superadmin` (implies the former), `lectura_cliente` (the role `cliente` may use its `GET`/`HEAD`/`OPTIONS`). No permission → 403 `{error, motivo: "sin_permiso"}`.
 - `PermisoCliente` (public invitation views) = any API client, or a user with role superadmin or administrador. The role `cliente` gets 403: those endpoints send OTP codes to guests.
-- `PermisoUsuario` (`/api/cuenta/`) = user Bearer only, **even with `API_REQUIERE_TOKEN=False`** (the account needs a real user).
+- `PermisoUsuario` (`/api/cuenta/`, and `/api/usuarios/` together with `PermisoPanel`) = user Bearer only, **even with `API_REQUIERE_TOKEN=False`**: those actions need to know who performs them. No Bearer → 401.
 
 Open without Bearer: `auth/login`, `auth/2fa/*`, `auth/password/*`, `auth/token`, `auth/refresh`, `auth/logout` (optional Bearer), `salud/`, `webhook/whatsapp/`. `API_REQUIERE_TOKEN=False` disables `PermisoPanel` and `PermisoCliente`, roles included (dev only; then invalid tokens are ignored instead of 401).
 
@@ -132,7 +132,9 @@ A token baked into a browser build is public. The guest invitation frontend must
 - With two-step active the email cannot be changed from the account (400 `errores.email`, checked before the password so it does not count as a failure): codes and recovery links would go to an unverified mailbox. The user disables two-step first, or another administrator changes it.
 - Changing the email voids codes and links sent to the old address.
 
-**Users** (`/api/usuarios/`, `solo_usuarios`, `usuarios_service`; errors are `UsuarioError(status, data)`).
+**Users** (`/api/usuarios/`, `permission_classes = [PermisoUsuario, PermisoPanel]` + `solo_usuarios`, `usuarios_service`; errors are `UsuarioError(status, data)`).
+
+- A real user is always required, as in "Mi cuenta" (401 without Bearer even with the API open). `rol_usuario` returns `""` and `perfil_seguridad_de` raises for an unauthenticated user, so no profile row is ever created for one.
 
 - Visibility is the queryset `visibles(actor)`: superadmin sees everyone; administrador sees only the `cliente` users they created (`PerfilSeguridad.creado_por`). A user outside that set is 404, never 403.
 - `POST /usuarios/ {username, nombres, apellidos, email, rol}` → 201 with `invitacion: {enviada, destino}`. The user is created with an unusable password (state `invitado`) and receives the invitation link; setting the password makes them `activo`. An administrador can only create `cliente` (403 `rol_no_permitido`). The send is synchronous on purpose (the creator needs to know if it left); if it fails the link is voided and the panel offers `POST /usuarios/<id>/reenviar-invitacion/` (409 `ya_activo`, 429 within a minute).

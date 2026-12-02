@@ -4224,6 +4224,58 @@ class UsuariosPanelTests(TestCase):
         self.assertEqual(res.data, {"cerradas": 1})
         self.assertEqual(self.c.get("/api/usuarios/").status_code, 200)
 
+    # API abierta (API_REQUIERE_TOKEN=False) sin Bearer: como "Mi cuenta", el anónimo recibe 401 (nunca 500)
+    # y no se crea ningún PerfilSeguridad para él
+    def _anonimo_401(self, metodo, url, datos=None):
+        from api.models import PerfilSeguridad
+        perfiles = PerfilSeguridad.objects.count()
+        with override_settings(API_REQUIERE_TOKEN=False):
+            res = getattr(APIClient(), metodo)(url, datos or {}, format="json")
+        self.assertEqual(res.status_code, 401, f"{metodo} {url}")
+        self.assertIn("WWW-Authenticate", res.headers)
+        self.assertEqual(PerfilSeguridad.objects.count(), perfiles)
+
+    def test_api_abierta_anonimo_listar_401(self, correo, correo_login):
+        self._anonimo_401("get", "/api/usuarios/")
+
+    def test_api_abierta_anonimo_crear_401(self, correo, correo_login):
+        self._anonimo_401("post", "/api/usuarios/", {"username": "x", "email": "x@correo.com", "rol": "cliente"})
+        correo.assert_not_called()
+
+    def test_api_abierta_anonimo_actualizar_401(self, correo, correo_login):
+        self._anonimo_401("patch", f"/api/usuarios/{self.prime.pk}/", {"nombres": "Otro"})
+        self.prime.refresh_from_db()
+        self.assertEqual(self.prime.first_name, "Prime")
+
+    def test_api_abierta_anonimo_reenviar_invitacion_401(self, correo, correo_login):
+        self._anonimo_401("post", f"/api/usuarios/{self.prime.pk}/reenviar-invitacion/")
+        correo.assert_not_called()
+
+    def test_api_abierta_anonimo_cerrar_sesiones_401(self, correo, correo_login):
+        from api.models import SesionPanel
+        self._anonimo_401("post", f"/api/usuarios/{self.prime.pk}/cerrar-sesiones/")
+        self.assertTrue(SesionPanel.objects.filter(usuario=self.prime, revocado__isnull=True).exists())
+
+    def test_cliente_api_403_y_sin_bearer_401(self, correo, correo_login):
+        for acceso in ("panel", "invitacion"):
+            _, auth, secret = auth_service.crear_cliente(f"usuarios-{acceso}", acceso)
+            c = APIClient()
+            res = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+            c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
+            self.assertEqual(c.get("/api/usuarios/").status_code, 403, acceso)
+        self.assertEqual(APIClient().get("/api/usuarios/").status_code, 401)
+
+    def test_rol_y_perfil_de_anonimo(self, correo, correo_login):
+        from django.contrib.auth.models import AnonymousUser
+        from api.models import PerfilSeguridad, perfil_seguridad_de, rol_usuario
+        perfiles = PerfilSeguridad.objects.count()
+        self.assertEqual(rol_usuario(AnonymousUser()), "")
+        self.assertEqual(rol_usuario(None), "")
+        with self.assertRaises(ValueError):
+            perfil_seguridad_de(AnonymousUser())
+        self.assertEqual(PerfilSeguridad.objects.count(), perfiles)
+        self.assertEqual(rol_usuario(self.prime), "superadmin")  # usuarios reales: sin cambios
+
 
 def _cliente_http_con(username, password):
     c = APIClient()
