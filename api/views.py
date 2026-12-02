@@ -19,18 +19,23 @@ from datetime import datetime
 
 from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
-    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal
+    MensajeChat, RemitenteMensaje, WebhookWhatsapp, Canal, ConfiguracionPanel,
 )
 from api.serializers import (
     ConfiguracionWABASerializer, InvitadoSerializer, EnvioSerializer,
-    EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer
+    EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
+    ConfiguracionPanelSerializer,
 )
 from api.services.confirmacion_service import registrar_respuesta_invitado
-from api.services import invitacion_service, auth_service, exportacion_service, importacion_service
+from api.services import (
+    invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
+)
 from django.http import HttpResponse
 from django.utils import timezone
 from api.services.invitacion_service import InvitacionError
-from api.serializers import SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer
+from api.serializers import (
+    SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
+)
 from api.services.mailtrap_service import (
     enviar_invitacion_correo, estado_configuracion_mailtrap, enviar_correo_prueba
 )
@@ -194,26 +199,69 @@ class WABATestConnectionView(APIView):
         return Response(resultado, status=status.HTTP_200_OK if resultado["success"] else status.HTTP_400_BAD_REQUEST)
 
 
-def _filtrar_invitados(queryset, search: str):
+def _es_verdadero(valor) -> bool:
+    return str(valor or '').strip().lower() in ('1', 'true', 't', 'si', 'sí', 'on')
+
+
+def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None, incompletos: bool = False):
+    """
+    Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene).
+    `incompletos`: solo los que tienen vacío algún campo obligatorio hoy (`datos_faltantes`).
+    """
+    config = config or ConfiguracionPanel.actual()
+    if incompletos:
+        queryset = queryset.filter(config.filtro_incompletos())
     if search:
-        queryset = queryset.annotate(
-            nombre_busqueda=Concat('nombres', Value(' '), 'ap_paterno', Value(' '), 'ap_materno')
-        ).filter(
-            Q(nombre_busqueda__icontains=search) |
-            Q(telefono__icontains=search) |
-            Q(correo__icontains=search) |
-            Q(documento__icontains=search)
-        )
+        partes = ['nombres']
+        for apellido in ('ap_paterno', 'ap_materno'):
+            if config.activo(apellido):
+                partes += [Value(' '), apellido]
+        filtro = Q(nombre_busqueda__icontains=search)
+        for campo, columna in (('telefono', 'telefono'), ('correo', 'correo'), ('dni', 'documento')):
+            if config.activo(campo):
+                filtro |= Q(**{f'{columna}__icontains': search})
+        queryset = queryset.annotate(nombre_busqueda=Concat(*partes)).filter(filtro)
     return queryset
 
 
+class ConfiguracionPanelView(APIView):
+    """
+    `GET/PATCH /api/configuracion/`: campos del participante (DNI, apellido materno, correo, celular), cada uno
+    `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
+    `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
+    """
+    @staticmethod
+    def _respuesta(config):
+        # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total})
+        return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes()})
+
+    def get(self, request):
+        return self._respuesta(ConfiguracionPanel.actual())
+
+    def patch(self, request):
+        serializer = ConfiguracionPanelSerializer(ConfiguracionPanel.actual(), data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return self._respuesta(serializer.save())
+
+    post = patch  # el panel guarda las demás configuraciones con POST
+
+
 class ExportarInvitadosExcelView(APIView):
-    """`GET /api/invitados/exportar/[?search=]`: participantes en .xlsx (mismo filtro que la lista)."""
+    """
+    `GET /api/invitados/exportar/[?search=&incompletos=1]`: participantes en .xlsx (mismos filtros que la lista).
+    Con `incompletos=1` sirve para llenar los datos faltantes y subirlo con `modo=completar`.
+    """
 
     def get(self, request):
         search = request.query_params.get('search', '').strip()
-        queryset = _filtrar_invitados(Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search)
-        contenido = exportacion_service.excel_invitados(queryset)
+        config = ConfiguracionPanel.actual()
+        queryset = _filtrar_invitados(
+            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
+            incompletos=_es_verdadero(request.query_params.get('incompletos')))
+        columnas = [exportacion_service.COLUMNAS[importacion_service.CAMPOS.index(c)]
+                    for c in importacion_service.campos_activos(config)]
+        contenido = exportacion_service.excel_invitados(queryset, columnas)
         nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
         respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
         respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
@@ -226,20 +274,25 @@ class ImportarInvitadosExcelView(APIView):
     `POST /api/invitados/importar/`: registra participantes desde el Excel de la exportación
     (multipart, campo `archivo`) o, para reintentar las filas corregidas en el panel, desde JSON
     `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono}]}`.
-    Responde 200 con el resumen (`importados`, `omitidos`, `errores` por fila) aunque haya filas con error.
+    `modo=completar` (campo del multipart o del JSON): solo completa. A los participantes que ya existen les
+    llena los datos vacíos con los del archivo (nunca sobrescribe); las filas que no son de nadie se omiten.
+    Responde 200 con el resumen (`importados`, `completados`, `omitidos`, `errores` por fila) aunque haya
+    filas con error.
     """
 
     def post(self, request):
         try:
+            config = ConfiguracionPanel.actual()
+            completar = str(request.data.get('modo') or '').strip().lower() == 'completar'
             archivo = request.FILES.get('archivo')
             if archivo:
-                filas = importacion_service.leer_excel(archivo.read())
+                filas = importacion_service.leer_excel(archivo.read(), config, completar=completar)
             else:
                 filas = request.data.get('filas')
                 if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
                     return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
                                     status=status.HTTP_400_BAD_REQUEST)
-            return Response(importacion_service.importar_filas(filas))
+            return Response(importacion_service.importar_filas(filas, config, completar=completar))
         except importacion_service.ImportacionError as e:
             return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -250,9 +303,11 @@ class InvitadoListCreateView(APIView):
     """
     def get(self, request):
         search = request.query_params.get('search', '').strip()
+        config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
-            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'), search)
-        serializer = InvitadoSerializer(queryset, many=True)
+            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
+            search, config, incompletos=_es_verdadero(request.query_params.get('incompletos')))
+        serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
         return Response(serializer.data)
 
     def post(self, request):
@@ -308,23 +363,30 @@ class InvitadoByTokenView(APIView):
     def get(self, request, token):
         invitado = get_object_or_404(Invitado, token=token)
         evento = invitado.evento
+        config = ConfiguracionPanel.actual()
+        solicitar_dni = config.activo("dni")
         return Response({
             "id": invitado.id,
-            "nombre_completo": invitado.nombre_completo,
+            "nombre_completo": config.nombre_visible(invitado),
             "telefono": invitado.telefono,
+            # Campos activos en el panel (el formulario oculta los demás)
+            "configuracion": ConfiguracionPanelSerializer(config).data,
             "pases_asignados": invitado.pases_asignados,  # pases extra
             "pases_totales": invitado.pases_totales,
             "pases_confirmados": invitado.pases_confirmados,
             "estado": invitado.estado,
             "token": invitado.token,
             "respondido_en": invitado.respondido_en,
-            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera,
-            "dni": invitado.dni,
+            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera if config.respuesta_activo("mensaje") else None,
+            "solicitar_dni": solicitar_dni,  # el formulario oculta el DNI (titular y acompañantes) si es False
+            "dni": invitado.dni if solicitar_dni else None,
             "fecha_nacimiento": invitado.fecha_nacimiento,
             "edad": invitado.edad,
-            "restricciones_alimentarias": invitado.restricciones_alimentarias,
+            "restricciones_alimentarias": (invitado.restricciones_alimentarias
+                                           if config.respuesta_activo("alergias") else None),
             "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
-            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True).data,
+            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
+                                           context={"config": config}).data,
             "evento": {
                 "nombre_quinceanera": evento.nombre_quinceanera if evento else "Amanda Claribel",
                 "fecha": evento.fecha if evento else None,
@@ -356,6 +418,17 @@ class InvitadoByTokenView(APIView):
         })
 
 
+def _bloqueo_de_envio(invitado):
+    """
+    409 si la invitación está bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
+    invitaciones hasta que los complete (sí "Pedir datos faltantes"). Sin `Envio`. None si se puede enviar.
+    """
+    faltantes = ConfiguracionPanel.actual().datos_faltantes_panel(invitado)
+    if not faltantes:
+        return None
+    return Response(invitacion_service.error_bloqueo(faltantes), status=status.HTTP_409_CONFLICT)
+
+
 class EnviarInvitacionWABAView(APIView):
     """
     Envía la invitación a un participante específico por WhatsApp Business Cloud API.
@@ -363,6 +436,9 @@ class EnviarInvitacionWABAView(APIView):
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         use_text_fallback = request.data.get('use_text_fallback', False)
+        bloqueo = _bloqueo_de_envio(invitado)
+        if bloqueo:
+            return bloqueo
 
         resultado = enviar_invitacion_waba(
             invitado=invitado,
@@ -409,6 +485,8 @@ class EnviarMasivoWABAView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": fallidos_count,
+            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
+            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
             "filtros": filtros,
             "detalles": resultados
         }, status=status.HTTP_200_OK)
@@ -420,6 +498,9 @@ class EnviarInvitacionCorreoView(APIView):
     """
     def post(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
+        bloqueo = _bloqueo_de_envio(invitado)
+        if bloqueo:
+            return bloqueo
         resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)
@@ -453,9 +534,23 @@ class EnviarMasivoCorreoView(APIView):
             "total_procesados": len(resultados),
             "enviados_exitosos": enviados_count,
             "fallidos": len(resultados) - enviados_count,
+            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
+            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
             "filtros": filtros,
             "detalles": resultados,
         }, status=status.HTTP_200_OK)
+
+
+class PedirDatosFaltantesView(APIView):
+    """
+    `POST /api/invitados/pedir-datos/` {invitado_ids?, canal?: auto|correo|whatsapp}: envía a los participantes
+    con datos faltantes el enlace para completarlos (ver `pedir_datos_service`).
+    """
+    def post(self, request):
+        try:
+            return Response(pedir_datos_service.pedir_datos_faltantes(request.data))
+        except pedir_datos_service.PedirDatosError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
 
 
 class EnvioListView(APIView):
@@ -782,6 +877,26 @@ class InvitacionPermisoView(InvitacionPublicaBaseView):
 
     def get(self, request, token):
         return Response(invitacion_service.estado_permiso(_permiso_de(request), token))
+
+
+class InvitacionDatosView(InvitacionPublicaBaseView):
+    """
+    `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {dni, ap_materno, correo,
+    telefono}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes`). Solo llena
+    campos vacíos; exige todos los faltantes (400 `{errores: {campo}}`). No consume el permiso ni cambia la
+    respuesta: sirve también a quien ya confirmó. 200 `{completados, datos, respuesta, datos_faltantes}`.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request, token):
+        invitado, _, _, _ = invitacion_service.validar_permiso(_permiso_de(request), token)
+        serializer = DatosFaltantesSerializer(
+            data=request.data, context={"invitado": invitado, "config": ConfiguracionPanel.actual()})
+        if not serializer.is_valid():
+            return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(invitacion_service.completar_datos(invitado, serializer.validated_data))
 
 
 def _ip_cliente(request):

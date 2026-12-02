@@ -1,0 +1,18 @@
+{% autoescape off %}MIS XV AÑOS — {{ nombre_quinceanera }}
+
+COMPLETA TUS DATOS
+
+Hola, {{ invitado.saludo }}
+
+Para organizar los XV de {{ nombre_quinceanera }} necesitamos que completes algunos datos de tu invitación.
+
+NOS FALTA
+{% for etiqueta in faltantes %}- {{ etiqueta }}
+{% endfor %}
+Complétalos aquí (solo toma un minuto; tu respuesta a la invitación no cambia):
+{{ enlace }}
+
+Este enlace es personal: por favor, no lo compartas. Tus datos se tratan conforme a la Ley N.º 29733 de Protección de Datos Personales y solo se usan para organizar el evento.
+
+XVals · Tus quince, a tu ritmo
+{% endautoescape %}

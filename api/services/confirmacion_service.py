@@ -73,16 +73,17 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
     for indice in range(pases - 1):
         acomp = acompanantes[indice] if indice < len(acompanantes) else {}
         fecha_nac = acomp.get("fecha_nacimiento")
-        Pase.objects.update_or_create(
-            invitado=invitado, numero=indice + 2,
-            defaults={
-                "es_titular": False,
-                "nombre_completo": (acomp.get("nombre_completo") or "").strip(),
-                "dni": acomp.get("dni") or "",
-                "fecha_nacimiento": fecha_nac,
-                "edad": calcular_edad(fecha_nac) if fecha_nac else acomp.get("edad"),
-            },
-        )
+        defaults = {
+            "es_titular": False,
+            "nombre_completo": (acomp.get("nombre_completo") or "").strip(),
+            "dni": acomp.get("dni") or "",
+            "fecha_nacimiento": fecha_nac,
+            "edad": calcular_edad(fecha_nac) if fecha_nac else acomp.get("edad"),
+        }
+        if acomp.get("dni") is None and "dni" in acomp:
+            # DNI desactivado en el panel (el serializer lo deja en None): se conserva el que ya tenía
+            del defaults["dni"]
+        Pase.objects.update_or_create(invitado=invitado, numero=indice + 2, defaults=defaults)
 
     # Si redujo la cantidad de pases, liberar los sobrantes (sin tocar los ya usados en puerta)
     invitado.pases.filter(numero__gt=pases, ingreso_en__isnull=True).delete()

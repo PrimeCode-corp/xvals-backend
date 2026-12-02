@@ -27,4 +27,14 @@ def enlace_invitacion(token: str, base_url: str | None = None) -> str:
 
 def enlace_confirmar(token: str, base_url: str | None = None) -> str:
     """https://www.xvals.net/i/<token>/confirmar: el enlace de los mensajes de confirmación."""
-    return f"{enlace_invitacion(token, base_url)}/confirmar"
+    return f"{enlace_invitacion(token, base_url)}{SUFIJO_CONFIRMAR}"
+
+
+SUFIJO_CONFIRMAR = "/confirmar"
+# Página donde el invitado completa los datos que le faltan (tras verificar su código)
+SUFIJO_DATOS = "/datos"
+
+
+def enlace_completar_datos(token: str, base_url: str | None = None) -> str:
+    """https://www.xvals.net/i/<token>/datos: el enlace de "Pedir datos faltantes"."""
+    return f"{enlace_invitacion(token, base_url)}{SUFIJO_DATOS}"

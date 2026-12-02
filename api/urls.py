@@ -30,6 +30,9 @@ from api.views import (
     InvitacionOtpVerificarView,
     InvitacionPermisoView,
     RespuestaInvitacionView,
+    ConfiguracionPanelView,
+    InvitacionDatosView,
+    PedirDatosFaltantesView,
 )
 
 urlpatterns = [
@@ -38,6 +41,8 @@ urlpatterns = [
     path('invitacion/<str:token>/otp/', InvitacionOtpView.as_view(), name='invitacion-otp'),
     path('invitacion/<str:token>/otp/verificar/', InvitacionOtpVerificarView.as_view(), name='invitacion-otp-verificar'),
     path('invitacion/<str:token>/permiso/', InvitacionPermisoView.as_view(), name='invitacion-permiso'),
+    # El invitado completa los datos obligatorios que le faltan (Bearer = permiso del OTP; no lo consume)
+    path('invitacion/<str:token>/datos/', InvitacionDatosView.as_view(), name='invitacion-datos'),
     path('respuestas/', RespuestaInvitacionView.as_view(), name='respuestas'),
 
     # Sesión del panel
@@ -55,11 +60,15 @@ urlpatterns = [
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
     path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
 
+    # Opciones del registro de participantes (p. ej. pedir o no el DNI)
+    path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),
+
     # Gestión de Participantes / Invitados
-    path('invitados/', InvitadoListCreateView.as_view(), name='invitados-list-create'),
+    path('invitados/',InvitadoListCreateView.as_view(), name='invitados-list-create'),
     path('invitados/exportar/', ExportarInvitadosExcelView.as_view(), name='invitados-exportar'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
+    path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
     # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),

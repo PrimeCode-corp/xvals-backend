@@ -221,7 +221,8 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
     contenido = construir_contenido_invitacion(invitado, base_url)
     payload = {
         "from": {"email": cred.sender_email, "name": cred.sender_name},
-        "to": [{"email": correo, "name": invitado.nombre_completo}],
+        # Sin nombre (lo completa el invitado al confirmar) no se manda `name` vacío
+        "to": [{"email": correo, **({"name": invitado.nombre_completo} if invitado.nombre_completo else {})}],
         "subject": contenido["subject"],
         "html": contenido["html"],
         "text": contenido["text"],
