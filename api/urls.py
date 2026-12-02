@@ -2,6 +2,7 @@ from django.urls import path, re_path
 from api.views import (
     api_status,
     SaludView,
+    DiagnosticoRedView,
     ConfiguracionWABAView,
     WABATestConnectionView,
     InvitadoListCreateView,
@@ -101,6 +102,7 @@ urlpatterns = [
     # Estado general
     path('status/', api_status, name='api-status'),
     path('salud/', SaludView.as_view(), name='api-salud'),
+    path('diagnostico/red/', DiagnosticoRedView.as_view(), name='api-diagnostico-red'),
 
     # Configuración Meta WhatsApp Business Cloud API
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),

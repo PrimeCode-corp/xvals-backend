@@ -11,6 +11,7 @@ def ip_de_meta(meta):
         meta.get("HTTP_X_FORWARDED_FOR", ""),
         meta.get("HTTP_CF_CONNECTING_IP", ""),
         settings.PROXIES_CONFIABLES,
+        x_real_ip=meta.get("HTTP_X_REAL_IP", ""),
     )
 
 
