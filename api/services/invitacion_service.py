@@ -32,9 +32,8 @@ from api.models import (
 from api.services import respuestas_service
 from common.services.utilidades import enmascarar_correo, enmascarar_telefono
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
-from api.services.mailtrap_service import (
-    NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion, enviar_correo_simple,
-)
+from api.services.correo_transporte import enviar_correo_simple
+from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
 from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
 
 logger = logging.getLogger(__name__)

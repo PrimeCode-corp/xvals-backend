@@ -42,15 +42,13 @@ from api.services.invitacion_service import InvitacionError
 from api.serializers import (
     SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
 )
-from api.services.mailtrap_service import (
-    enviar_invitacion_correo, estado_configuracion_mailtrap, enviar_correo_prueba
-)
+from api.services.correo_transporte import enviar_correo_prueba, estado_configuracion_mailtrap
+from api.services.mailtrap_service import enviar_invitacion_correo
 from api.models import ConfiguracionCorreo
 from api.serializers import ConfiguracionCorreoSerializer
 from api.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
-from api.services.waba_service import (
-    test_waba_credentials, enviar_invitacion_waba, enviar_mensaje_texto_directo
-)
+from api.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
+from api.services.whatsapp_transporte import test_waba_credentials
 
 
 @api_view(['GET'])

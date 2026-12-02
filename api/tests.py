@@ -139,7 +139,7 @@ class MailtrapServiceTests(TestCase):
             nombre_completo="Juan Perez", correo="juan@example.com", pases_asignados=2
         )
 
-    @patch("api.services.mailtrap_service.requests.post")
+    @patch("api.services.correo_transporte.requests.post")
     def test_envio_exitoso_registra_envio(self, mock_post):
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["abc-123"]})
 
@@ -177,7 +177,7 @@ class MailtrapServiceTests(TestCase):
         self.assertLess(tamano_nombre("Tamara Sangama Juruntu")[0], 42)
 
 
-    @patch("api.services.mailtrap_service.requests.post")
+    @patch("api.services.correo_transporte.requests.post")
     def test_error_de_mailtrap(self, mock_post):
         mock_post.return_value = MagicMock(status_code=401, json=lambda: {"success": False, "errors": ["Unauthorized"]})
         res = enviar_invitacion_correo(self.invitado)
@@ -186,7 +186,7 @@ class MailtrapServiceTests(TestCase):
         self.assertEqual(envio.estado, EstadoEnvio.FALLIDO)
         self.assertEqual(envio.error_detalle, "Unauthorized")
 
-    @patch("api.services.mailtrap_service.requests.post")
+    @patch("api.services.correo_transporte.requests.post")
     def test_correo_invalido_no_llama_api(self, mock_post):
         self.invitado.correo = ""
         res = enviar_invitacion_correo(self.invitado)
@@ -248,7 +248,7 @@ class ConfiguracionCorreoTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("inbox_id", res.data)
 
-    @patch("api.services.mailtrap_service.requests.post")
+    @patch("api.services.correo_transporte.requests.post")
     def test_config_del_panel_tiene_prioridad(self, mock_post):
         self.guardar()
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["m1"]})
@@ -258,7 +258,7 @@ class ConfiguracionCorreoTests(TestCase):
         self.assertEqual(mock_post.call_args.kwargs["headers"]["Authorization"], "Bearer panel-token-123456")
         self.assertEqual(mock_post.call_args.kwargs["json"]["from"]["email"], "panel@example.com")
 
-    @patch("api.services.mailtrap_service.requests.post")
+    @patch("api.services.correo_transporte.requests.post")
     def test_correo_de_prueba_marca_verificado(self, mock_post):
         self.guardar()
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["m1"]})
@@ -790,7 +790,7 @@ class ClienteApiTests(TestCase):
 @override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
                    WHATSAPP_INSTANCE="inst123", WHATSAPP_OTP_APP="XVals")
 class WhatsAppOtpTests(TestCase):
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_envia_por_api_prime_code(self, mock_post):
         import json as _json
         from api.services.waba_service import enviar_codigo_otp_waba
@@ -807,7 +807,7 @@ class WhatsAppOtpTests(TestCase):
         self.assertIn("Vence en *5 minutos*", body["text"])
         self.assertIn("*XVals*", body["text"])
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_error_de_la_api(self, mock_post):
         from api.services.waba_service import enviar_codigo_otp_waba
         mock_post.return_value = MagicMock(
@@ -2574,7 +2574,7 @@ class ConfirmacionWhatsAppTests(TestCase):
                "mensaje": "—", "cierre": "No incluye pases adicionales.", "enlace": "https://www.xvals.net/i/tok"}
 
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2590,7 +2590,7 @@ class ConfirmacionWhatsAppTests(TestCase):
             self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
 
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_si_meta_falla_no_usa_prime_code(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2606,7 +2606,7 @@ class ConfirmacionWhatsAppTests(TestCase):
         res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
         self.assertEqual(res["code"], "CONFIG_MISSING")
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2703,7 +2703,7 @@ class DisenoWhatsAppTests(TestCase):
             "Este enlace es personal: por favor, no lo compartas."
         ))
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("api.services.whatsapp_transporte.requests.post")
     def test_con_las_plantillas_hermanas_elige_segun_la_respuesta(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -3479,7 +3479,7 @@ class RecuperacionPasswordTests(TestCase):
 
     def test_envio_en_segundo_plano_sin_bd(self, correo):
         """El envío va en un hilo (la respuesta no espera a Mailtrap) y recibe las credenciales ya leídas."""
-        from api.services.mailtrap_service import CredencialesMailtrap
+        from api.services.correo_transporte import CredencialesMailtrap
         with patch("api.services.login_service._en_segundo_plano", return_value=None) as lanzar:
             self.assertEqual(self.olvide("admin").status_code, 200)
             self.assertEqual(self.olvide("nadie").status_code, 200)
