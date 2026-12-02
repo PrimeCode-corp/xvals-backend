@@ -2,7 +2,7 @@
 IP real del visitante detrás de Cloudflare → borde de Railway → gunicorn.
 
 Función pura (recibe valores de cabeceras, nunca el `request`), usada por `_ip_cliente` (sesiones, logs de seguridad),
-el throttle por IP (`api.throttling.ThrottlePorIp`) y el diagnóstico `GET /api/diagnostico/red/`.
+el throttle por IP (`common.throttling.ThrottlePorIp`) y el diagnóstico `GET /api/diagnostico/red/`.
 
 1. Par inmediato, en este orden:
    a. `X-Real-IP`, si es una IP válida;

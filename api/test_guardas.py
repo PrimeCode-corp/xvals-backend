@@ -6,9 +6,11 @@ Guardas permanentes del proyecto (no dependen de dónde vive el código):
 """
 
 import io
+import unittest
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
+from unittest.mock import patch
 
 import requests
 from django.apps import apps
@@ -16,7 +18,7 @@ from django.core.management import call_command
 from django.template.loader import get_template
 from django.test import SimpleTestCase, TestCase
 
-from core.pruebas import LlamadaHttpEnTests
+from core.pruebas import LlamadaHttpEnTests, RunnerSinRed
 
 
 class TestsSinRedTests(SimpleTestCase):
@@ -29,6 +31,17 @@ class TestsSinRedTests(SimpleTestCase):
     def test_urllib_bloqueado(self):
         with self.assertRaises(LlamadaHttpEnTests):
             urllib.request.urlopen("https://example.com", timeout=1)
+
+    def test_intento_atrapado_hace_fallar_la_suite(self):
+        # Aunque el código atrape la excepción y el test pase, el runner suma el intento a los fallos
+        resultado = unittest.TestResult()
+        runner = RunnerSinRed(verbosity=0)
+        with patch("core.pruebas.INTENTOS", []):
+            self.assertEqual(runner.suite_result(unittest.TestSuite(), resultado), 0)
+        with patch("core.pruebas.INTENTOS", ["invitaciones/x.py:10 enviar <- tests.py:5 test_algo"]):
+            self.assertEqual(runner.suite_result(unittest.TestSuite(), resultado), 1)
+        with patch("core.pruebas.INTENTOS", ["api/test_guardas.py:20 test_requests_bloqueado"]):
+            self.assertEqual(runner.suite_result(unittest.TestSuite(), resultado), 0)
 
 
 class MigracionesAlDiaTests(TestCase):

@@ -51,10 +51,19 @@ class RunnerSinRed(DiscoverRunner):
     def teardown_test_environment(self, **kwargs):
         for objeto, nombre, original in getattr(self, "_originales", []):
             setattr(objeto, nombre, original)
-        # Los de `api.test_guardas` son intencionales (comprueban el bloqueo)
-        reales = [i for i in INTENTOS if "test_guardas" not in i]
+        reales = intentos_reales()
         if reales:
             sys.stderr.write(f"\nATENCIÓN: {len(reales)} llamada(s) HTTP real(es) bloqueada(s) en tests:\n")
             for intento in reales:
                 sys.stderr.write(f"  - {intento}\n")
         super().teardown_test_environment(**kwargs)
+
+    def suite_result(self, suite, result, **kwargs):
+        # Una llamada bloqueada cuenta como fallo aunque el código la haya atrapado (p. ej. `except Exception`)
+        # y el test haya pasado: la suite termina con código de salida distinto de cero.
+        return super().suite_result(suite, result, **kwargs) + len(intentos_reales())
+
+
+def intentos_reales() -> list:
+    """Intentos bloqueados que no son los intencionales de `api.test_guardas` (comprueban el bloqueo)."""
+    return [i for i in INTENTOS if "test_guardas" not in i]

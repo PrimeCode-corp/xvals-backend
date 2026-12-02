@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 from zoneinfo import ZoneInfo
 
 import requests
@@ -8,33 +7,12 @@ from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
 from api.services.enlaces import enlace_invitacion
+from common.services.utilidades import normalizar_telefono_e164
 
 logger = logging.getLogger(__name__)
 
 META_GRAPH_API_VERSION = "v21.0"
 META_GRAPH_URL = f"https://graph.facebook.com/{META_GRAPH_API_VERSION}"
-
-def normalizar_telefono_e164(telefono: str, codigo_pais_defecto: str = "51") -> str:
-    """
-    Normaliza un número al formato internacional E.164 (ej. +51987654321).
-    """
-    if not telefono:
-        return ""
-    limpio = re.sub(r"[^\d+]", "", telefono.strip())
-    
-    if limpio.startswith("+"):
-        return limpio
-    
-    # Celular Perú (9 dígitos)
-    if len(limpio) == 9 and limpio.startswith("9"):
-        return f"+{codigo_pais_defecto}{limpio}"
-    
-    # Con 51 delante pero sin +
-    if len(limpio) == 11 and limpio.startswith("51"):
-        return f"+{limpio}"
-        
-    return f"+{limpio}"
-
 
 def test_waba_credentials(phone_number_id: str, access_token: str) -> dict:
     """

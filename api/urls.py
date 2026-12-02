@@ -1,8 +1,7 @@
 from django.urls import path, re_path
+from common.views import DiagnosticoRedView, SaludView
 from api.views import (
     api_status,
-    SaludView,
-    DiagnosticoRedView,
     ConfiguracionWABAView,
     WABATestConnectionView,
     InvitadoListCreateView,
