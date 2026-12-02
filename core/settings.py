@@ -172,6 +172,9 @@ STORAGES = {
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Tests sin red: cualquier llamada HTTP real sin `patch` falla en vez de salir (core/pruebas.py)
+TEST_RUNNER = 'core.pruebas.RunnerSinRed'
+
 
 # Caché (hoy solo la usan los límites por IP de DRF).
 # Producción: FileBasedCache, compartida entre los workers de gunicorn del mismo contenedor (LocMemCache es por

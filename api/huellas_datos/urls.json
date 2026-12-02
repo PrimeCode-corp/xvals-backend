@@ -1,0 +1,1066 @@
+[
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitacion-publica",
+  "permisos": [
+   "PermisoCliente"
+  ],
+  "ruta": "api/invitacion/<str:token>/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "InvitacionPublicaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitacion-otp",
+  "permisos": [
+   "PermisoCliente"
+  ],
+  "ruta": "api/invitacion/<str:token>/otp/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "InvitacionOtpView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitacion-otp-verificar",
+  "permisos": [
+   "PermisoCliente"
+  ],
+  "ruta": "api/invitacion/<str:token>/otp/verificar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "InvitacionOtpVerificarView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitacion-permiso",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/invitacion/<str:token>/permiso/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "InvitacionPermisoView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitacion-datos",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/invitacion/<str:token>/datos/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "InvitacionDatosView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "respuestas",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/respuestas/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "RespuestaInvitacionView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-login",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/login/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "login",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "LoginView"
+ },
+ {
+  "autenticacion": [
+   "BearerOpcionalAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-logout",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/logout/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "LogoutView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-refresh",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/refresh/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "login",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "RefreshView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-2fa-verificar",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/2fa/verificar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "login",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "Verificar2FAView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-2fa-reenviar",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/2fa/reenviar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "login",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "Reenviar2FAView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-password-olvide",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/password/olvide/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "recuperacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "OlvidePasswordView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-password-validar",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/password/validar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "recuperacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "ValidarRecuperacionView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-password-restablecer",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/password/restablecer/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "recuperacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "RestablecerPasswordView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "auth-token",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/^auth/token/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "login",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "TokenClienteView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "PATCH"
+  ],
+  "name": "cuenta",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "cuenta-password",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/password/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaPasswordView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "cuenta-2fa-solicitar",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/2fa/solicitar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaDosPasosSolicitarView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "cuenta-2fa-confirmar",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/2fa/confirmar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaDosPasosConfirmarView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "cuenta-2fa-desactivar",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/2fa/desactivar/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaDosPasosDesactivarView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "cuenta-sesiones",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/sesiones/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaSesionesView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "cuenta-sesiones-cerrar-otras",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/sesiones/cerrar-otras/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaCerrarOtrasSesionesView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "DELETE"
+  ],
+  "name": "cuenta-sesion",
+  "permisos": [
+   "PermisoUsuario"
+  ],
+  "ruta": "api/^cuenta/sesiones/(?P<pk>[0-9]+)/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CuentaSesionDetalleView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "usuarios",
+  "permisos": [
+   "PermisoUsuario",
+   "PermisoPanel"
+  ],
+  "ruta": "api/^usuarios/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "UsuariosView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "PATCH"
+  ],
+  "name": "usuario",
+  "permisos": [
+   "PermisoUsuario",
+   "PermisoPanel"
+  ],
+  "ruta": "api/^usuarios/(?P<pk>[0-9]+)/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "UsuarioDetalleView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "usuario-reenviar-invitacion",
+  "permisos": [
+   "PermisoUsuario",
+   "PermisoPanel"
+  ],
+  "ruta": "api/^usuarios/(?P<pk>[0-9]+)/reenviar-invitacion/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "UsuarioReenviarInvitacionView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "usuario-cerrar-sesiones",
+  "permisos": [
+   "PermisoUsuario",
+   "PermisoPanel"
+  ],
+  "ruta": "api/^usuarios/(?P<pk>[0-9]+)/cerrar-sesiones/?$",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "UsuarioCerrarSesionesView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET"
+  ],
+  "name": "api-status",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/status/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "api_status"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "api-salud",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/salud/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "SaludView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "api-diagnostico-red",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/diagnostico/red/",
+  "solo_superadmin": true,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "DiagnosticoRedView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "waba-config",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/waba/config/",
+  "solo_superadmin": true,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ConfiguracionWABAView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "waba-test",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/waba/test/",
+  "solo_superadmin": true,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "WABATestConnectionView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET",
+   "PATCH",
+   "POST"
+  ],
+  "name": "configuracion-panel",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/configuracion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ConfiguracionPanelView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "invitados-list-create",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadoListCreateView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitados-exportar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/exportar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ExportarInvitadosExcelView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-importar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/importar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ImportarInvitadosExcelView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-eliminar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/eliminar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EliminarInvitadosView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-pedir-datos",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/pedir-datos/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "PedirDatosFaltantesView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "DELETE",
+   "GET",
+   "PATCH"
+  ],
+  "name": "invitado-detail",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadoDetailView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitado-respuestas",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/respuestas/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RespuestasInvitadoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-respuesta-restaurar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/respuestas/<int:rid>/restaurar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RestaurarRespuestaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-limpiar-respuesta",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/limpiar-respuesta/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "LimpiarRespuestaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-revertir-respuesta",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/revertir-respuesta/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RevertirRespuestaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "invitado-by-token",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/token/<str:token>/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadoByTokenView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-enviar-waba",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/enviar-waba/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EnviarInvitacionWABAView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-enviar-masivo-waba",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/enviar-masivo-waba/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EnviarMasivoWABAView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "DELETE",
+   "GET",
+   "POST"
+  ],
+  "name": "correo-config",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/correo/config/",
+  "solo_superadmin": true,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ConfiguracionCorreoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "correo-test",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/correo/test/",
+  "solo_superadmin": true,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CorreoTestView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-enviar-correo",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/enviar-correo/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EnviarInvitacionCorreoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-enviar-masivo-correo",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/enviar-masivo-correo/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EnviarMasivoCorreoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "invitado-mensajes",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/mensajes/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadoMensajesView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-simular-respuesta",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/simular-respuesta/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "SimularRespuestaInvitadoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET"
+  ],
+  "name": "envios-list",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/envios/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EnvioListView"
+ },
+ {
+  "autenticacion": [],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "meta-webhook-whatsapp",
+  "permisos": [
+   "AllowAny"
+  ],
+  "ruta": "api/webhook/whatsapp/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "MetaWebhookView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "api-chat",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/chat/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ChatAssistantView"
+ }
+]
