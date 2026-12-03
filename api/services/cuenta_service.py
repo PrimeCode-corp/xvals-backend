@@ -33,7 +33,7 @@ from api.models import (
 )
 from api.services import login_service
 from common.services.utilidades import enmascarar_correo
-from api.services.correo_transporte import enviar_correo_simple
+from messaging.services.correo_transporte import enviar_correo_simple
 
 logger = logging.getLogger(__name__)
 

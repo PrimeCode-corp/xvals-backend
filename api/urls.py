@@ -1,9 +1,10 @@
 from django.urls import path, re_path
 from common.views import DiagnosticoRedView, SaludView
+from messaging.views import (
+    ConfiguracionCorreoView, ConfiguracionWABAView, CorreoTestView, MetaWebhookView, WABATestConnectionView,
+)
 from api.views import (
     api_status,
-    ConfiguracionWABAView,
-    WABATestConnectionView,
     InvitadoListCreateView,
     ExportarInvitadosExcelView,
     ImportarInvitadosExcelView,
@@ -18,12 +19,9 @@ from api.views import (
     EnviarMasivoWABAView,
     EnviarInvitacionCorreoView,
     EnviarMasivoCorreoView,
-    ConfiguracionCorreoView,
-    CorreoTestView,
     EnvioListView,
     InvitadoMensajesView,
     SimularRespuestaInvitadoView,
-    MetaWebhookView,
     ChatAssistantView,
     LoginView,
     UsuariosView,

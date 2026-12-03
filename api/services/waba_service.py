@@ -1,7 +1,7 @@
 """
 Composición de los mensajes de WhatsApp: invitación (registra `Envio`), chat directo (`MensajeChat`), OTP y
 confirmación de respuesta. El transporte (credenciales y llamadas a Meta / Prime Code) está en
-`api/services/whatsapp_transporte.py`; `enviar_invitacion_waba` y `enviar_mensaje_texto_directo` todavía hacen
+`messaging/services/whatsapp_transporte.py`; `enviar_invitacion_waba` y `enviar_mensaje_texto_directo` todavía hacen
 su propio `requests.post` a Meta.
 """
 import logging
@@ -12,7 +12,7 @@ from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
 from api.services.enlaces import enlace_invitacion
-from api.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla, enviar_texto_whatsapp
+from messaging.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla, enviar_texto_whatsapp
 from common.services.utilidades import normalizar_telefono_e164
 
 logger = logging.getLogger(__name__)

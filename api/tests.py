@@ -139,7 +139,7 @@ class MailtrapServiceTests(TestCase):
             nombre_completo="Juan Perez", correo="juan@example.com", pases_asignados=2
         )
 
-    @patch("api.services.correo_transporte.requests.post")
+    @patch("messaging.services.correo_transporte.requests.post")
     def test_envio_exitoso_registra_envio(self, mock_post):
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["abc-123"]})
 
@@ -177,7 +177,7 @@ class MailtrapServiceTests(TestCase):
         self.assertLess(tamano_nombre("Tamara Sangama Juruntu")[0], 42)
 
 
-    @patch("api.services.correo_transporte.requests.post")
+    @patch("messaging.services.correo_transporte.requests.post")
     def test_error_de_mailtrap(self, mock_post):
         mock_post.return_value = MagicMock(status_code=401, json=lambda: {"success": False, "errors": ["Unauthorized"]})
         res = enviar_invitacion_correo(self.invitado)
@@ -186,7 +186,7 @@ class MailtrapServiceTests(TestCase):
         self.assertEqual(envio.estado, EstadoEnvio.FALLIDO)
         self.assertEqual(envio.error_detalle, "Unauthorized")
 
-    @patch("api.services.correo_transporte.requests.post")
+    @patch("messaging.services.correo_transporte.requests.post")
     def test_correo_invalido_no_llama_api(self, mock_post):
         self.invitado.correo = ""
         res = enviar_invitacion_correo(self.invitado)
@@ -248,7 +248,7 @@ class ConfiguracionCorreoTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("inbox_id", res.data)
 
-    @patch("api.services.correo_transporte.requests.post")
+    @patch("messaging.services.correo_transporte.requests.post")
     def test_config_del_panel_tiene_prioridad(self, mock_post):
         self.guardar()
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["m1"]})
@@ -258,7 +258,7 @@ class ConfiguracionCorreoTests(TestCase):
         self.assertEqual(mock_post.call_args.kwargs["headers"]["Authorization"], "Bearer panel-token-123456")
         self.assertEqual(mock_post.call_args.kwargs["json"]["from"]["email"], "panel@example.com")
 
-    @patch("api.services.correo_transporte.requests.post")
+    @patch("messaging.services.correo_transporte.requests.post")
     def test_correo_de_prueba_marca_verificado(self, mock_post):
         self.guardar()
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["m1"]})
@@ -790,7 +790,7 @@ class ClienteApiTests(TestCase):
 @override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
                    WHATSAPP_INSTANCE="inst123", WHATSAPP_OTP_APP="XVals")
 class WhatsAppOtpTests(TestCase):
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_envia_por_api_prime_code(self, mock_post):
         import json as _json
         from api.services.waba_service import enviar_codigo_otp_waba
@@ -807,7 +807,7 @@ class WhatsAppOtpTests(TestCase):
         self.assertIn("Vence en *5 minutos*", body["text"])
         self.assertIn("*XVals*", body["text"])
 
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_error_de_la_api(self, mock_post):
         from api.services.waba_service import enviar_codigo_otp_waba
         mock_post.return_value = MagicMock(
@@ -2574,7 +2574,7 @@ class ConfirmacionWhatsAppTests(TestCase):
                "mensaje": "—", "cierre": "No incluye pases adicionales.", "enlace": "https://www.xvals.net/i/tok"}
 
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2590,7 +2590,7 @@ class ConfirmacionWhatsAppTests(TestCase):
             self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
 
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_si_meta_falla_no_usa_prime_code(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2606,7 +2606,7 @@ class ConfirmacionWhatsAppTests(TestCase):
         res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
         self.assertEqual(res["code"], "CONFIG_MISSING")
 
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2703,7 +2703,7 @@ class DisenoWhatsAppTests(TestCase):
             "Este enlace es personal: por favor, no lo compartas."
         ))
 
-    @patch("api.services.whatsapp_transporte.requests.post")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_con_las_plantillas_hermanas_elige_segun_la_respuesta(self, mock_post):
         from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
@@ -2787,26 +2787,6 @@ class CorreoConfirmacionTests(TestCase):
                                                            "nombre_quinceanera": "Amanda"})
         self.assertNotIn("#FBF6EF", html)
         self.assertIn('<body bgcolor="#ffffff"', html)
-
-
-@override_settings(API_REQUIERE_TOKEN=False)
-class FotoPerfilCorreoTests(TestCase):
-    def test_genera_el_registro_bimi(self):
-        from api.models import ConfiguracionCorreo
-        from api.serializers import ConfiguracionCorreoSerializer
-        c = ConfiguracionCorreo(sender_email="hola@xvals.net", foto_perfil_url="https://cdn.test/logo.svg")
-        bimi = ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]
-        self.assertEqual(bimi["registro"], {"tipo": "TXT", "nombre": "default._bimi.xvals.net",
-                                            "valor": "v=BIMI1; l=https://cdn.test/logo.svg;"})
-        self.assertEqual(bimi["avisos"], [])
-        c.foto_perfil_url = "https://cdn.test/logo.png"
-        self.assertTrue(ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]["avisos"])
-
-    def test_exige_https(self):
-        from api.serializers import ConfiguracionCorreoSerializer
-        s = ConfiguracionCorreoSerializer(data={"foto_perfil_url": "http://cdn.test/logo.svg"})
-        self.assertFalse(s.is_valid())
-        self.assertIn("foto_perfil_url", s.errors)
 
 
 @override_settings(API_REQUIERE_TOKEN=False)
@@ -3479,7 +3459,7 @@ class RecuperacionPasswordTests(TestCase):
 
     def test_envio_en_segundo_plano_sin_bd(self, correo):
         """El envío va en un hilo (la respuesta no espera a Mailtrap) y recibe las credenciales ya leídas."""
-        from api.services.correo_transporte import CredencialesMailtrap
+        from messaging.services.correo_transporte import CredencialesMailtrap
         with patch("api.services.login_service._en_segundo_plano", return_value=None) as lanzar:
             self.assertEqual(self.olvide("admin").status_code, 200)
             self.assertEqual(self.olvide("nadie").status_code, 200)
@@ -4237,132 +4217,6 @@ def _cliente_http_con(username, password):
     assert res.status_code == 200, res.data
     c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
     return c, res.data
-
-
-# --------------------------------------------------------------------------- Webhook de WhatsApp (Meta)
-
-import hashlib  # noqa: E402
-import hmac  # noqa: E402
-import json  # noqa: E402
-
-from api.models import WebhookWhatsapp  # noqa: E402
-
-SECRETO_META_TEST = "secreto-app-meta-test"
-TOKEN_VERIFICACION_TEST = "token-verificacion-test"
-
-
-def _firma_meta(cuerpo, secreto=SECRETO_META_TEST):
-    return "sha256=" + hmac.new(secreto.encode(), cuerpo, hashlib.sha256).hexdigest()
-
-
-@override_settings(META_WEBHOOK_ACTIVO=True, META_APP_SECRET=SECRETO_META_TEST,
-                   META_WEBHOOK_VERIFY_TOKEN=TOKEN_VERIFICACION_TEST)
-class MetaWebhookTests(TestCase):
-    URL = "/api/webhook/whatsapp/"
-    CUERPO = json.dumps({"object": "whatsapp_business_account", "entry": [{"id": "1"}]}).encode()
-
-    def _post(self, cuerpo=None, firma=None):
-        extra = {"HTTP_X_HUB_SIGNATURE_256": firma} if firma is not None else {}
-        return self.client.post(self.URL, data=cuerpo if cuerpo is not None else self.CUERPO,
-                                content_type="application/json", **extra)
-
-    # POST de eventos
-    def test_post_firma_valida_guarda(self):
-        res = self._post(firma=_firma_meta(self.CUERPO))
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 1)
-        self.assertEqual(WebhookWhatsapp.objects.get().payload["object"], "whatsapp_business_account")
-
-    def test_post_firma_incorrecta_403(self):
-        res = self._post(firma=_firma_meta(self.CUERPO, "otro-secreto"))
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    def test_post_firma_de_otro_cuerpo_403(self):
-        res = self._post(firma=_firma_meta(b'{"object": "otro"}'))
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    def test_post_sin_firma_403(self):
-        res = self._post()
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    def test_post_firma_sin_prefijo_403(self):
-        res = self._post(firma=_firma_meta(self.CUERPO)[len("sha256="):])
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    @override_settings(META_APP_SECRET="", DEBUG=False)
-    def test_post_secreto_vacio_produccion_403(self):
-        with self.assertLogs("api.views", level="ERROR"):
-            res = self._post(firma=_firma_meta(self.CUERPO))
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    @override_settings(META_APP_SECRET="", DEBUG=True)
-    def test_post_secreto_vacio_desarrollo_acepta(self):
-        res = self._post()
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(WebhookWhatsapp.objects.count(), 1)
-
-    def test_post_rechazo_se_registra_sin_cuerpo(self):
-        with self.assertLogs("api.views", level="WARNING") as logs:
-            self._post(firma="sha256=" + "0" * 64)
-        texto = "\n".join(logs.output)
-        self.assertIn("ip=", texto)
-        self.assertNotIn("whatsapp_business_account", texto)
-        self.assertNotIn("0" * 64, texto)
-
-    # GET de verificación de suscripción
-    def _get(self, token, modo="subscribe"):
-        return self.client.get(self.URL, {"hub.mode": modo, "hub.verify_token": token, "hub.challenge": "12345"})
-
-    def test_get_token_correcto_devuelve_challenge(self):
-        res = self._get(TOKEN_VERIFICACION_TEST)
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.content, b"12345")
-
-    def test_get_token_incorrecto_403(self):
-        self.assertEqual(self._get("otro").status_code, 403)
-
-    def test_get_modo_incorrecto_403(self):
-        self.assertEqual(self._get(TOKEN_VERIFICACION_TEST, modo="unsubscribe").status_code, 403)
-
-    @override_settings(META_WEBHOOK_VERIFY_TOKEN="")
-    def test_get_token_vacio_en_settings_403(self):
-        self.assertEqual(self._get("").status_code, 403)
-        self.assertEqual(self._get("xvals_webhook_secret_2026").status_code, 403)
-
-    # Interruptor apagado: cerrado, gana a cualquier firma o token
-    def _assert_desactivado(self, res):
-        self.assertEqual(res.status_code, 404)
-        self.assertEqual(res.json(), {"error": "Webhook desactivado.", "motivo": "webhook_desactivado"})
-
-    @override_settings(META_WEBHOOK_ACTIVO=False)
-    def test_apagado_get_404(self):
-        self._assert_desactivado(self._get(TOKEN_VERIFICACION_TEST))
-
-    @override_settings(META_WEBHOOK_ACTIVO=False)
-    def test_apagado_post_sin_firma_404_sin_fila(self):
-        self._assert_desactivado(self._post())
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    @override_settings(META_WEBHOOK_ACTIVO=False)
-    def test_apagado_post_firma_valida_404_sin_fila(self):
-        self._assert_desactivado(self._post(firma=_firma_meta(self.CUERPO)))
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    @override_settings(META_WEBHOOK_ACTIVO=False, META_APP_SECRET="", DEBUG=True)
-    def test_apagado_gana_a_debug_sin_secreto(self):
-        self._assert_desactivado(self._post())
-        self.assertEqual(WebhookWhatsapp.objects.count(), 0)
-
-    @override_settings(META_WEBHOOK_ACTIVO=False, META_APP_SECRET="", DEBUG=False)
-    def test_apagado_no_registra_warning_ni_error(self):
-        with self.assertNoLogs("api.views", level="WARNING"):
-            self._post()
-            self._get("otro")
 
 
 # --------------------------------------------------------------------------- IP real del visitante (Cloudflare)

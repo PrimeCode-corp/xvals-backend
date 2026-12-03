@@ -18,7 +18,7 @@ from django.template.loader import render_to_string
 from api.models import Canal, ConfiguracionPanel, EstadoInvitado, Invitado
 from api.serializers import ETIQUETAS_CAMPO
 from api.services.enlaces import SUFIJO_DATOS, enlace_completar_datos
-from api.services.correo_transporte import enviar_correo_simple
+from messaging.services.correo_transporte import enviar_correo_simple
 from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, tamano_nombre
 from api.services.waba_service import enviar_invitacion_waba
 
