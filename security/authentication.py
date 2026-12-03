@@ -2,7 +2,7 @@ from django.conf import settings
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
 
-from api.services.auth_service import TokenInvalido, validar_token
+from security.services.auth_service import TokenInvalido, validar_token
 
 
 class BearerTokenAuthentication(BaseAuthentication):

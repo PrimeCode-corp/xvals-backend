@@ -31,7 +31,7 @@ from api.models import (
     CodigoDosPasos, DesafioLogin, RecuperacionPassword, SesionPanel, TipoBloqueo, perfil_seguridad_de,
     rol_usuario,
 )
-from api.services import login_service
+from security.services import login_service
 from common.services.utilidades import enmascarar_correo
 from messaging.services.correo_transporte import enviar_correo_simple
 
