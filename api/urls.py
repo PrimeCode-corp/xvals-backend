@@ -26,34 +26,38 @@ from security.views import (
 from messaging.views import (
     ConfiguracionCorreoView, ConfiguracionWABAView, CorreoTestView, MetaWebhookView, WABATestConnectionView,
 )
-from api.views import (
+from invitations.views.panel import (
     api_status,
-    InvitadoListCreateView,
+    ChatAssistantView,
+    ConfiguracionPanelView,
+    EliminarInvitadosView,
     ExportarInvitadosExcelView,
     ImportarInvitadosExcelView,
-    EliminarInvitadosView,
+    InvitadoByTokenView,
     InvitadoDetailView,
+    InvitadoListCreateView,
     LimpiarRespuestaView,
     RespuestasInvitadoView,
     RestaurarRespuestaView,
     RevertirRespuestaView,
-    InvitadoByTokenView,
-    EnviarInvitacionWABAView,
-    EnviarMasivoWABAView,
+)
+from invitations.views.envios import (
     EnviarInvitacionCorreoView,
+    EnviarInvitacionWABAView,
     EnviarMasivoCorreoView,
+    EnviarMasivoWABAView,
     EnvioListView,
     InvitadoMensajesView,
-    SimularRespuestaInvitadoView,
-    ChatAssistantView,
-    InvitacionPublicaView,
-    InvitacionOtpView,
-    InvitacionOtpVerificarView,
-    InvitacionPermisoView,
-    RespuestaInvitacionView,
-    ConfiguracionPanelView,
-    InvitacionDatosView,
     PedirDatosFaltantesView,
+    SimularRespuestaInvitadoView,
+)
+from invitations.views.publica import (
+    InvitacionDatosView,
+    InvitacionOtpVerificarView,
+    InvitacionOtpView,
+    InvitacionPermisoView,
+    InvitacionPublicaView,
+    RespuestaInvitacionView,
 )
 
 urlpatterns = [

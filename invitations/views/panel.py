@@ -1,50 +1,33 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-import math
-
-from rest_framework.decorators import api_view
-from rest_framework.exceptions import APIException
-from rest_framework.permissions import AllowAny
-from security.permissions import PermisoCliente
-from common.red import _ip_cliente
-from common.throttling import ThrottlePorIp
-from django.db.models import Value
-from django.db.models.functions import Concat
-from django.shortcuts import get_object_or_404
-from django.db import connection
-from django.conf import settings
-from django.db.models import Q, Exists, OuterRef
+"""Vistas del panel de la invitación: estado, ajustes del registro, participantes (lista, detalle, exportar,
+importar, eliminar, vista por token), historial de respuestas y asistente de consulta."""
+import logging
 from datetime import datetime
 
-from api.models import Rol, rol_usuario
+from django.conf import settings
+from django.db import connection
+from django.db.models import Value, Q
+from django.db.models.functions import Concat
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+
+from rest_framework import status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
 from api.models import (
-    ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
-    MensajeChat, RemitenteMensaje, Canal, ConfiguracionPanel,
+    Rol, rol_usuario, ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio, ConfiguracionPanel,
 )
 from invitations.serializers import (
-    InvitadoSerializer, EnvioSerializer,
-    EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
-    ConfiguracionPanelSerializer, RespuestaHistorialSerializer,
+    InvitadoSerializer, ConfirmacionInvitadoSerializer, PaseSerializer, ConfiguracionPanelSerializer,
+    RespuestaHistorialSerializer,
 )
+from invitations.services import exportacion_service, importacion_service, respuestas_service
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
-from invitations.services import (
-    invitacion_service, exportacion_service, importacion_service, pedir_datos_service,
-    respuestas_service,
-)
-import logging
+from messaging.services.correo_transporte import estado_configuracion_mailtrap
 
 logger = logging.getLogger(__name__)
-from django.http import HttpResponse
-from django.utils import timezone
-from invitations.services.invitacion_service import InvitacionError
-from invitations.serializers import (
-    SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
-)
-from invitations.services.mailtrap_service import enviar_invitacion_correo
-from messaging.services.correo_transporte import estado_configuracion_mailtrap
-from invitations.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
-from invitations.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
 
 
 @api_view(['GET'])
@@ -389,153 +372,6 @@ class InvitadoByTokenView(APIView):
         })
 
 
-def _bloqueo_de_envio(invitado):
-    """
-    409 si la invitación está bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
-    invitaciones hasta que los complete (sí "Pedir datos faltantes"). Sin `Envio`. None si se puede enviar.
-    """
-    faltantes = ConfiguracionPanel.actual().datos_faltantes_panel(invitado)
-    if not faltantes:
-        return None
-    return Response(invitacion_service.error_bloqueo(faltantes), status=status.HTTP_409_CONFLICT)
-
-
-class EnviarInvitacionWABAView(APIView):
-    """
-    Envía la invitación a un participante específico por WhatsApp Business Cloud API.
-    """
-    def post(self, request, pk):
-        invitado = get_object_or_404(Invitado, pk=pk)
-        use_text_fallback = request.data.get('use_text_fallback', False)
-        bloqueo = _bloqueo_de_envio(invitado)
-        if bloqueo:
-            return bloqueo
-
-        resultado = enviar_invitacion_waba(
-            invitado=invitado,
-            use_text_fallback=use_text_fallback
-        )
-
-        http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
-        return Response(resultado, status=http_status)
-
-
-class EnviarMasivoWABAView(APIView):
-    """
-    Envía invitaciones por WhatsApp en lote. Destinatarios: `invitado_ids`, o los filtros
-    `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
-    """
-    def post(self, request):
-        use_text_fallback = request.data.get('use_text_fallback', False)
-        try:
-            invitados, filtros = invitados_para_envio_masivo(Canal.WHATSAPP, request.data)
-        except EnvioMasivoError as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-
-        resultados = []
-        enviados_count = 0
-        fallidos_count = 0
-
-        for inv in invitados:
-            res = enviar_invitacion_waba(
-                invitado=inv,
-                use_text_fallback=use_text_fallback
-            )
-            if res.get("success"):
-                enviados_count += 1
-            else:
-                fallidos_count += 1
-            resultados.append({
-                "invitado_id": inv.id,
-                "nombre": inv.nombre_completo,
-                "telefono": inv.telefono,
-                "resultado": res
-            })
-
-        return Response({
-            "total_procesados": len(resultados),
-            "enviados_exitosos": enviados_count,
-            "fallidos": fallidos_count,
-            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
-            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
-            "filtros": filtros,
-            "detalles": resultados
-        }, status=status.HTTP_200_OK)
-
-
-class EnviarInvitacionCorreoView(APIView):
-    """
-    Envía la invitación a un participante específico por correo (Mailtrap).
-    """
-    def post(self, request, pk):
-        invitado = get_object_or_404(Invitado, pk=pk)
-        bloqueo = _bloqueo_de_envio(invitado)
-        if bloqueo:
-            return bloqueo
-        resultado = enviar_invitacion_correo(invitado=invitado)
-        http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
-        return Response(resultado, status=http_status)
-
-
-class EnviarMasivoCorreoView(APIView):
-    """
-    Envía invitaciones por correo en lote (solo invitados con correo). Destinatarios: `invitado_ids`,
-    o los filtros `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
-    """
-    def post(self, request):
-        try:
-            invitados, filtros = invitados_para_envio_masivo(Canal.CORREO, request.data)
-        except EnvioMasivoError as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-
-        resultados = []
-        enviados_count = 0
-        for inv in invitados:
-            res = enviar_invitacion_correo(invitado=inv)
-            if res.get("success"):
-                enviados_count += 1
-            resultados.append({
-                "invitado_id": inv.id,
-                "nombre": inv.nombre_completo,
-                "correo": inv.correo,
-                "resultado": res,
-            })
-
-        return Response({
-            "total_procesados": len(resultados),
-            "enviados_exitosos": enviados_count,
-            "fallidos": len(resultados) - enviados_count,
-            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
-            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
-            "filtros": filtros,
-            "detalles": resultados,
-        }, status=status.HTTP_200_OK)
-
-
-class PedirDatosFaltantesView(APIView):
-    """
-    `POST /api/invitados/pedir-datos/` {invitado_ids?, canal?: auto|correo|whatsapp}: envía a los participantes
-    con datos faltantes el enlace para completarlos (ver `pedir_datos_service`).
-    """
-    def post(self, request):
-        try:
-            return Response(pedir_datos_service.pedir_datos_faltantes(request.data))
-        except pedir_datos_service.PedirDatosError as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-
-
-class EnvioListView(APIView):
-    """
-    Lista el historial de envíos realizados con su estado, wamid y posibles errores de Meta.
-    """
-    lectura_cliente = True  # el rol cliente puede leer (GET)
-    def get(self, request):
-        queryset = Envio.objects.all().order_by('-creado_en')[:100]
-        serializer = EnvioSerializer(queryset, many=True)
-        return Response(serializer.data)
-
-
-
 class ChatAssistantView(APIView):
     """
     Mini asistente interactivo de chat para consultar el estado del evento, participantes y WABA.
@@ -631,186 +467,3 @@ class ChatAssistantView(APIView):
             "timestamp": datetime.now().isoformat(),
             "suggestions": suggestions
         }, status=status.HTTP_200_OK)
-
-
-
-class InvitadoMensajesView(APIView):
-    """
-    Gestiona el historial de chat y envío de mensajes individuales de WhatsApp a un participante.
-    """
-    def get(self, request, pk):
-        invitado = get_object_or_404(Invitado, pk=pk)
-        mensajes = invitado.mensajes_chat.all().order_by('creado_en')
-        serializer = MensajeChatSerializer(mensajes, many=True)
-        return Response(serializer.data)
-
-    def post(self, request, pk):
-        invitado = get_object_or_404(Invitado, pk=pk)
-        texto = request.data.get('texto', '').strip()
-        if not texto:
-            return Response({"error": "El mensaje no puede estar vacío."}, status=status.HTTP_400_BAD_REQUEST)
-
-        resultado = enviar_mensaje_texto_directo(invitado, texto)
-        http_code = status.HTTP_201_CREATED if resultado.get("success") else status.HTTP_400_BAD_REQUEST
-        return Response(resultado, status=http_code)
-
-
-class SimularRespuestaInvitadoView(APIView):
-    """
-    Permite simular la recepción de un mensaje de WhatsApp enviado por el invitado para probar la conversación.
-    """
-    def post(self, request, pk):
-        invitado = get_object_or_404(Invitado, pk=pk)
-        texto = request.data.get('texto', '').strip()
-        if not texto:
-            texto = "¡Hola! Muchas gracias por la invitación, con gusto asistiré."
-
-        msg = MensajeChat.objects.create(
-            invitado=invitado,
-            remitente=RemitenteMensaje.INVITADO,
-            texto=texto,
-            tipo="texto",
-            estado=EstadoEnvio.ENTREGADO
-        )
-
-        # Si el mensaje contiene confirmación explícita, actualizar estado
-        txt_lower = texto.lower()
-        if any(w in txt_lower for w in ["confirmo", "asistire", "asistiré", "si voy", "sí voy"]):
-            invitado.estado = EstadoInvitado.CONFIRMADO
-            if invitado.pases_confirmados == 0:
-                invitado.pases_confirmados = invitado.pases_totales
-            invitado.save()
-
-        return Response(MensajeChatSerializer(msg).data, status=status.HTTP_201_CREATED)
-
-
-class LimiteExcedido(APIException):
-    status_code = status.HTTP_429_TOO_MANY_REQUESTS
-    default_detail = "Demasiadas solicitudes. Inténtalo en unos segundos."
-
-
-class InvitacionPublicaBaseView(APIView):
-    """
-    Base de los endpoints de la invitación: exigen un Bearer de cliente de la API (o de usuario),
-    con límite por IP (`DEFAULT_THROTTLE_RATES["invitacion"]`) y `InvitacionError` → respuesta HTTP.
-    """
-    permission_classes = [PermisoCliente]
-    throttle_classes = [ThrottlePorIp]
-    throttle_scope = "invitacion"
-
-    def throttled(self, request, wait):
-        espera = math.ceil(wait) if wait else 60
-        raise LimiteExcedido({"reenviar_en": espera, "error": LimiteExcedido.default_detail})
-
-    def handle_exception(self, exc):
-        if isinstance(exc, InvitacionError):
-            return Response(exc.data, status=exc.status)
-        return super().handle_exception(exc)
-
-
-class InvitacionPublicaView(InvitacionPublicaBaseView):
-    """`GET /api/invitacion/<token>/`: nombres y contactos enmascarados, sin datos sensibles."""
-
-    def get(self, request, token):
-        invitado = invitacion_service.obtener_invitacion(token)
-        return Response(invitacion_service.datos_publicos(invitado))
-
-
-class InvitacionOtpView(InvitacionPublicaBaseView):
-    """`POST /api/invitacion/<token>/otp/` con {canal}: envía el código de 6 dígitos."""
-
-    def post(self, request, token):
-        invitado = invitacion_service.obtener_invitacion(token)
-        serializer = SolicitudOtpSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response({"error": "Canal no válido.", "errores": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(invitacion_service.solicitar_otp(invitado, serializer.validated_data["canal"]))
-
-
-class InvitacionOtpVerificarView(InvitacionPublicaBaseView):
-    """`POST /api/invitacion/<token>/otp/verificar/` con {canal, otp}: permiso firmado + datos completos."""
-
-    def post(self, request, token):
-        invitado = invitacion_service.obtener_invitacion(token)
-        serializer = VerificacionOtpSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response({"error": "Datos no válidos.", "errores": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
-        datos = serializer.validated_data
-        return Response(invitacion_service.verificar_otp(invitado, datos["canal"], datos["otp"]))
-
-
-def _permiso_de(request) -> str:
-    cabecera = request.META.get("HTTP_AUTHORIZATION", "")
-    return cabecera[7:].strip() if cabecera.startswith("Bearer ") else ""
-
-
-class InvitacionPermisoView(InvitacionPublicaBaseView):
-    """
-    `GET /api/invitacion/<token>/permiso/` con `Authorization: Bearer <permiso>`:
-    200 {valido, canal, expira_en} o 401 {motivo, pedir_otp, contacto}. Sirve para revisar
-    el permiso antes de enviar la respuesta y, si venció, pedir otro código.
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def get(self, request, token):
-        return Response(invitacion_service.estado_permiso(_permiso_de(request), token))
-
-
-class InvitacionDatosView(InvitacionPublicaBaseView):
-    """
-    `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {nombres, ap_paterno,
-    ap_materno, dni}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes_si_asiste`;
-    a quien no asistirá no se le exige nada) y, si quiere, los opcionales vacíos (`datos_opcionales`). Solo
-    llena campos vacíos; correo y celular (`CAMPOS_CONTACTO`) se aceptan y se ignoran. 400
-    `{error, errores: {campo: [msg]}}`. No consume el permiso ni cambia la respuesta: sirve también a quien ya
-    confirmó. 200 `{completados, ...datos_completos}` (`datos`, `datos_faltantes`, `datos_faltantes_si_asiste`,
-    `datos_opcionales`, `bloqueada`, `motivo_bloqueo`, `respuesta`).
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def post(self, request, token):
-        invitado, _, _, _ = invitacion_service.validar_permiso(_permiso_de(request), token)
-        serializer = DatosFaltantesSerializer(
-            data=request.data, context={"invitado": invitado, "config": ConfiguracionPanel.actual()})
-        if not serializer.is_valid():
-            return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response(invitacion_service.completar_datos(invitado, serializer.validated_data))
-
-
-class RespuestaInvitacionView(InvitacionPublicaBaseView):
-    """
-    `POST /api/respuestas/` con `Authorization: Bearer <permiso>`: registra la respuesta.
-    El Bearer aquí es el permiso firmado que entrega `otp/verificar/` (lo valida la vista).
-    201 `{success, otp_vigente: false, confirmacion, respuesta}`: `respuesta` = lo que quedó registrado (también lo
-    reutilizado por un "sí" sin formulario), con la forma de `datos_completos.respuesta`
-    (`invitacion_service.respuesta_publica`). El 409 "ya confirmada" trae la misma clave `respuesta`.
-    """
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        # Se valida en cada respuesta (asistiré y no asistiré): vencido o ya usado → 401 con pedir_otp
-        invitado, canal, _, permiso_id = invitacion_service.validar_permiso(
-            _permiso_de(request), str(request.data.get("codigo", "")),
-        )
-
-        serializer = RespuestaInvitacionSerializer(data=request.data, context={"invitado": invitado})
-        if not serializer.is_valid():
-            return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
-                            status=status.HTTP_400_BAD_REQUEST)
-
-        _, confirmacion = invitacion_service.registrar_respuesta_publica(
-            invitado, serializer.validated_data, canal,
-            ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
-            permiso_id=permiso_id,
-        )
-        # El permiso ya no sirve: otra respuesta necesita un OTP nuevo.
-        # `confirmacion`: {"canal", "enviada"} por dónde salió la confirmación, o null si no se intentó.
-        # `respuesta`: lo que quedó vigente, para mostrarlo sin volver a verificar
-        invitado.refresh_from_db()
-        return Response({"success": True, "otp_vigente": False, "confirmacion": confirmacion,
-                         "respuesta": invitacion_service.respuesta_publica(invitado)},
-                        status=status.HTTP_201_CREATED)
