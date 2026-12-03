@@ -9,7 +9,7 @@ import os
 from django.conf import settings
 from django.core.cache import caches
 
-from api.services.ip_cliente import es_proxy_confiable, ip_del_cliente, par_inmediato
+from common.services.ip_cliente import es_proxy_confiable, ip_del_cliente, par_inmediato
 
 # Lista de pids de los workers que han respondido este diagnóstico (en la caché default, 10 min)
 CLAVE_PIDS = "diagnostico_red_pids"

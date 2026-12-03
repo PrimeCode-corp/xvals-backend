@@ -21,7 +21,7 @@ from openpyxl import load_workbook
 
 from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
 from api.serializers import MENSAJE_CONTACTO, InvitadoSerializer
-from api.services.waba_service import normalizar_telefono_e164
+from common.services.utilidades import normalizar_telefono_e164
 from api.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000

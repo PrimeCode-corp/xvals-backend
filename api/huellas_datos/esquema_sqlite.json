@@ -1,0 +1,368 @@
+[
+ {
+  "name": "auth_group_permissions_group_id_b120cbf9",
+  "sql": "CREATE INDEX \"auth_group_permissions_group_id_b120cbf9\" ON \"auth_group_permissions\" (\"group_id\")",
+  "tabla": "auth_group_permissions",
+  "type": "index"
+ },
+ {
+  "name": "auth_group_permissions_group_id_permission_id_0cd325b0_uniq",
+  "sql": "CREATE UNIQUE INDEX \"auth_group_permissions_group_id_permission_id_0cd325b0_uniq\" ON \"auth_group_permissions\" (\"group_id\", \"permission_id\")",
+  "tabla": "auth_group_permissions",
+  "type": "index"
+ },
+ {
+  "name": "auth_group_permissions_permission_id_84c5c92e",
+  "sql": "CREATE INDEX \"auth_group_permissions_permission_id_84c5c92e\" ON \"auth_group_permissions\" (\"permission_id\")",
+  "tabla": "auth_group_permissions",
+  "type": "index"
+ },
+ {
+  "name": "auth_permission_content_type_id_2f476e4b",
+  "sql": "CREATE INDEX \"auth_permission_content_type_id_2f476e4b\" ON \"auth_permission\" (\"content_type_id\")",
+  "tabla": "auth_permission",
+  "type": "index"
+ },
+ {
+  "name": "auth_permission_content_type_id_codename_01ab375a_uniq",
+  "sql": "CREATE UNIQUE INDEX \"auth_permission_content_type_id_codename_01ab375a_uniq\" ON \"auth_permission\" (\"content_type_id\", \"codename\")",
+  "tabla": "auth_permission",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_groups_group_id_97559544",
+  "sql": "CREATE INDEX \"auth_user_groups_group_id_97559544\" ON \"auth_user_groups\" (\"group_id\")",
+  "tabla": "auth_user_groups",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_groups_user_id_6a12ed8b",
+  "sql": "CREATE INDEX \"auth_user_groups_user_id_6a12ed8b\" ON \"auth_user_groups\" (\"user_id\")",
+  "tabla": "auth_user_groups",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_groups_user_id_group_id_94350c0c_uniq",
+  "sql": "CREATE UNIQUE INDEX \"auth_user_groups_user_id_group_id_94350c0c_uniq\" ON \"auth_user_groups\" (\"user_id\", \"group_id\")",
+  "tabla": "auth_user_groups",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_user_permissions_permission_id_1fbb5f2c",
+  "sql": "CREATE INDEX \"auth_user_user_permissions_permission_id_1fbb5f2c\" ON \"auth_user_user_permissions\" (\"permission_id\")",
+  "tabla": "auth_user_user_permissions",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_user_permissions_user_id_a95ead1b",
+  "sql": "CREATE INDEX \"auth_user_user_permissions_user_id_a95ead1b\" ON \"auth_user_user_permissions\" (\"user_id\")",
+  "tabla": "auth_user_user_permissions",
+  "type": "index"
+ },
+ {
+  "name": "auth_user_user_permissions_user_id_permission_id_14a6b632_uniq",
+  "sql": "CREATE UNIQUE INDEX \"auth_user_user_permissions_user_id_permission_id_14a6b632_uniq\" ON \"auth_user_user_permissions\" (\"user_id\", \"permission_id\")",
+  "tabla": "auth_user_user_permissions",
+  "type": "index"
+ },
+ {
+  "name": "codigo_dos_pasos_usuario_id_55f95f73",
+  "sql": "CREATE INDEX \"codigo_dos_pasos_usuario_id_55f95f73\" ON \"codigo_dos_pasos\" (\"usuario_id\")",
+  "tabla": "codigo_dos_pasos",
+  "type": "index"
+ },
+ {
+  "name": "codigo_veri_invitad_4d9054_idx",
+  "sql": "CREATE INDEX \"codigo_veri_invitad_4d9054_idx\" ON \"codigo_verificacion\" (\"invitado_id\", \"canal\", \"creado\" DESC)",
+  "tabla": "codigo_verificacion",
+  "type": "index"
+ },
+ {
+  "name": "codigo_verificacion_invitado_id_29de99b6",
+  "sql": "CREATE INDEX \"codigo_verificacion_invitado_id_29de99b6\" ON \"codigo_verificacion\" (\"invitado_id\")",
+  "tabla": "codigo_verificacion",
+  "type": "index"
+ },
+ {
+  "name": "desafio_login_usuario_id_dc666572",
+  "sql": "CREATE INDEX \"desafio_login_usuario_id_dc666572\" ON \"desafio_login\" (\"usuario_id\")",
+  "tabla": "desafio_login",
+  "type": "index"
+ },
+ {
+  "name": "django_admin_log_content_type_id_c4bce8eb",
+  "sql": "CREATE INDEX \"django_admin_log_content_type_id_c4bce8eb\" ON \"django_admin_log\" (\"content_type_id\")",
+  "tabla": "django_admin_log",
+  "type": "index"
+ },
+ {
+  "name": "django_admin_log_user_id_c564eba6",
+  "sql": "CREATE INDEX \"django_admin_log_user_id_c564eba6\" ON \"django_admin_log\" (\"user_id\")",
+  "tabla": "django_admin_log",
+  "type": "index"
+ },
+ {
+  "name": "django_content_type_app_label_model_76bd3d3b_uniq",
+  "sql": "CREATE UNIQUE INDEX \"django_content_type_app_label_model_76bd3d3b_uniq\" ON \"django_content_type\" (\"app_label\", \"model\")",
+  "tabla": "django_content_type",
+  "type": "index"
+ },
+ {
+  "name": "django_session_expire_date_a5c62663",
+  "sql": "CREATE INDEX \"django_session_expire_date_a5c62663\" ON \"django_session\" (\"expire_date\")",
+  "tabla": "django_session",
+  "type": "index"
+ },
+ {
+  "name": "envio_invitado_id_2d408632",
+  "sql": "CREATE INDEX \"envio_invitado_id_2d408632\" ON \"envio\" (\"invitado_id\")",
+  "tabla": "envio",
+  "type": "index"
+ },
+ {
+  "name": "envio_lote_id_9536b377",
+  "sql": "CREATE INDEX \"envio_lote_id_9536b377\" ON \"envio\" (\"lote_id\")",
+  "tabla": "envio",
+  "type": "index"
+ },
+ {
+  "name": "invitado_evento_id_e8d82fe8",
+  "sql": "CREATE INDEX \"invitado_evento_id_e8d82fe8\" ON \"invitado\" (\"evento_id\")",
+  "tabla": "invitado",
+  "type": "index"
+ },
+ {
+  "name": "invitado_registro_activo_357c702b",
+  "sql": "CREATE INDEX \"invitado_registro_activo_357c702b\" ON \"invitado\" (\"registro_activo\")",
+  "tabla": "invitado",
+  "type": "index"
+ },
+ {
+  "name": "invitado_respuesta_vigente_id_4074568f",
+  "sql": "CREATE INDEX \"invitado_respuesta_vigente_id_4074568f\" ON \"invitado\" (\"respuesta_vigente_id\")",
+  "tabla": "invitado",
+  "type": "index"
+ },
+ {
+  "name": "lote_envio_evento_id_4e944835",
+  "sql": "CREATE INDEX \"lote_envio_evento_id_4e944835\" ON \"lote_envio\" (\"evento_id\")",
+  "tabla": "lote_envio",
+  "type": "index"
+ },
+ {
+  "name": "mensaje_chat_invitado_id_503f8f2d",
+  "sql": "CREATE INDEX \"mensaje_chat_invitado_id_503f8f2d\" ON \"mensaje_chat\" (\"invitado_id\")",
+  "tabla": "mensaje_chat",
+  "type": "index"
+ },
+ {
+  "name": "pase_invitado_id_e39b82d0",
+  "sql": "CREATE INDEX \"pase_invitado_id_e39b82d0\" ON \"pase\" (\"invitado_id\")",
+  "tabla": "pase",
+  "type": "index"
+ },
+ {
+  "name": "perfil_seguridad_creado_por_id_8a4f55a5",
+  "sql": "CREATE INDEX \"perfil_seguridad_creado_por_id_8a4f55a5\" ON \"perfil_seguridad\" (\"creado_por_id\")",
+  "tabla": "perfil_seguridad",
+  "type": "index"
+ },
+ {
+  "name": "recuperacion_password_usuario_id_f2e855ba",
+  "sql": "CREATE INDEX \"recuperacion_password_usuario_id_f2e855ba\" ON \"recuperacion_password\" (\"usuario_id\")",
+  "tabla": "recuperacion_password",
+  "type": "index"
+ },
+ {
+  "name": "respuesta_invitado_invitado_id_6a077f4e",
+  "sql": "CREATE INDEX \"respuesta_invitado_invitado_id_6a077f4e\" ON \"respuesta_invitado\" (\"invitado_id\")",
+  "tabla": "respuesta_invitado",
+  "type": "index"
+ },
+ {
+  "name": "sesion_panel_usuario_id_38f9f433",
+  "sql": "CREATE INDEX \"sesion_panel_usuario_id_38f9f433\" ON \"sesion_panel\" (\"usuario_id\")",
+  "tabla": "sesion_panel",
+  "type": "index"
+ },
+ {
+  "name": "auth_group",
+  "sql": "CREATE TABLE \"auth_group\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"name\" varchar(150) NOT NULL UNIQUE)",
+  "tabla": "auth_group",
+  "type": "table"
+ },
+ {
+  "name": "auth_group_permissions",
+  "sql": "CREATE TABLE \"auth_group_permissions\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"group_id\" integer NOT NULL REFERENCES \"auth_group\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"permission_id\" integer NOT NULL REFERENCES \"auth_permission\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "auth_group_permissions",
+  "type": "table"
+ },
+ {
+  "name": "auth_permission",
+  "sql": "CREATE TABLE \"auth_permission\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"content_type_id\" integer NOT NULL REFERENCES \"django_content_type\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"codename\" varchar(100) NOT NULL, \"name\" varchar(255) NOT NULL)",
+  "tabla": "auth_permission",
+  "type": "table"
+ },
+ {
+  "name": "auth_user",
+  "sql": "CREATE TABLE \"auth_user\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"password\" varchar(128) NOT NULL, \"last_login\" datetime NULL, \"is_superuser\" bool NOT NULL, \"username\" varchar(150) NOT NULL UNIQUE, \"last_name\" varchar(150) NOT NULL, \"email\" varchar(254) NOT NULL, \"is_staff\" bool NOT NULL, \"is_active\" bool NOT NULL, \"date_joined\" datetime NOT NULL, \"first_name\" varchar(150) NOT NULL)",
+  "tabla": "auth_user",
+  "type": "table"
+ },
+ {
+  "name": "auth_user_groups",
+  "sql": "CREATE TABLE \"auth_user_groups\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"user_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"group_id\" integer NOT NULL REFERENCES \"auth_group\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "auth_user_groups",
+  "type": "table"
+ },
+ {
+  "name": "auth_user_user_permissions",
+  "sql": "CREATE TABLE \"auth_user_user_permissions\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"user_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"permission_id\" integer NOT NULL REFERENCES \"auth_permission\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "auth_user_user_permissions",
+  "type": "table"
+ },
+ {
+  "name": "bloqueo_login",
+  "sql": "CREATE TABLE \"bloqueo_login\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"clave\" varchar(150) NOT NULL, \"fallos\" smallint unsigned NOT NULL CHECK (\"fallos\" >= 0), \"ultimo_fallo\" datetime NULL, \"bloqueado_hasta\" datetime NULL, \"tipo\" varchar(10) NOT NULL, CONSTRAINT \"bloqueo_login_tipo_clave_unico\" UNIQUE (\"tipo\", \"clave\"))",
+  "tabla": "bloqueo_login",
+  "type": "table"
+ },
+ {
+  "name": "cliente_api",
+  "sql": "CREATE TABLE \"cliente_api\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"nombre\" varchar(80) NOT NULL UNIQUE, \"auth_token\" varchar(64) NOT NULL UNIQUE, \"secret_hash\" varchar(64) NOT NULL, \"activo\" bool NOT NULL, \"creado\" datetime NOT NULL, \"ultimo_uso\" datetime NULL, \"acceso\" varchar(12) NOT NULL, \"tokens_validos_desde\" datetime NULL)",
+  "tabla": "cliente_api",
+  "type": "table"
+ },
+ {
+  "name": "codigo_dos_pasos",
+  "sql": "CREATE TABLE \"codigo_dos_pasos\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"codigo_hash\" varchar(64) NOT NULL, \"destino\" varchar(254) NOT NULL, \"intentos\" smallint unsigned NOT NULL CHECK (\"intentos\" >= 0), \"creado\" datetime NOT NULL, \"expira\" datetime NOT NULL, \"usado\" bool NOT NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "codigo_dos_pasos",
+  "type": "table"
+ },
+ {
+  "name": "codigo_verificacion",
+  "sql": "CREATE TABLE \"codigo_verificacion\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"canal\" varchar(10) NOT NULL, \"hash\" varchar(128) NOT NULL, \"intentos\" smallint unsigned NOT NULL CHECK (\"intentos\" >= 0), \"creado\" datetime NOT NULL, \"expira\" datetime NOT NULL, \"usado\" bool NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "codigo_verificacion",
+  "type": "table"
+ },
+ {
+  "name": "configuracion_correo",
+  "sql": "CREATE TABLE \"configuracion_correo\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"api_token\" text NOT NULL, \"sender_email\" varchar(254) NOT NULL, \"sender_name\" varchar(120) NOT NULL, \"use_sandbox\" bool NOT NULL, \"inbox_id\" varchar(40) NOT NULL, \"verificado\" bool NOT NULL, \"ultimo_mensaje_prueba\" text NOT NULL, \"actualizado_en\" datetime NOT NULL, \"foto_perfil_url\" varchar(500) NOT NULL)",
+  "tabla": "configuracion_correo",
+  "type": "table"
+ },
+ {
+  "name": "configuracion_panel",
+  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL)",
+  "tabla": "configuracion_panel",
+  "type": "table"
+ },
+ {
+  "name": "configuracion_waba",
+  "sql": "CREATE TABLE \"configuracion_waba\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"waba_id\" varchar(100) NOT NULL, \"phone_number_id\" varchar(100) NOT NULL, \"access_token\" text NOT NULL, \"template_name\" varchar(100) NOT NULL, \"language_code\" varchar(10) NOT NULL, \"verificado\" bool NOT NULL, \"ultimo_mensaje_prueba\" text NOT NULL, \"actualizado_en\" datetime NOT NULL, \"plantilla_confirmacion\" varchar(100) NOT NULL, \"plantilla_otp\" varchar(100) NOT NULL)",
+  "tabla": "configuracion_waba",
+  "type": "table"
+ },
+ {
+  "name": "desafio_login",
+  "sql": "CREATE TABLE \"desafio_login\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"desafio_hash\" varchar(64) NOT NULL UNIQUE, \"codigo_hash\" varchar(64) NOT NULL, \"intentos\" smallint unsigned NOT NULL CHECK (\"intentos\" >= 0), \"envios\" smallint unsigned NOT NULL CHECK (\"envios\" >= 0), \"creado\" datetime NOT NULL, \"enviado_en\" datetime NOT NULL, \"expira\" datetime NOT NULL, \"usado\" bool NOT NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "desafio_login",
+  "type": "table"
+ },
+ {
+  "name": "django_admin_log",
+  "sql": "CREATE TABLE \"django_admin_log\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"object_id\" text NULL, \"object_repr\" varchar(200) NOT NULL, \"action_flag\" smallint unsigned NOT NULL CHECK (\"action_flag\" >= 0), \"change_message\" text NOT NULL, \"content_type_id\" integer NULL REFERENCES \"django_content_type\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"user_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"action_time\" datetime NOT NULL)",
+  "tabla": "django_admin_log",
+  "type": "table"
+ },
+ {
+  "name": "django_content_type",
+  "sql": "CREATE TABLE \"django_content_type\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"app_label\" varchar(100) NOT NULL, \"model\" varchar(100) NOT NULL)",
+  "tabla": "django_content_type",
+  "type": "table"
+ },
+ {
+  "name": "django_migrations",
+  "sql": "CREATE TABLE \"django_migrations\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"app\" varchar(255) NOT NULL, \"name\" varchar(255) NOT NULL, \"applied\" datetime NOT NULL)",
+  "tabla": "django_migrations",
+  "type": "table"
+ },
+ {
+  "name": "django_session",
+  "sql": "CREATE TABLE \"django_session\" (\"session_key\" varchar(40) NOT NULL PRIMARY KEY, \"session_data\" text NOT NULL, \"expire_date\" datetime NOT NULL)",
+  "tabla": "django_session",
+  "type": "table"
+ },
+ {
+  "name": "envio",
+  "sql": "CREATE TABLE \"envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"canal\" varchar(10) NOT NULL, \"destino\" varchar(254) NOT NULL, \"estado\" varchar(10) NOT NULL, \"proveedor_id\" varchar(128) NULL, \"error_codigo\" varchar(50) NOT NULL, \"error_detalle\" text NOT NULL, \"intentos\" smallint unsigned NOT NULL CHECK (\"intentos\" >= 0), \"enviado_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"lote_id\" bigint NULL REFERENCES \"lote_envio\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "envio",
+  "type": "table"
+ },
+ {
+  "name": "evento",
+  "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL)",
+  "tabla": "evento",
+  "type": "table"
+ },
+ {
+  "name": "invitado",
+  "sql": "CREATE TABLE \"invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"telefono\" varchar(20) NOT NULL, \"correo\" varchar(254) NOT NULL, \"token\" varchar(43) NOT NULL UNIQUE, \"estado\" varchar(12) NOT NULL, \"pases_confirmados\" smallint unsigned NOT NULL CHECK (\"pases_confirmados\" >= 0), \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"mensaje_para_quinceanera\" text NOT NULL, \"respondido_en\" datetime NULL, \"origen\" varchar(12) NOT NULL, \"notas_internas\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"fecha_nacimiento\" date NULL, \"restricciones_alimentarias\" varchar(255) NOT NULL, \"nombres\" varchar(60) NOT NULL, \"ap_paterno\" varchar(40) NOT NULL, \"ap_materno\" varchar(40) NOT NULL, \"tipo_doc\" varchar(12) NOT NULL, \"documento\" varchar(15) NOT NULL, \"activa\" bool NOT NULL, \"vence\" datetime NULL, \"canal_preferido\" varchar(10) NULL, \"eliminado_en\" datetime NULL, \"registro_activo\" bool NOT NULL, \"pases_asignados\" smallint unsigned NOT NULL CHECK (\"pases_asignados\" >= 0), \"respuesta_cambiada_en\" datetime NULL, \"respuesta_vigente_id\" bigint NULL REFERENCES \"respuesta_invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "invitado",
+  "type": "table"
+ },
+ {
+  "name": "lote_envio",
+  "sql": "CREATE TABLE \"lote_envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"tipo\" varchar(14) NOT NULL, \"canal\" varchar(10) NOT NULL, \"plantilla\" varchar(100) NOT NULL, \"descripcion\" varchar(255) NOT NULL, \"estado\" varchar(12) NOT NULL, \"creado_en\" datetime NOT NULL, \"iniciado_en\" datetime NULL, \"terminado_en\" datetime NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "lote_envio",
+  "type": "table"
+ },
+ {
+  "name": "mensaje_chat",
+  "sql": "CREATE TABLE \"mensaje_chat\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"remitente\" varchar(12) NOT NULL, \"texto\" text NOT NULL, \"tipo\" varchar(20) NOT NULL, \"proveedor_id\" varchar(128) NULL, \"estado\" varchar(10) NOT NULL, \"error_detalle\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "mensaje_chat",
+  "type": "table"
+ },
+ {
+  "name": "pase",
+  "sql": "CREATE TABLE \"pase\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"es_titular\" bool NOT NULL, \"nombre_completo\" varchar(150) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"ingreso_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"dni\" varchar(8) NOT NULL, \"fecha_nacimiento\" date NULL)",
+  "tabla": "pase",
+  "type": "table"
+ },
+ {
+  "name": "perfil_seguridad",
+  "sql": "CREATE TABLE \"perfil_seguridad\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"dos_pasos_activo\" bool NOT NULL, \"password_cambiada_en\" datetime NULL, \"usuario_id\" integer NOT NULL UNIQUE REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"creado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"rol\" varchar(15) NOT NULL)",
+  "tabla": "perfil_seguridad",
+  "type": "table"
+ },
+ {
+  "name": "recuperacion_password",
+  "sql": "CREATE TABLE \"recuperacion_password\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"token_hash\" varchar(64) NOT NULL UNIQUE, \"creado\" datetime NOT NULL, \"expira\" datetime NOT NULL, \"usado\" datetime NULL, \"ip\" char(39) NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"tipo\" varchar(12) NOT NULL)",
+  "tabla": "recuperacion_password",
+  "type": "table"
+ },
+ {
+  "name": "respuesta_invitado",
+  "sql": "CREATE TABLE \"respuesta_invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"asistencia\" varchar(2) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"alergias\" varchar(120) NOT NULL, \"mensaje\" varchar(150) NOT NULL, \"consentimiento\" varchar(5) NOT NULL, \"tutor_parentesco\" varchar(12) NOT NULL, \"tutor_nombre\" varchar(80) NOT NULL, \"tutor_dni\" varchar(8) NOT NULL, \"verificado_por\" varchar(10) NOT NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"permiso_id\" varchar(32) NULL UNIQUE, \"canal_confirmacion\" varchar(10) NULL, \"confirmacion_enviada\" bool NULL)",
+  "tabla": "respuesta_invitado",
+  "type": "table"
+ },
+ {
+  "name": "sesion_panel",
+  "sql": "CREATE TABLE \"sesion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"refresh_hash\" varchar(64) NOT NULL UNIQUE, \"creado\" datetime NOT NULL, \"renovado\" datetime NULL, \"expira\" datetime NOT NULL, \"revocado\" datetime NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "sesion_panel",
+  "type": "table"
+ },
+ {
+  "name": "tutor",
+  "sql": "CREATE TABLE \"tutor\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"consentimiento\" bool NOT NULL, \"consentimiento_en\" datetime NULL, \"dni\" varchar(8) NOT NULL, \"nombre\" varchar(80) NOT NULL, \"parentesco\" varchar(12) NOT NULL, \"invitado_id\" bigint NOT NULL UNIQUE REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "tutor",
+  "type": "table"
+ },
+ {
+  "name": "webhook_whatsapp",
+  "sql": "CREATE TABLE \"webhook_whatsapp\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"payload\" text NOT NULL CHECK ((JSON_VALID(\"payload\") OR \"payload\" IS NULL)), \"recibido_en\" datetime NOT NULL, \"procesado_en\" datetime NULL, \"error\" text NOT NULL)",
+  "tabla": "webhook_whatsapp",
+  "type": "table"
+ }
+]

@@ -8,7 +8,7 @@ from api.models import (
     Tutor, ConfiguracionPanel, RespuestaInvitado,
     separar_nombre_completo, contacto_invitado,
 )
-from api.services.waba_service import normalizar_telefono_e164
+from common.services.utilidades import normalizar_telefono_e164
 from api.services.confirmacion_service import calcular_edad
 from api.services.enlaces import enlace_invitacion
 

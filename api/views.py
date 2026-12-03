@@ -8,7 +8,8 @@ from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny
 from api.permissions import PermisoCliente, PermisoPanel, PermisoUsuario
 from api.authentication import BearerOpcionalAuthentication
-from api.throttling import ThrottlePorIp, ip_de_meta
+from common.red import _ip_cliente
+from common.throttling import ThrottlePorIp
 from django.db.models import Value
 from django.db.models.functions import Concat
 from django.shortcuts import get_object_or_404
@@ -30,7 +31,7 @@ from api.serializers import (
 from api.services.confirmacion_service import registrar_respuesta_invitado
 from api.services import (
     invitacion_service, auth_service, exportacion_service, importacion_service, pedir_datos_service,
-    respuestas_service, login_service, cuenta_service, usuarios_service, webhook_service, diagnostico_service,
+    respuestas_service, login_service, cuenta_service, usuarios_service, webhook_service,
 )
 import logging
 
@@ -41,44 +42,13 @@ from api.services.invitacion_service import InvitacionError
 from api.serializers import (
     SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
 )
-from api.services.mailtrap_service import (
-    enviar_invitacion_correo, estado_configuracion_mailtrap, enviar_correo_prueba
-)
+from api.services.correo_transporte import enviar_correo_prueba, estado_configuracion_mailtrap
+from api.services.mailtrap_service import enviar_invitacion_correo
 from api.models import ConfiguracionCorreo
 from api.serializers import ConfiguracionCorreoSerializer
 from api.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
-from api.services.waba_service import (
-    test_waba_credentials, enviar_invitacion_waba, enviar_mensaje_texto_directo
-)
-
-
-class DiagnosticoRedView(APIView):
-    """`GET /api/diagnostico/red/` (solo superadmin, solo lectura): cabeceras de proxy, IP resuelta y caché."""
-    solo_superadmin = True
-
-    def get(self, request):
-        meta = request.META
-        return Response(diagnostico_service.diagnostico_red({
-            "remote_addr": meta.get("REMOTE_ADDR", ""),
-            "x_forwarded_for": meta.get("HTTP_X_FORWARDED_FOR", ""),
-            "x_real_ip": meta.get("HTTP_X_REAL_IP", ""),
-            "cf_connecting_ip": meta.get("HTTP_CF_CONNECTING_IP", ""),
-            "cf_ray": meta.get("HTTP_CF_RAY", ""),
-            "x_railway_edge": meta.get("HTTP_X_RAILWAY_EDGE", ""),
-        }))
-
-
-class SaludView(APIView):
-    """`GET /api/salud/`: público y sin datos, para el healthcheck de Railway."""
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        try:
-            connection.ensure_connection()
-        except Exception:
-            return Response({"ok": False}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response({"ok": True})
+from api.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
+from api.services.whatsapp_transporte import test_waba_credentials
 
 
 @api_view(['GET'])
@@ -1227,11 +1197,6 @@ class InvitacionDatosView(InvitacionPublicaBaseView):
             return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
                             status=status.HTTP_400_BAD_REQUEST)
         return Response(invitacion_service.completar_datos(invitado, serializer.validated_data))
-
-
-def _ip_cliente(request):
-    """IP real del visitante (CF-Connecting-IP solo si el par es Cloudflare; ver api.services.ip_cliente)."""
-    return ip_de_meta(request.META)
 
 
 class RespuestaInvitacionView(InvitacionPublicaBaseView):

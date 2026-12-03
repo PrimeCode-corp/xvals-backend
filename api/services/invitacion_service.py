@@ -30,10 +30,10 @@ from api.models import (
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
 from api.services import respuestas_service
+from common.services.utilidades import enmascarar_correo, enmascarar_telefono
 from api.services.enlaces import enlace_confirmar, enlace_invitacion
-from api.services.mailtrap_service import (
-    NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion, enviar_correo_simple,
-)
+from api.services.correo_transporte import enviar_correo_simple
+from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
 from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
 
 logger = logging.getLogger(__name__)
@@ -77,21 +77,6 @@ def obtener_invitacion(token: str) -> Invitado:
     if vence and timezone.now() > vence:
         raise InvitacionError(410, {"error": "La invitación ya venció."})
     return invitado
-
-
-def enmascarar_correo(correo: str):
-    correo = (correo or "").strip()
-    if "@" not in correo:
-        return None
-    usuario, dominio = correo.rsplit("@", 1)
-    return f"{usuario[:2]}{'*' * max(3, len(usuario) - 2)}@{dominio}"
-
-
-def enmascarar_telefono(telefono: str):
-    digitos = "".join(c for c in (telefono or "") if c.isdigit())
-    if len(digitos) < 3:
-        return None
-    return f"*** *** {digitos[-3:]}"
 
 
 def telefono_local(telefono: str):

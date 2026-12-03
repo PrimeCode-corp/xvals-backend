@@ -36,8 +36,8 @@ from api.models import (
     perfil_seguridad_de,
 )
 from api.services import auth_service
-from api.services.invitacion_service import enmascarar_correo
-from api.services.mailtrap_service import enviar_correo_simple, obtener_credenciales
+from common.services.utilidades import enmascarar_correo
+from api.services.correo_transporte import enviar_correo_simple, obtener_credenciales
 
 logger = logging.getLogger(__name__)
 
