@@ -1,6 +1,6 @@
 """
 Composición de los correos de invitación y de confirmación (plantillas `emails/…`, registro en `Envio`).
-El transporte (credenciales y llamada a Mailtrap) está en `api/services/correo_transporte.py`.
+El transporte (credenciales y llamada a Mailtrap) está en `messaging/services/correo_transporte.py`.
 """
 from django.conf import settings
 from django.core.validators import validate_email
@@ -9,8 +9,8 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import Envio, EstadoEnvio, Canal
-from api.services.correo_transporte import _mensaje_error, _post_mailtrap, obtener_credenciales
-from api.services.enlaces import enlace_invitacion
+from messaging.services.correo_transporte import _mensaje_error, _post_mailtrap, obtener_credenciales
+from invitations.services.enlaces import enlace_invitacion
 
 
 NOMBRE_QUINCEANERA_DEFECTO = "Amanda Claribel"

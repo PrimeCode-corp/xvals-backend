@@ -29,12 +29,12 @@ from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
-from api.services import respuestas_service
+from invitations.services import respuestas_service
 from common.services.utilidades import enmascarar_correo, enmascarar_telefono
-from api.services.enlaces import enlace_confirmar, enlace_invitacion
-from api.services.correo_transporte import enviar_correo_simple
-from api.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
-from api.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
+from invitations.services.enlaces import enlace_confirmar, enlace_invitacion
+from messaging.services.correo_transporte import enviar_correo_simple
+from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
+from invitations.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@ Transporte de WhatsApp: credenciales y llamadas a los proveedores, sin conocer i
 - Meta WhatsApp Cloud API (`ConfiguracionWABA`): prueba de credenciales y envío de una plantilla aprobada.
 - API de WhatsApp de Prime Code (`WHATSAPP_API_*`): mensaje de texto libre (OTP).
 
-La composición (plantillas, textos, `Envio`, `MensajeChat`) está en `api/services/waba_service.py`.
+La composición (plantillas, textos, `Envio`, `MensajeChat`) está en `invitations/services/waba_service.py`.
 """
 import json
 

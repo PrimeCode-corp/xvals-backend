@@ -32,8 +32,8 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from api.models import ConfiguracionWABA
-from api.services.enlaces import base_invitacion
-from api.services.waba_service import (
+from invitations.services.enlaces import base_invitacion
+from invitations.services.waba_service import (
     CUERPO_CONFIRMACION,
     CUERPO_CONFIRMACION_ASISTE,
     CUERPO_CONFIRMACION_NO_ASISTE,

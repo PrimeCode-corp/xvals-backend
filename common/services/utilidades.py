@@ -1,9 +1,9 @@
 """
 Utilidades sin dominio que usan varias apps.
 
-- `enmascarar_correo`, `enmascarar_telefono`: antes en `api/services/invitacion_service.py` (los usan la invitación
-  pública y el login / Mi cuenta / usuarios del panel).
-- `normalizar_telefono_e164`: antes en `api/services/waba_service.py` (la usan serializers, importación y WhatsApp).
+- `enmascarar_correo`, `enmascarar_telefono`: los usan la invitación pública y el login / Mi cuenta / usuarios del
+  panel.
+- `normalizar_telefono_e164`: la usan serializers, importación y WhatsApp.
 """
 
 import re
