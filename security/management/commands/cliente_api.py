@@ -14,7 +14,7 @@ Sigue siendo revocable: `revocar` o bajar el acceso del cliente lo invalida al i
 from django.core.management.base import BaseCommand, CommandError
 
 from api.models import ClienteApi
-from api.services import auth_service
+from security.services import auth_service
 
 
 class Command(BaseCommand):

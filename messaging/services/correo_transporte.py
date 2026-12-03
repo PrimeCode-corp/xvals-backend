@@ -1,6 +1,6 @@
 """
 Transporte de correo con Mailtrap: credenciales, envío y prueba de conexión, sin conocer invitados ni envíos.
-La composición (plantillas de invitación y confirmación, `Envio`) está en `api/services/mailtrap_service.py`.
+La composición (plantillas de invitación y confirmación, `Envio`) está en `invitations/services/mailtrap_service.py`.
 
 - Producción: POST https://send.api.mailtrap.io/api/send
 - Sandbox:    POST https://sandbox.api.mailtrap.io/api/send/{inbox_id}

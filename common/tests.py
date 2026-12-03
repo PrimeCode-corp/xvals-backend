@@ -16,14 +16,10 @@ from django.core.cache.backends.filebased import FileBasedCache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from common.pruebas import IP_CF, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
 from common.services.ip_cliente import ip_del_cliente, par_inmediato
 from common.throttling import ip_de_meta
 from core import settings as modulo_settings
-
-IP_CF = "198.41.230.142"        # rango 198.41.128.0/17 de Cloudflare
-IP_VISITANTE = "38.250.151.184"
-IP_DIRECTA = "203.0.113.5"      # no es Cloudflare: alguien que entra directo a *.up.railway.app
-IP_RAILWAY = "46.151.194.130"   # salto propio de Railway visto al final de X-Forwarded-For en QA
 
 
 class ProteccionBdProduccionTests(TestCase):

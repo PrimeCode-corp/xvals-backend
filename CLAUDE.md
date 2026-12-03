@@ -16,7 +16,7 @@ PowerShell, from this folder. There is no global `python` (Windows Store alias):
 .\venv\Scripts\Activate.ps1
 python manage.py runserver                     # health: /api/salud/ (public); /api/status/ needs a Bearer
 python manage.py makemigrations api -n <nombre>; python manage.py migrate
-$env:USE_SQLITE='True'; python manage.py test api common                            # full suite on SQLite: list every app that has tests
+$env:USE_SQLITE='True'; python manage.py test api common messaging security invitations   # full suite on SQLite: list every app that has tests
 $env:USE_SQLITE='True'; python manage.py test api.tests.InvitacionPublicaTests.test_otp_vencido_410
 ```
 

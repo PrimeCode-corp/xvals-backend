@@ -1,0 +1,469 @@
+"""Vistas del panel de la invitación: estado, ajustes del registro, participantes (lista, detalle, exportar,
+importar, eliminar, vista por token), historial de respuestas y asistente de consulta."""
+import logging
+from datetime import datetime
+
+from django.conf import settings
+from django.db import connection
+from django.db.models import Value, Q
+from django.db.models.functions import Concat
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+
+from rest_framework import status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from api.models import (
+    Rol, rol_usuario, ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio, ConfiguracionPanel,
+)
+from invitations.serializers import (
+    InvitadoSerializer, ConfirmacionInvitadoSerializer, PaseSerializer, ConfiguracionPanelSerializer,
+    RespuestaHistorialSerializer,
+)
+from invitations.services import exportacion_service, importacion_service, respuestas_service
+from invitations.services.confirmacion_service import registrar_respuesta_invitado
+from messaging.services.correo_transporte import estado_configuracion_mailtrap
+
+logger = logging.getLogger(__name__)
+
+
+@api_view(['GET'])
+def api_status(request):
+    """
+    Endpoint de estado del sistema, base de datos y configuración WABA.
+    """
+    db_connected = False
+    db_error = None
+    try:
+        connection.ensure_connection()
+        db_connected = True
+    except Exception as e:
+        db_error = str(e)
+
+    db_engine = settings.DATABASES['default']['ENGINE'].split('.')[-1]
+    db_name = settings.DATABASES['default']['NAME']
+
+    config_waba = ConfiguracionWABA.objects.first()
+    waba_configured = bool(config_waba and config_waba.phone_number_id and config_waba.access_token)
+
+    datos = {
+        "status": "online",
+        "project": "b-XVals (Django Backend)",
+        "message": "REST API XVals operando con normalidad",
+        "timestamp": datetime.now().isoformat(),
+        "database": {
+            "engine": db_engine,
+            "name": str(db_name),
+            "connected": db_connected,
+            "status_message": "Base de datos conectada correctamente" if db_connected else f"No se pudo conectar: {db_error}"
+        },
+        "waba": {
+            "configured": waba_configured,
+            "verified": config_waba.verificado if config_waba else False,
+            "phone_number_id": config_waba.phone_number_id if config_waba else "",
+            "template_name": config_waba.template_name if config_waba else ""
+        },
+        "correo": estado_configuracion_mailtrap(),
+        "stats": {
+            "total_invitados": Invitado.objects.count(),
+            "envios_realizados": Envio.objects.filter(estado=EstadoEnvio.ENVIADO).count(),
+            "envios_fallidos": Envio.objects.filter(estado=EstadoEnvio.FALLIDO).count(),
+        }
+    }
+    if isinstance(request.auth, dict) and request.auth.get("type") == "access" and \
+            rol_usuario(request.user) == Rol.CLIENTE:
+        datos = _status_para_cliente(datos)
+    return Response(datos)
+
+
+def _status_para_cliente(datos: dict) -> dict:
+    """
+    El rol cliente (solo lectura) recibe las mismas claves, sin identificadores de la infraestructura ni de las
+    integraciones (null o []): solo el estado general y las estadísticas del dashboard.
+    """
+    return {
+        **datos,
+        "database": {
+            "engine": None, "name": None, "connected": datos["database"]["connected"],
+            "status_message": "Base de datos conectada correctamente" if datos["database"]["connected"]
+            else "No se pudo conectar a la base de datos",
+        },
+        "waba": {"configured": datos["waba"]["configured"], "verified": datos["waba"]["verified"],
+                 "phone_number_id": None, "template_name": None},
+        "correo": {"configured": datos["correo"]["configured"], "verified": datos["correo"]["verified"],
+                   "sandbox": None, "sender_email": None, "source": None, "missing": []},
+    }
+
+
+api_status.cls.lectura_cliente = True  # resumen del dashboard: el rol cliente puede leerlo
+
+
+def _es_verdadero(valor) -> bool:
+    return str(valor or '').strip().lower() in ('1', 'true', 't', 'si', 'sí', 'on')
+
+
+def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel = None, incompletos: bool = False):
+    """
+    Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene).
+    `incompletos`: solo los que tienen vacío algún campo obligatorio hoy (`datos_faltantes`).
+    """
+    config = config or ConfiguracionPanel.actual()
+    if incompletos:
+        queryset = queryset.filter(config.filtro_incompletos())
+    if search:
+        partes = ['nombres']
+        for apellido in ('ap_paterno', 'ap_materno'):
+            if config.activo(apellido):
+                partes += [Value(' '), apellido]
+        filtro = Q(nombre_busqueda__icontains=search)
+        for campo, columna in (('telefono', 'telefono'), ('correo', 'correo'), ('dni', 'documento')):
+            if config.activo(campo):
+                filtro |= Q(**{f'{columna}__icontains': search})
+        queryset = queryset.annotate(nombre_busqueda=Concat(*partes)).filter(filtro)
+    return queryset
+
+
+class ConfiguracionPanelView(APIView):
+    """
+    `GET/PATCH /api/configuracion/`: campos del participante (DNI, apellido materno, correo, celular), cada uno
+    `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
+    `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
+    """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
+    @staticmethod
+    def _respuesta(config):
+        # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total})
+        return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes()})
+
+    def get(self, request):
+        return self._respuesta(ConfiguracionPanel.actual())
+
+    def patch(self, request):
+        serializer = ConfiguracionPanelSerializer(ConfiguracionPanel.actual(), data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return self._respuesta(serializer.save())
+
+    post = patch  # el panel guarda las demás configuraciones con POST
+
+
+class ExportarInvitadosExcelView(APIView):
+    """
+    `GET /api/invitados/exportar/[?search=&incompletos=1]`: participantes en .xlsx (mismos filtros que la lista).
+    Con `incompletos=1` sirve para llenar los datos faltantes y subirlo con `modo=completar`.
+    """
+
+    def get(self, request):
+        search = request.query_params.get('search', '').strip()
+        config = ConfiguracionPanel.actual()
+        queryset = _filtrar_invitados(
+            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
+            incompletos=_es_verdadero(request.query_params.get('incompletos')))
+        columnas = [exportacion_service.COLUMNAS[importacion_service.CAMPOS.index(c)]
+                    for c in importacion_service.campos_activos(config)]
+        contenido = exportacion_service.excel_invitados(queryset, columnas)
+        nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
+        respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
+        respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
+        respuesta['Access-Control-Expose-Headers'] = 'Content-Disposition'
+        return respuesta
+
+
+class ImportarInvitadosExcelView(APIView):
+    """
+    `POST /api/invitados/importar/`: registra participantes desde el Excel de la exportación
+    (multipart, campo `archivo`) o, para reintentar las filas corregidas en el panel, desde JSON
+    `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono}]}`.
+    `modo=completar` (campo del multipart o del JSON): solo completa. A los participantes que ya existen les
+    llena los datos vacíos con los del archivo (nunca sobrescribe); las filas que no son de nadie se omiten.
+    Responde 200 con el resumen (`importados`, `completados`, `omitidos`, `errores` por fila) aunque haya
+    filas con error.
+    """
+
+    def post(self, request):
+        try:
+            config = ConfiguracionPanel.actual()
+            completar = str(request.data.get('modo') or '').strip().lower() == 'completar'
+            archivo = request.FILES.get('archivo')
+            if archivo:
+                filas = importacion_service.leer_excel(archivo.read(), config, completar=completar)
+            else:
+                filas = request.data.get('filas')
+                if not isinstance(filas, list) or not filas or not all(isinstance(f, dict) for f in filas):
+                    return Response({"error": "Sube el Excel en el campo `archivo` o envía `filas`."},
+                                    status=status.HTTP_400_BAD_REQUEST)
+            return Response(importacion_service.importar_filas(filas, config, completar=completar))
+        except importacion_service.ImportacionError as e:
+            return Response({"error": e.mensaje}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class InvitadoListCreateView(APIView):
+    """
+    Lista y registra participantes (invitados) para la fiesta de quince años.
+    """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
+    def get(self, request):
+        search = request.query_params.get('search', '').strip()
+        config = ConfiguracionPanel.actual()
+        queryset = _filtrar_invitados(
+            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
+            search, config, incompletos=_es_verdadero(request.query_params.get('incompletos')))
+        serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
+        return Response(serializer.data)
+
+    def post(self, request):
+        serializer = InvitadoSerializer(data=request.data)
+        if serializer.is_valid():
+            invitado = serializer.save(evento=importacion_service.evento_por_defecto())
+
+            return Response(InvitadoSerializer(invitado).data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class InvitadoDetailView(APIView):
+    """
+    Consulta, actualiza o elimina un participante específico.
+    """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
+    def get(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        return Response(InvitadoSerializer(invitado).data)
+
+    def patch(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        serializer = InvitadoSerializer(invitado, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def delete(self, request, pk):
+        # Borrado lógico (`registro_activo=False`): deja de listarse, pero se conserva su historial
+        invitado = get_object_or_404(Invitado, pk=pk)
+        invitado.eliminar()
+        return Response({"message": "Participante eliminado exitosamente."}, status=status.HTTP_204_NO_CONTENT)
+
+
+class RespuestasInvitadoView(APIView):
+    """
+    `GET /api/invitados/<id>/respuestas/`: historial completo de respuestas, de la más reciente a la más antigua,
+    cada una con `vigente: bool` (`respuestas_service`).
+    """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
+    def get(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        return Response(RespuestaHistorialSerializer(
+            respuestas_service.historial(invitado), many=True,
+            context={"vigente_id": invitado.respuesta_vigente_id}).data)
+
+
+class AccionRespuestaView(APIView):
+    """
+    Acciones del panel sobre la respuesta vigente (`respuestas_service`). 200 con el invitado (como el detalle);
+    409 `{motivo, error}` con `motivo` en `sin_respuesta|sin_anterior|ya_vigente|cancelado|ingreso_registrado`.
+    """
+    def ejecutar(self, pk, accion, *args):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        try:
+            invitado = accion(invitado, *args)
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
+        return Response(InvitadoSerializer(invitado).data)
+
+
+class LimpiarRespuestaView(AccionRespuestaView):
+    """`POST /api/invitados/<id>/limpiar-respuesta/`: sin respuesta vigente → pendiente (nada se borra)."""
+    def post(self, request, pk):
+        return self.ejecutar(pk, respuestas_service.limpiar)
+
+
+class RevertirRespuestaView(AccionRespuestaView):
+    """
+    `POST /api/invitados/<id>/revertir-respuesta/`: vigente = la anterior a la actual (por fecha); sin vigente,
+    la más reciente.
+    """
+    def post(self, request, pk):
+        return self.ejecutar(pk, respuestas_service.revertir)
+
+
+class RestaurarRespuestaView(AccionRespuestaView):
+    """`POST /api/invitados/<id>/respuestas/<rid>/restaurar/`: vigente = esa respuesta del historial (404 si no es suya)."""
+    def post(self, request, pk, rid):
+        return self.ejecutar(pk, respuestas_service.restaurar, rid)
+
+
+class EliminarInvitadosView(APIView):
+    """`POST /api/invitados/eliminar/ {"ids": [..]}`: borrado lógico de varios participantes."""
+
+    def post(self, request):
+        ids = request.data.get('ids')
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            return Response({"error": "Envía `ids` con la lista de participantes a eliminar."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        eliminados = Invitado.objects.eliminar(ids)
+        return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s)."})
+
+
+class InvitadoByTokenView(APIView):
+    """
+    Vista previa / respuesta de un invitado por token **desde el panel** (requiere sesión
+    cuando PANEL_REQUIERE_AUTH está activo). Ya no es pública: devuelve datos sensibles y
+    salta la verificación OTP. La invitación pública usa `/api/invitacion/<token>/`.
+    """
+    lectura_cliente = True  # el rol cliente puede leer (GET)
+    def get(self, request, token):
+        invitado = get_object_or_404(Invitado, token=token)
+        evento = invitado.evento
+        config = ConfiguracionPanel.actual()
+        solicitar_dni = config.activo("dni")
+        return Response({
+            "id": invitado.id,
+            "nombre_completo": config.nombre_visible(invitado),
+            "telefono": invitado.telefono,
+            # Campos activos en el panel (el formulario oculta los demás)
+            "configuracion": ConfiguracionPanelSerializer(config).data,
+            "pases_asignados": invitado.pases_asignados,  # pases extra
+            "pases_totales": invitado.pases_totales,
+            "pases_confirmados": invitado.pases_confirmados,
+            "estado": invitado.estado,
+            "token": invitado.token,
+            "respondido_en": invitado.respondido_en,
+            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera if config.respuesta_activo("mensaje") else None,
+            "solicitar_dni": solicitar_dni,  # el formulario oculta el DNI (titular y acompañantes) si es False
+            "dni": invitado.dni if solicitar_dni else None,
+            "fecha_nacimiento": invitado.fecha_nacimiento,
+            "edad": invitado.edad,
+            "restricciones_alimentarias": (invitado.restricciones_alimentarias
+                                           if config.respuesta_activo("alergias") else None),
+            "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
+            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
+                                           context={"config": config}).data,
+            "evento": {
+                "nombre_quinceanera": evento.nombre_quinceanera if evento else "Amanda Claribel",
+                "fecha": evento.fecha if evento else None,
+                "hora": str(evento.hora) if evento and evento.hora else None,
+                "lugar_nombre": evento.lugar_nombre if evento else "Local Principal",
+                "lugar_direccion": evento.lugar_direccion if evento else "",
+                "lugar_maps_url": evento.lugar_maps_url if evento else "",
+                "codigo_vestimenta": evento.codigo_vestimenta if evento else "Elegante",
+            }
+        })
+
+    def post(self, request, token):
+        invitado = get_object_or_404(Invitado, token=token)
+        serializer = ConfirmacionInvitadoSerializer(data=request.data, context={"invitado": invitado})
+        if not serializer.is_valid():
+            return Response({
+                "error": "Revisa los datos del formulario.",
+                "errores": serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        invitado = registrar_respuesta_invitado(invitado, serializer.validated_data)
+
+        return Response({
+            "success": True,
+            "message": f"¡Gracias! Tu respuesta ha sido registrada como {invitado.estado.upper()}.",
+            "estado": invitado.estado,
+            "pases_confirmados": invitado.pases_confirmados,
+            "respondido_en": invitado.respondido_en
+        })
+
+
+class ChatAssistantView(APIView):
+    """
+    Mini asistente interactivo de chat para consultar el estado del evento, participantes y WABA.
+    """
+    def post(self, request):
+        user_message = request.data.get('message', '').strip()
+        if not user_message:
+            return Response({
+                "reply": "¡Hola! Por favor escribe una consulta o selecciona una de las preguntas sugeridas.",
+                "suggestions": ["¿Cuántos invitados van?", "Estado de Meta WABA", "Simular mensaje de WhatsApp", "¿Cómo funciona el envío?"]
+            }, status=status.HTTP_200_OK)
+
+        msg_lower = user_message.lower()
+
+        # Datos en tiempo real
+        total_inv = Invitado.objects.count()
+        total_pases = sum(i.pases_totales for i in Invitado.objects.all())
+        confirmados = Invitado.objects.filter(estado=EstadoInvitado.CONFIRMADO).count()
+        pases_confirmados = sum(i.pases_confirmados for i in Invitado.objects.all())
+        pendientes = Invitado.objects.filter(estado=EstadoInvitado.PENDIENTE).count()
+        envios_ok = Envio.objects.filter(estado=EstadoEnvio.ENVIADO).count()
+        envios_err = Envio.objects.filter(estado=EstadoEnvio.FALLIDO).count()
+
+        config = ConfiguracionWABA.objects.first()
+        waba_ok = bool(config and config.phone_number_id and config.access_token and config.verificado)
+
+        evento = Evento.objects.first()
+        evento_nombre = evento.nombre_quinceanera if evento else "Amanda"
+
+        suggestions = [
+            "¿Cuántos invitados van?",
+            "Estado de WhatsApp Meta",
+            "¿Cómo se envía una invitación?",
+            "Simular mensaje de WhatsApp"
+        ]
+
+        if any(w in msg_lower for w in ["cuantos", "cuántos", "estadistica", "estadística", "metricas", "métricas", "resumen", "total"]):
+            reply = (
+                f"📊 **Métricas en tiempo real (XV de {evento_nombre}):**\n\n"
+                f"• **Participantes registrados:** {total_inv}\n"
+                f"• **Cupos / pases totales asignados:** {total_pases}\n"
+                f"• **Mensajes oficiales enviados (WABA):** {envios_ok}\n"
+                f"• **Pendientes de envío:** {pendientes}\n"
+                f"• **Confirmados:** {confirmados} ({pases_confirmados} asistentes)"
+            )
+        elif any(w in msg_lower for w in ["waba", "meta", "whatsapp", "credencial", "token", "numero", "número"]):
+            if waba_ok:
+                reply = (
+                    f"✅ **Estado de Meta WABA:** Conectado y Verificado.\n\n"
+                    f"• **Phone Number ID:** `{config.phone_number_id}`\n"
+                    f"• **Plantilla activa:** `{config.template_name}` ({config.language_code})\n"
+                    f"• **Mensajes emitidos:** {envios_ok} exitosos\n\n"
+                    f"Las credenciales están listas para realizar envíos en tandas o individuales."
+                )
+            else:
+                config_phone = config.phone_number_id if config and config.phone_number_id else "No ingresado aún"
+                reply = (
+                    f"⚠️ **Estado de Meta WABA:** Pendiente de configuración o validación.\n\n"
+                    f"• **Phone Number ID:** `{config_phone}`\n"
+                    f"Ve al módulo **Meta WABA** en la barra superior para guardar tu Access Token permanente y pulsar *Probar Conexión con Meta API*."
+                )
+        elif any(w in msg_lower for w in ["como", "cómo", "funciona", "pasos", "ayuda"]):
+            reply = (
+                f"💡 **Flujo de Operación de XVals:**\n\n"
+                f"1. **Módulo Meta WABA:** Ingresa tu Phone Number ID y Access Token de Meta Developer.\n"
+                f"2. **Módulo Participantes:** Registra los invitados. El teléfono se normaliza automáticamente al estándar E.164 (+51...).\n"
+                f"3. **Envíos:** Puedes hacer clic en *Enviar WABA* en cada invitado o ir al módulo *Envíos Masivos* para despachar a todos los pendientes.\n"
+                f"4. **Confirmación:** El invitado recibe el WhatsApp oficial con su enlace personal único sin necesidad de crearse cuenta."
+            )
+        elif any(w in msg_lower for w in ["simular", "ejemplo", "plantilla", "mensaje", "preview"]):
+            reply = (
+                f"📱 **Vista Previa de la Invitación por WhatsApp Oficial:**\n\n"
+                f"✨ *XV Amanda — Invitación Oficial* ✨\n\n"
+                f"Hola *[Nombre Invitado]*, estás cordialmente invitado(a) a celebrar los XV de {evento_nombre}.\n\n"
+                f"🎟️ *Pases Asignados:* [N]\n"
+                f"🔗 *Tu enlace único:* https://xvals.app/i/[token]\n\n"
+                f"🔘 *[Botón Interactivo: Confirmar Asistencia]*"
+            )
+        elif any(w in msg_lower for w in ["hola", "buenas", "que tal", "saludos", "hi"]):
+            reply = (
+                f"¡Hola! 👋 Soy tu asistente de **XVals** para los XV de {evento_nombre}. "
+                f"¿Qué deseas consultar sobre los participantes, envíos o la configuración de WhatsApp?"
+            )
+        else:
+            reply = (
+                f"Entendido. Sobre tu consulta: *\"{user_message}\"*.\n\n"
+                f"En este momento tienes **{total_inv} participantes** en lista y **{envios_ok} envíos realizados** por WhatsApp. "
+                f"¿Deseas revisar estadísticas, verificar tus credenciales de Meta o simular un mensaje?"
+            )
+
+        return Response({
+            "reply": reply,
+            "timestamp": datetime.now().isoformat(),
+            "suggestions": suggestions
+        }, status=status.HTTP_200_OK)

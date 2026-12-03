@@ -261,10 +261,10 @@ PROXIES_CONFIABLES = tuple(c.strip() for c in os.getenv('PROXIES_CONFIABLES', ''
 # Django REST Framework Configuration
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'api.authentication.BearerTokenAuthentication',
+        'security.authentication.BearerTokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'api.permissions.PermisoPanel',
+        'security.permissions.PermisoPanel',
     ],
     # API navegable solo en desarrollo; en producción solo JSON
     'DEFAULT_RENDERER_CLASSES': [

@@ -33,9 +33,9 @@ from api.models import (
     CodigoDosPasos, DesafioLogin, RecuperacionPassword, Rol, SesionPanel, TipoEnlace, perfil_seguridad_de,
     rol_usuario,
 )
-from api.services import cuenta_service, login_service
+from security.services import cuenta_service, login_service
 from common.services.utilidades import enmascarar_correo
-from api.services.correo_transporte import enviar_correo_simple
+from messaging.services.correo_transporte import enviar_correo_simple
 
 logger = logging.getLogger(__name__)
 
