@@ -11,7 +11,7 @@ import requests
 from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
-from api.services.enlaces import enlace_invitacion
+from invitations.services.enlaces import enlace_invitacion
 from messaging.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla, enviar_texto_whatsapp
 from common.services.utilidades import normalizar_telefono_e164
 

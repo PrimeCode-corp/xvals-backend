@@ -20,9 +20,9 @@ from django.db import transaction
 from openpyxl import load_workbook
 
 from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
-from api.serializers import MENSAJE_CONTACTO, InvitadoSerializer
+from invitations.serializers import MENSAJE_CONTACTO, InvitadoSerializer
 from common.services.utilidades import normalizar_telefono_e164
-from api.services.exportacion_service import COLUMNAS
+from invitations.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000
 MAX_BYTES = 5 * 1024 * 1024

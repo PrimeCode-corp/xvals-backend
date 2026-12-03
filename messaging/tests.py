@@ -1,7 +1,7 @@
 """Tests de `messaging`: credenciales de correo (BIMI) y webhook de Meta.
 
 ConfiguracionCorreoTests sigue en `api/tests.py`: uno de sus tests envía una invitación por correo
-(`api.services.mailtrap_service`, composición de invitaciones) y messaging no puede importar de ahí.
+(`invitations.services.mailtrap_service`, composición de invitaciones) y messaging no puede importar de ahí.
 """
 import hashlib
 import hmac
@@ -145,6 +145,6 @@ class MetaWebhookTests(TestCase):
 
     @override_settings(META_WEBHOOK_ACTIVO=False, META_APP_SECRET="", DEBUG=False)
     def test_apagado_no_registra_warning_ni_error(self):
-        with self.assertNoLogs("api.views", level="WARNING"):
+        with self.assertNoLogs("messaging.views", level="WARNING"):
             self._post()
             self._get("otro")

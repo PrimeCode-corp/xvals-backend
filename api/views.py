@@ -22,13 +22,13 @@ from api.models import (
     ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio,
     MensajeChat, RemitenteMensaje, Canal, ConfiguracionPanel,
 )
-from api.serializers import (
+from invitations.serializers import (
     InvitadoSerializer, EnvioSerializer,
     EventoSerializer, MensajeChatSerializer, ConfirmacionInvitadoSerializer, PaseSerializer,
     ConfiguracionPanelSerializer, RespuestaHistorialSerializer,
 )
-from api.services.confirmacion_service import registrar_respuesta_invitado
-from api.services import (
+from invitations.services.confirmacion_service import registrar_respuesta_invitado
+from invitations.services import (
     invitacion_service, exportacion_service, importacion_service, pedir_datos_service,
     respuestas_service,
 )
@@ -37,14 +37,14 @@ import logging
 logger = logging.getLogger(__name__)
 from django.http import HttpResponse
 from django.utils import timezone
-from api.services.invitacion_service import InvitacionError
-from api.serializers import (
+from invitations.services.invitacion_service import InvitacionError
+from invitations.serializers import (
     SolicitudOtpSerializer, VerificacionOtpSerializer, RespuestaInvitacionSerializer, DatosFaltantesSerializer,
 )
-from api.services.mailtrap_service import enviar_invitacion_correo
+from invitations.services.mailtrap_service import enviar_invitacion_correo
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
-from api.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
-from api.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
+from invitations.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
+from invitations.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
 
 
 @api_view(['GET'])

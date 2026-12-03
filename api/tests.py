@@ -5,8 +5,8 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from api.models import Evento, Invitado, Envio, Canal, EstadoEnvio, EstadoInvitado
-from api.services.confirmacion_service import calcular_edad
-from api.services.mailtrap_service import enviar_invitacion_correo
+from invitations.services.confirmacion_service import calcular_edad
+from invitations.services.mailtrap_service import enviar_invitacion_correo
 
 
 @override_settings(API_REQUIERE_TOKEN=False)
@@ -166,7 +166,7 @@ class MailtrapServiceTests(TestCase):
         self.assertEqual(envio.proveedor_id, "abc-123")
 
     def test_nombre_de_la_quinceanera_en_una_linea(self):
-        from api.services.mailtrap_service import tamano_nombre, ANCHO_TITULO_PX, ANCHO_TITULO_MOVIL_PX
+        from invitations.services.mailtrap_service import tamano_nombre, ANCHO_TITULO_PX, ANCHO_TITULO_MOVIL_PX
         corto, _ = tamano_nombre("Amanda")
         self.assertEqual(corto, 42)  # nombres cortos: tamaño máximo
         for nombre in ("Amanda", "Tamara Sangama Juruntu", "María de los Ángeles Fernández Quispe"):
@@ -279,7 +279,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from api.models import CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
-from api.services import invitacion_service
+from invitations.services import invitacion_service
 from common.pruebas import IP_CF, IP_CF_2, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
@@ -288,10 +288,10 @@ OTP_FIJO = "123456"
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class InvitacionPublicaTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -694,7 +694,7 @@ class WhatsAppOtpTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_envia_por_api_prime_code(self, mock_post):
         import json as _json
-        from api.services.waba_service import enviar_codigo_otp_waba
+        from invitations.services.waba_service import enviar_codigo_otp_waba
         mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}, "status": "PENDING"})
         inv = Invitado(nombres="Ana", telefono="+51901981127")
         res = enviar_codigo_otp_waba(inv, "735581", timezone.now() + timedelta(minutes=5))
@@ -710,7 +710,7 @@ class WhatsAppOtpTests(TestCase):
 
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_error_de_la_api(self, mock_post):
-        from api.services.waba_service import enviar_codigo_otp_waba
+        from invitations.services.waba_service import enviar_codigo_otp_waba
         mock_post.return_value = MagicMock(
             status_code=400, json=lambda: {"status": 400, "error": "Bad Request", "response": {"message": ["no existe"]}})
         res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now() + timedelta(minutes=5))
@@ -718,7 +718,7 @@ class WhatsAppOtpTests(TestCase):
 
     @override_settings(WHATSAPP_API_KEY="")
     def test_sin_configurar(self):
-        from api.services.waba_service import enviar_codigo_otp_waba
+        from invitations.services.waba_service import enviar_codigo_otp_waba
         res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now())
         self.assertEqual(res["code"], "CONFIG_MISSING")
 
@@ -781,7 +781,7 @@ class ConfiguracionCamposTests(TestCase):
         base = {"nombres": "Ana", "correo": "a@b.com", "telefono": "987654321", "dni": "12345678"}
         res = self.client.post("/api/invitados/", base, format="json")
         self.assertEqual(res.status_code, 201, res.data)
-        from api.services.invitacion_service import datos_publicos
+        from invitations.services.invitacion_service import datos_publicos
         self.assertEqual(datos_publicos(Invitado.objects.get(pk=res.data["id"]))["datos_faltantes"], ["ap_paterno"])
 
         inv = Invitado.objects.create(nombres="Luz", ap_paterno="Paz", ap_materno="Rey", correo="l@b.com",
@@ -789,7 +789,7 @@ class ConfiguracionCamposTests(TestCase):
         detalle = self.client.get(f"/api/invitados/{inv.pk}/").data
         self.assertEqual((detalle["ap_paterno"], detalle["nombre_completo"]), ("Paz", "Luz Paz Rey"))
         self.assertEqual([i["id"] for i in self.client.get("/api/invitados/?search=Paz").data], [inv.pk])
-        from api.services.invitacion_service import datos_publicos
+        from invitations.services.invitacion_service import datos_publicos
         publico = datos_publicos(inv)
         self.assertEqual((publico["invitado"]["ap_paterno"], publico["campos"]["ap_paterno"]), ("Paz", True))
         from io import BytesIO
@@ -867,7 +867,7 @@ class ConfiguracionCamposTests(TestCase):
         self.configurar(ap_materno_obligatorio=True, dni_obligatorio=False)
         res = self.client.post("/api/invitados/", {**self.BASE, "telefono": "987654321"}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
-        from api.services.invitacion_service import datos_publicos
+        from invitations.services.invitacion_service import datos_publicos
         publico = datos_publicos(Invitado.objects.get(pk=res.data["id"]))
         self.assertEqual(publico["datos_faltantes_si_asiste"], ["ap_materno"])  # el "sí" lo exigirá
         self.assertEqual(publico["datos_opcionales"], ["dni"])
@@ -954,7 +954,7 @@ class AccesoClienteTests(TestCase):
 
 class EnlacesInvitacionTests(TestCase):
     def test_siempre_https_con_el_dominio_de_la_invitacion(self):
-        from api.services.enlaces import enlace_invitacion
+        from invitations.services.enlaces import enlace_invitacion
         with self.settings(INVITACION_BASE_URL="https://xvals.net"):
             self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")
         with self.settings(INVITACION_BASE_URL="http://xvals.net/"):
@@ -985,9 +985,9 @@ class PlantillaWhatsAppTests(TestCase):
         self.inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
                                            telefono="+51965938082")
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("invitations.services.waba_service.requests.post")
     def test_envia_las_6_variables_y_el_boton_con_el_token(self, mock_post):
-        from api.services.waba_service import enviar_invitacion_waba
+        from invitations.services.waba_service import enviar_invitacion_waba
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
         # el base_url que manda el panel ya no cambia el dominio
         res = enviar_invitacion_waba(self.inv)
@@ -1008,9 +1008,9 @@ class PlantillaWhatsAppTests(TestCase):
         self.assertEqual((boton["type"], boton["sub_type"], boton["index"]), ("button", "url", "0"))
         self.assertEqual(boton["parameters"][0]["text"], self.inv.token)
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("invitations.services.waba_service.requests.post")
     def test_sin_datos_del_evento_no_manda_variables_vacias(self, mock_post):
-        from api.services.waba_service import enviar_invitacion_waba
+        from invitations.services.waba_service import enviar_invitacion_waba
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
         evento = self.inv.evento
         evento.fecha = None
@@ -1028,7 +1028,7 @@ class DefinicionPlantillaWabaTests(TestCase):
     @override_settings(INVITACION_BASE_URL="https://xvals.net")
     def test_boton_dinamico_y_reglas_de_meta(self):
         import re
-        from api.management.commands.plantilla_waba import definicion_plantilla
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
         d = definicion_plantilla("HANDLE")
         cabecera, cuerpo, pie, botones = d["components"]
         self.assertEqual((d["name"], d["language"], d["category"]), ("invitacion_xv", "es", "MARKETING"))
@@ -1051,7 +1051,7 @@ class DefinicionPlantillaWabaTests(TestCase):
 class PlantillaBreveTests(TestCase):
     def test_definicion_sin_fecha_lugar_ni_vestimenta(self):
         import re
-        from api.management.commands.plantilla_waba import definicion_plantilla
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
         d = definicion_plantilla("H", "invitacion_xv_breve", formato="breve")
         cuerpo = d["components"][1]
         self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), ["1", "2", "3"])
@@ -1061,10 +1061,10 @@ class PlantillaBreveTests(TestCase):
         self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
         self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://xvals.net/i/{{1}}")
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("invitations.services.waba_service.requests.post")
     def test_envio_con_la_breve_manda_3_variables(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_invitacion_waba
+        from invitations.services.waba_service import enviar_invitacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
                                          template_name="invitacion_xv_breve", language_code="es")
         evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
@@ -1085,7 +1085,7 @@ class PlantillaBreveTests(TestCase):
 class PlantillaOficialTests(TestCase):
     def test_definicion_empieza_con_invitacion_oficial(self):
         import re
-        from api.management.commands.plantilla_waba import definicion_plantilla
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
         d = definicion_plantilla("H", "invitacion_xv_oficial", formato="oficial")
         cuerpo = d["components"][1]
         self.assertTrue(cuerpo["text"].startswith("✨ Invitación Oficial — XV de {{1}} ✨"))
@@ -1095,10 +1095,10 @@ class PlantillaOficialTests(TestCase):
         self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
         self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://www.xvals.net/i/{{1}}")
 
-    @patch("api.services.waba_service.requests.post")
+    @patch("invitations.services.waba_service.requests.post")
     def test_envio_con_la_oficial(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_invitacion_waba
+        from invitations.services.waba_service import enviar_invitacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
                                          template_name="invitacion_xv_oficial", language_code="es")
         evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
@@ -1113,7 +1113,7 @@ class PlantillaOficialTests(TestCase):
 
 
 class ConfirmacionSinPasesExtraTests(TestCase):
-    @patch("api.services.invitacion_service.enviar_correo_simple")
+    @patch("invitations.services.invitacion_service.enviar_correo_simple")
     def test_correo_de_confirmacion_avisa_que_no_hay_pases_extra(self, mock_correo):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
@@ -1122,7 +1122,7 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         texto = mock_correo.call_args.args[2]
         self.assertIn("no incluye pases adicionales", texto)
 
-    @patch("api.services.invitacion_service.enviar_correo_simple")
+    @patch("invitations.services.invitacion_service.enviar_correo_simple")
     def test_con_pases_extra_el_correo_los_menciona(self, mock_correo):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
@@ -1155,7 +1155,7 @@ class DniOpcionalTests(TestCase):
         # El panel no lo exige (solo un contacto); lo pide el formulario público al confirmar
         res = self.client.post("/api/invitados/", self.DATOS, format="json")
         self.assertEqual(res.status_code, 201, res.data)
-        from api.services.invitacion_service import datos_publicos
+        from invitations.services.invitacion_service import datos_publicos
         self.assertEqual(datos_publicos(Invitado.objects.get(pk=res.data["id"]))["datos_faltantes_si_asiste"],
                          ["dni"])
 
@@ -1209,7 +1209,7 @@ class DniOpcionalTests(TestCase):
         self.assertEqual(res.data["omitidos"][0]["fila"], 4)
 
     def test_invitacion_publica_oculta_el_documento(self):
-        from api.services.invitacion_service import datos_completos
+        from invitations.services.invitacion_service import datos_completos
         self.assertEqual(datos_completos(self.con_dni)["datos"]["documento"], "12345678")
         self.desactivar()
         self.assertIsNone(datos_completos(self.con_dni)["datos"]["documento"])
@@ -1325,10 +1325,10 @@ class DatosFaltantesTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class CompletarDatosPublicoTests(TestCase):
     """Fase 2: el invitado completa desde la invitación los datos obligatorios que le faltan."""
 
@@ -1493,8 +1493,8 @@ class PedirDatosFaltantesTests(TestCase):
         self.solo_celular = crear(telefono="+51922222222")                           # falta DNI, sin correo
         self.completo = crear(correo="c@test.com", telefono="+51933333333", documento="33333333")
 
-    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_auto_correo_si_lo_tiene_si_no_whatsapp(self, mock_correo, mock_waba):
         res = APIClient().post(self.URL, {}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
@@ -1508,8 +1508,8 @@ class PedirDatosFaltantesTests(TestCase):
         self.assertIn("- DNI", texto)
         self.assertEqual(mock_waba.call_args.kwargs["sufijo"], "/datos")
 
-    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_solo_un_canal_omite_a_quien_no_lo_tiene(self, mock_correo, mock_waba):
         res = APIClient().post(self.URL, {"canal": "correo"}, format="json")
         self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_contacto"]), (1, 1))
@@ -1517,13 +1517,13 @@ class PedirDatosFaltantesTests(TestCase):
         res = APIClient().post(self.URL, {"canal": "x"}, format="json")
         self.assertEqual(res.status_code, 400)
 
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_ids_explicitos_solo_si_les_falta_algo(self, mock_correo):
         res = APIClient().post(self.URL, {"invitado_ids": [self.completo.id, self.con_correo.id]}, format="json")
         self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.con_correo.id])
 
     def test_boton_de_whatsapp_lleva_al_formulario_de_datos(self):
-        from api.services.waba_service import componentes_invitacion
+        from invitations.services.waba_service import componentes_invitacion
         boton = componentes_invitacion(self.con_correo, "https://x/i/t/datos", "corona", "/datos")[-1]
         self.assertEqual(boton["parameters"][0]["text"], f"{self.con_correo.token}/datos")
 
@@ -1626,8 +1626,8 @@ class DatosGuardadosNuncaFaltanTests(TestCase):
         from openpyxl import load_workbook
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/?incompletos=1").content)).active
         self.assertEqual(len(list(hoja.iter_rows(values_only=True))), 1)  # solo el encabezado
-        with patch("api.services.pedir_datos_service.enviar_correo_simple") as correo, \
-                patch("api.services.pedir_datos_service.enviar_invitacion_waba") as waba:
+        with patch("invitations.services.pedir_datos_service.enviar_correo_simple") as correo, \
+                patch("invitations.services.pedir_datos_service.enviar_invitacion_waba") as waba:
             res = self.client.post("/api/invitados/pedir-datos/", {"invitado_ids": [self.completo]}, format="json")
         self.assertEqual(res.data["total_procesados"], 0, res.data)
         correo.assert_not_called()
@@ -1640,7 +1640,7 @@ class DatosGuardadosNuncaFaltanTests(TestCase):
         self.assertEqual(Invitado.objects.get(pk=self.completo).ap_materno, "Soto")
 
     def test_invitacion_publica_no_pide_lo_guardado(self):
-        from api.services.invitacion_service import datos_completos, datos_publicos
+        from invitations.services.invitacion_service import datos_completos, datos_publicos
         invitado = Invitado.objects.get(pk=self.completo)
         publicos = datos_publicos(invitado)
         self.assertEqual(publicos["datos_faltantes"], [])
@@ -1684,7 +1684,7 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
         from openpyxl import load_workbook
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/?incompletos=1").content)).active
         self.assertEqual(len(list(hoja.iter_rows(values_only=True))) - 1, len(esperados))
-        from api.services.invitacion_service import datos_completos, datos_publicos
+        from invitations.services.invitacion_service import datos_completos, datos_publicos
         self.inv.refresh_from_db()
         self.assertEqual(datos_publicos(self.inv)["datos_faltantes"] == [], no_asiste)
         self.assertEqual(datos_completos(self.inv)["datos_faltantes"] == [], no_asiste)
@@ -1699,7 +1699,7 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
         self.comprobar(no_asiste=True)
 
     def test_ciclo_desde_pendiente(self):
-        from api.services.invitacion_service import datos_publicos
+        from invitations.services.invitacion_service import datos_publicos
         # Pendiente: sin aviso en el panel, pero la invitación pública le pide el DNI
         self.assertEqual((self.faltantes(self.inv), self.incompletos()), ([], [self.otro.id]))
         self.assertEqual(datos_publicos(self.inv)["datos_faltantes"], ["dni"])
@@ -1718,8 +1718,8 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
         self.client.patch(f"/api/invitados/{self.inv.pk}/", {"estado": "rechazado"}, format="json")
         self.assertEqual(self.faltantes(self.inv), [])
 
-    @patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_pedir_datos_no_le_envia_nada(self, mock_correo, mock_waba):
         self.responder_desde_panel("rechazado")
         res = self.client.post("/api/invitados/pedir-datos/", {"invitado_ids": [self.inv.id]}, format="json")
@@ -1739,10 +1739,10 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class NoAsistiraSinFaltantesPublicoTests(TestCase):
     """En la invitación: "no" → nada que completar; un "sí" posterior vuelve a exigir lo que falta."""
 
@@ -1824,10 +1824,10 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="catering@test.com")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class CamposRespuestaConfigurablesTests(TestCase):
     """Alergias y palabras para la quinceañera: Activo y Obligatorio en Ajustes."""
 
@@ -1904,7 +1904,7 @@ class CamposRespuestaConfigurablesTests(TestCase):
         self.assertNotIn("Mensaje para la quinceañera", texto)
 
     def test_panel_y_datos_completos_lo_ocultan(self, *_):
-        from api.services.invitacion_service import datos_completos
+        from invitations.services.invitacion_service import datos_completos
         self.invitado.estado = "confirmado"
         self.invitado.save()
         self.configurar(alergias_activo=False)
@@ -2082,7 +2082,7 @@ class InvitacionBloqueadaPanelTests(TestCase):
                     self.assertEqual(res.data["omitidos_datos_incompletos"], 1)
                     self.assertEqual(res.data["filtros"]["omitidos_datos_incompletos"], 1)
 
-    @patch("api.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
+    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_pedir_datos_si_les_envia(self, mock_correo):
         res = self.client.post("/api/invitados/pedir-datos/", {}, format="json")
         self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.sin_dni.pk])
@@ -2108,10 +2108,10 @@ class InvitacionBloqueadaPanelTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class ReglaUnicaTests(TestCase):
     """
     Una sola regla: el panel solo exige un contacto (correo o celular) y el formulario público pide lo
@@ -2215,7 +2215,7 @@ class ReglaUnicaTests(TestCase):
         otro = Invitado.objects.create(nombres="Luz", ap_paterno="Paz", telefono="+51911111111")
         pedir = lambda: self.panel.post("/api/invitados/pedir-datos/", {}, format="json")
         with override_settings(API_REQUIERE_TOKEN=False), \
-                patch("api.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True}):
+                patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True}):
             res = pedir()
             # Pendientes: todo lo vacío se les pide al confirmar (`Q_SIN_AVISO`), aunque falte el DNI
             self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_responder"]), (0, 2))
@@ -2421,7 +2421,7 @@ class ConfirmacionWhatsAppTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_confirmacion_waba
+        from invitations.services.waba_service import enviar_confirmacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
         inv = Invitado(nombres="Ana", telefono="+51987654321", token="tok")
@@ -2437,7 +2437,7 @@ class ConfirmacionWhatsAppTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_si_meta_falla_no_usa_prime_code(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_confirmacion_waba
+        from invitations.services.waba_service import enviar_confirmacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
         mock_post.return_value = MagicMock(status_code=400, json=lambda: {"error": {"message": "x", "code": 132001}})
         res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
@@ -2446,14 +2446,14 @@ class ConfirmacionWhatsAppTests(TestCase):
         self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
 
     def test_sin_credenciales_de_meta_no_envia(self):
-        from api.services.waba_service import enviar_confirmacion_waba
+        from invitations.services.waba_service import enviar_confirmacion_waba
         res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
         self.assertEqual(res["code"], "CONFIG_MISSING")
 
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_confirmacion_waba
+        from invitations.services.waba_service import enviar_confirmacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
                                          plantilla_confirmacion="confirmacion_xv")
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
@@ -2467,7 +2467,7 @@ class ConfirmacionWhatsAppTests(TestCase):
 
     def test_definicion_de_la_plantilla_de_confirmacion(self):
         import re
-        from api.management.commands.plantilla_waba import definicion_plantilla
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
         with self.settings(INVITACION_BASE_URL="https://www.xvals.net"):
             d = definicion_plantilla("", "confirmacion_xv", "UTILITY", formato="confirmacion")
         cuerpo = d["components"][0]
@@ -2489,7 +2489,7 @@ class DisenoWhatsAppTests(TestCase):
                   "alergias": "—", "mensaje": ":(", "enlace": "https://www.xvals.net/i/tok"}
 
     def test_texto_de_confirmacion_cambia_segun_la_respuesta(self):
-        from api.services.waba_service import texto_confirmacion_whatsapp
+        from invitations.services.waba_service import texto_confirmacion_whatsapp
         si = texto_confirmacion_whatsapp(self.RESUMEN_SI, "https://www.xvals.net/i/tok")
         no = texto_confirmacion_whatsapp(self.RESUMEN_NO, "https://www.xvals.net/i/tok")
         # Idénticos a los mensajes que definió el cliente (al copiar de WhatsApp se pierden * y _)
@@ -2529,13 +2529,13 @@ class DisenoWhatsAppTests(TestCase):
     @override_settings(INVITACION_BASE_URL="https://www.xvals.net")
     def test_enlace_de_la_confirmacion_termina_en_confirmar(self):
         from api.models import Asistencia
-        from api.services.invitacion_service import resumen_respuesta
+        from invitations.services.invitacion_service import resumen_respuesta
         inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
         resumen = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.NO))
         self.assertEqual(resumen["enlace"], f"https://www.xvals.net/i/{inv.token}/confirmar")
 
     def test_texto_de_la_invitacion_igual_al_del_cliente(self):
-        from api.services.waba_service import texto_invitacion_corona
+        from invitations.services.waba_service import texto_invitacion_corona
         texto = texto_invitacion_corona("Amanda Claribel", "Jhosep Gómez", "https://www.xvals.net/i/tok")
         self.assertEqual(texto.replace("*", "").replace("_", ""), (
             "👑 XV de Amanda Claribel — Invitación Oficial 👑\n\n"
@@ -2550,7 +2550,7 @@ class DisenoWhatsAppTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_con_las_plantillas_hermanas_elige_segun_la_respuesta(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_confirmacion_waba
+        from invitations.services.waba_service import enviar_confirmacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
                                          plantilla_confirmacion="confirmacion_si_xv")
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
@@ -2569,7 +2569,7 @@ class DisenoWhatsAppTests(TestCase):
 
     def test_definiciones_validas_para_meta(self):
         import re
-        from api.management.commands.plantilla_waba import definicion_plantilla
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
         casos = [("invitacion_xv_corona", "MARKETING", "corona", 1, 4, "https://www.xvals.net/i/{{1}}"),
                  ("confirmacion_si_xv", "UTILITY", "confirmacion_asiste", 0, 7, "https://www.xvals.net/i/{{1}}"),
                  ("confirmacion_no_xv", "UTILITY", "confirmacion_no_asiste", 0, 5,
@@ -2587,10 +2587,10 @@ class DisenoWhatsAppTests(TestCase):
                 self.assertEqual(d["components"][-1]["buttons"][0]["url"], url)
 
     @override_settings(INVITACION_BASE_URL="https://www.xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/w.jpg")
-    @patch("api.services.waba_service.requests.post")
+    @patch("invitations.services.waba_service.requests.post")
     def test_envio_de_la_invitacion_corona(self, mock_post):
         from api.models import ConfiguracionWABA
-        from api.services.waba_service import enviar_invitacion_waba
+        from invitations.services.waba_service import enviar_invitacion_waba
         ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
                                          template_name="invitacion_xv_corona", language_code="es")
         evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
@@ -2611,8 +2611,8 @@ class DisenoWhatsAppTests(TestCase):
 
 class CorreoConfirmacionTests(TestCase):
     def test_correo_con_diseno_y_datos_registrados(self):
-        from api.services.invitacion_service import resumen_respuesta
-        from api.services.mailtrap_service import construir_contenido_confirmacion
+        from invitations.services.invitacion_service import resumen_respuesta
+        from invitations.services.mailtrap_service import construir_contenido_confirmacion
         evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
         inv = Invitado.objects.create(evento=evento, nombres="Lucía", ap_paterno="Torres", ap_materno="Paz")
         r = RespuestaInvitado(invitado=inv, asistencia="si", edad=12, alergias="Maní", mensaje="¡Felicidades!",
@@ -2721,10 +2721,10 @@ class EnvioMasivoTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
-@patch("api.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("api.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
-@patch("api.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class HistorialRespuestasTests(TestCase):
     """
     El historial es la fuente de verdad (`respuestas_service`): la respuesta que cuenta es
@@ -3080,7 +3080,7 @@ class RolesPermisosTests(TestCase):
         _usuario_con_rol("lucia", "cliente")
         _usuario_con_rol("empresa", "administrador")
         c, _ = _cliente_http("lucia")
-        with patch("api.services.invitacion_service.enviar_correo_simple", return_value={"success": True}) as envio:
+        with patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True}) as envio:
             for metodo, url, datos in (
                 ("get", f"/api/invitacion/{self.inv.token}/", None),
                 ("post", f"/api/invitacion/{self.inv.token}/otp/", {"canal": "correo"}),

@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from api.models import Envio, EstadoEnvio, Canal
 from messaging.services.correo_transporte import _mensaje_error, _post_mailtrap, obtener_credenciales
-from api.services.enlaces import enlace_invitacion
+from invitations.services.enlaces import enlace_invitacion
 
 
 NOMBRE_QUINCEANERA_DEFECTO = "Amanda Claribel"

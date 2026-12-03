@@ -9,8 +9,8 @@ from api.models import (
     separar_nombre_completo, contacto_invitado,
 )
 from common.services.utilidades import normalizar_telefono_e164
-from api.services.confirmacion_service import calcular_edad
-from api.services.enlaces import enlace_invitacion
+from invitations.services.confirmacion_service import calcular_edad
+from invitations.services.enlaces import enlace_invitacion
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
 
@@ -303,7 +303,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return config_de(self).invitacion_bloqueada(obj)
 
     def get_puede_revertir(self, obj):
-        from api.services.respuestas_service import anterior_para_revertir
+        from invitations.services.respuestas_service import anterior_para_revertir
         return anterior_para_revertir(obj) is not None
 
     def get_total_respuestas(self, obj):
@@ -682,7 +682,7 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
             # La que define `datos_registrados`: el último "sí" con edad hasta la vigente (ninguna si se limpió).
             # La fila nueva copia sus datos, así basta sola para restaurarla desde el historial.
-            from api.services.respuestas_service import confirmacion_reutilizable
+            from invitations.services.respuestas_service import confirmacion_reutilizable
             anterior = confirmacion_reutilizable(invitado)
             if anterior:
                 datos = {**datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal),
