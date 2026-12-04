@@ -1,4 +1,4 @@
-"""Tests de `messaging`: credenciales de correo (BIMI) y webhook de Meta.
+"""Tests de `messaging`: credenciales de correo (BIMI), token de WABA de solo escritura y webhook de Meta.
 
 ConfiguracionCorreoTests sigue en `api/tests.py`: uno de sus tests envía una invitación por correo
 (`invitations.services.mailtrap_service`, composición de invitaciones) y messaging no puede importar de ahí.
@@ -148,3 +148,69 @@ class MetaWebhookTests(TestCase):
         with self.assertNoLogs("messaging.views", level="WARNING"):
             self._post()
             self._get("otro")
+
+
+TOKEN_WABA_TEST = "EAAtoken-de-meta-para-los-tests-0123456789"
+
+
+@override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False)
+class TokenWabaSoloEscrituraTests(TestCase):
+    """El access token de Meta se guarda pero nunca vuelve en una respuesta (como el de Mailtrap)."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from api.models import ConfiguracionWABA
+        from security.pruebas import _cliente_http, _usuario_con_rol
+        cache.clear()
+        ConfiguracionWABA.objects.create(id=1, waba_id="111", phone_number_id="222", access_token=TOKEN_WABA_TEST)
+        _usuario_con_rol("prime", "superadmin")
+        self.c, _ = _cliente_http("prime")
+
+    def _guardado(self):
+        from api.models import ConfiguracionWABA
+        return ConfiguracionWABA.objects.get(id=1)
+
+    def test_get_no_devuelve_el_token(self):
+        res = self.c.get("/api/waba/config/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertNotIn("access_token", res.data)
+        self.assertNotIn(TOKEN_WABA_TEST, res.content.decode())
+        self.assertIs(res.data["has_token"], True)
+        self.assertEqual(res.data["access_token_masked"], f"{TOKEN_WABA_TEST[:6]}...{TOKEN_WABA_TEST[-4:]}")
+        self.assertEqual(res.data["phone_number_id"], "222")
+
+    def test_sin_token_guardado(self):
+        from api.models import ConfiguracionWABA
+        ConfiguracionWABA.objects.filter(id=1).update(access_token="")
+        res = self.c.get("/api/waba/config/")
+        self.assertIs(res.data["has_token"], False)
+        self.assertEqual(res.data["access_token_masked"], "")
+
+    def test_post_guarda_el_token_nuevo_sin_devolverlo(self):
+        nuevo = "EAAotro-token-distinto-9876543210"
+        res = self.c.post("/api/waba/config/", {"access_token": f"  {nuevo}  "}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self._guardado().access_token, nuevo)
+        self.assertNotIn("access_token", res.data["config"])
+        self.assertNotIn(nuevo, res.content.decode())
+        self.assertIs(res.data["config"]["has_token"], True)
+
+    def test_post_vacio_u_omitido_conserva_el_token(self):
+        for datos in ({"template_name": "invitacion_xv_oficial"},
+                      {"template_name": "invitacion_xv_oficial", "access_token": ""},
+                      {"template_name": "invitacion_xv_oficial", "access_token": "   "}):
+            res = self.c.post("/api/waba/config/", datos, format="json")
+            self.assertEqual(res.status_code, 200, res.data)
+            config = self._guardado()
+            self.assertEqual(config.access_token, TOKEN_WABA_TEST, datos)
+            self.assertEqual(config.template_name, "invitacion_xv_oficial")
+
+    def test_probar_sin_token_usa_el_guardado(self):
+        from unittest.mock import patch
+        with patch("messaging.views.test_waba_credentials",
+                   return_value={"success": True, "message": "ok"}) as probar:
+            res = self.c.post("/api/waba/test/", {"phone_number_id": "222"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        probar.assert_called_once_with("222", TOKEN_WABA_TEST)
+        self.assertNotIn(TOKEN_WABA_TEST, res.content.decode())
+        self.assertIs(self._guardado().verificado, True)

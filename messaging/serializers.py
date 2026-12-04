@@ -6,9 +6,12 @@ from api.models import ConfiguracionCorreo, ConfiguracionWABA
 
 class ConfiguracionWABASerializer(serializers.ModelSerializer):
     """
-    Serializador de credenciales y configuración de WhatsApp Business Cloud API.
+    Credenciales y configuración de WhatsApp Business Cloud API. El token es de solo escritura:
+    nunca se devuelve completo. Enviar `access_token` vacío u omitirlo conserva el token ya guardado.
     """
+    access_token = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=True)
     access_token_masked = serializers.SerializerMethodField(read_only=True)
+    has_token = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = ConfiguracionWABA
@@ -18,6 +21,7 @@ class ConfiguracionWABASerializer(serializers.ModelSerializer):
             'phone_number_id',
             'access_token',
             'access_token_masked',
+            'has_token',
             'template_name',
             'language_code',
             'plantilla_otp',
@@ -26,9 +30,6 @@ class ConfiguracionWABASerializer(serializers.ModelSerializer):
             'ultimo_mensaje_prueba',
             'actualizado_en',
         ]
-        extra_kwargs = {
-            'access_token': {'write_only': False}
-        }
 
     def get_access_token_masked(self, obj):
         token = obj.access_token or ""
@@ -37,6 +38,15 @@ class ConfiguracionWABASerializer(serializers.ModelSerializer):
         elif token:
             return "******"
         return ""
+
+    def get_has_token(self, obj):
+        return bool(obj.access_token)
+
+    def update(self, instance, validated_data):
+        # Vacío = sin cambios: el panel ya no recibe el token y no puede reenviarlo
+        if not validated_data.get('access_token'):
+            validated_data.pop('access_token', None)
+        return super().update(instance, validated_data)
 
 
 class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
