@@ -1,0 +1,60 @@
+"""
+Selección de destinatarios del envío masivo (WhatsApp y correo).
+
+Parámetros del cuerpo (`POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/`):
+
+- `invitado_ids`: lista explícita. Si viene, se envía solo a esos y se ignoran los filtros.
+- `destinatarios`: `todos` (defecto) o `pendientes` (solo `estado=pendiente`: aún no aceptan ni rechazan).
+  Nunca incluye invitaciones anuladas (`activa=False`) ni invitados cancelados.
+- `omitir_enviados`: `true` (defecto) salta a quien ya tiene un envío exitoso por ese canal;
+  `false` reenvía (por ejemplo, un recordatorio a los pendientes).
+"""
+from django.db.models import Exists, OuterRef
+
+from api.models import Canal, Envio, EstadoEnvio, EstadoInvitado, Invitado
+
+DESTINATARIOS_TODOS = "todos"
+DESTINATARIOS_PENDIENTES = "pendientes"
+DESTINATARIOS_VALIDOS = (DESTINATARIOS_TODOS, DESTINATARIOS_PENDIENTES)
+
+
+class EnvioMasivoError(Exception):
+    def __init__(self, data: dict):
+        super().__init__(str(data))
+        self.data = data
+
+
+def _a_bool(valor, defecto: bool) -> bool:
+    if valor is None or valor == "":
+        return defecto
+    if isinstance(valor, bool):
+        return valor
+    return str(valor).strip().lower() in ("true", "1", "t", "si", "sí", "on")
+
+
+def invitados_para_envio_masivo(canal: str, datos) -> tuple:
+    """
+    Devuelve (queryset, filtros_aplicados). Lanza EnvioMasivoError si `destinatarios` no es válido.
+    """
+    ids = datos.get("invitado_ids") or []
+    if ids:
+        return Invitado.objects.filter(id__in=ids), {"invitado_ids": list(ids)}
+
+    destinatarios = str(datos.get("destinatarios") or DESTINATARIOS_TODOS).strip().lower()
+    if destinatarios not in DESTINATARIOS_VALIDOS:
+        raise EnvioMasivoError({
+            "destinatarios": f"Valor no válido. Usa: {', '.join(DESTINATARIOS_VALIDOS)}."
+        })
+    omitir_enviados = _a_bool(datos.get("omitir_enviados"), True)
+
+    invitados = Invitado.objects.filter(activa=True).exclude(estado=EstadoInvitado.CANCELADO)
+    if destinatarios == DESTINATARIOS_PENDIENTES:
+        invitados = invitados.filter(estado=EstadoInvitado.PENDIENTE)
+    if canal == Canal.CORREO:
+        invitados = invitados.exclude(correo="")
+    if omitir_enviados:
+        invitados = invitados.exclude(
+            Exists(Envio.objects.filter(invitado=OuterRef("pk"), canal=canal, estado=EstadoEnvio.ENVIADO))
+        )
+    filtros = {"destinatarios": destinatarios, "omitir_enviados": omitir_enviados}
+    return invitados.order_by("id"), filtros
