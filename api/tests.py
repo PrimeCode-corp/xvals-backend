@@ -124,6 +124,9 @@ class MailtrapServiceTests(TestCase):
         self.assertEqual(body["to"][0]["email"], "juan@example.com")
         self.assertIn(f"https://xvals.test/i/{self.invitado.token}", body["html"])
         self.assertEqual(body["subject"], "Amanda Claribel 👑 te invita a sus XV años ✨")
+        self.assertEqual(body["reply_to"], {"email": "invitaciones@example.com"})
+        self.assertNotIn("fonts.googleapis.com", body["html"])
+        self.assertNotIn("&#847;", body["html"])
         self.assertIn("Hola, Juan Perez", body["html"])
         self.assertIn("ABRIR MI INVITACIÓN", body["html"])
         self.assertIn("Hola, Juan Perez", body["text"])
@@ -315,10 +318,68 @@ class InvitacionPublicaTests(TestCase):
     def test_sin_canal_ni_preferido_usa_el_del_codigo(self, mock_otp, mock_correo, mock_waba, _):
         res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
         self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True})
-        self.assertIn("no podrás asistir", mock_waba.call_args.args[1])
+        self.assertIn("no podrás asistir", mock_waba.call_args.args[1]["mensaje_principal"])
         self.invitado.refresh_from_db()
         self.assertIsNone(self.invitado.canal_preferido)
 
+    def canal_al_abrir(self):
+        res = self.client.get(self.base)
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data["canal_preferido"]
+
+    def test_canal_preferido_null_si_aun_no_responde(self, *_):
+        self.invitado.canal_preferido = "correo"  # p. ej. puesto desde el panel
+        self.invitado.save()
+        self.assertIsNone(self.canal_al_abrir())
+
+    def test_canal_preferido_al_abrir_es_el_ultimo_elegido(self, *_):
+        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
+        self.assertEqual(self.canal_al_abrir(), "correo")
+        # Un "no" con canal_confirmacion también lo cambia
+        res = self.responder(self.otp_nuevo(), asistencia="no", canal_confirmacion="whatsapp")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(self.canal_al_abrir(), "whatsapp")
+
+    def test_canal_preferido_sin_preferencia_usa_el_verificado(self, *_):
+        self.responder(self.verificar("correo")["token"], asistencia="no")
+        self.invitado.refresh_from_db()
+        self.assertIsNone(self.invitado.canal_preferido)
+        self.assertEqual(self.canal_al_abrir(), "correo")
+
+    def test_canal_preferido_nunca_un_medio_sin_dato(self, *_):
+        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        self.assertEqual(self.canal_al_abrir(), "whatsapp")
+        Invitado.objects.filter(pk=self.invitado.pk).update(telefono="")
+        self.assertIsNone(self.canal_al_abrir())
+
+    def test_datos_registrados_y_si_sin_formulario_reutiliza_la_confirmacion(self, *_):
+        self.assertFalse(self.client.get(self.base).data["datos_registrados"])
+        datos = {**self.SI, "edad": "31", "alergias": "Mariscos", "mensaje": "¡Felices quince!"}
+        self.assertEqual(self.responder(self.verificar()["token"], **datos).status_code, 201)
+        self.assertTrue(self.client.get(self.base).data["datos_registrados"])
+        self.assertEqual(self.responder(self.otp_nuevo(), asistencia="no").status_code, 201)
+        self.assertTrue(self.client.get(self.base).data["datos_registrados"])  # el "no" no los borra
+        res = self.responder(self.otp_nuevo(), asistencia="si")  # "¡Sí podré asistir!" sin formulario
+        self.assertEqual(res.status_code, 201, res.data)
+        r = RespuestaInvitado.objects.first()
+        self.assertEqual((r.asistencia, r.edad, r.alergias, r.mensaje, r.consentimiento),
+                         ("si", 31, "Mariscos", "¡Felices quince!", "on"))
+        self.invitado.refresh_from_db()
+        self.assertEqual((self.invitado.estado, self.invitado.edad), ("confirmado", 31))
+
+    def test_si_sin_datos_ni_confirmacion_anterior_es_400(self, *_):
+        self.responder(self.verificar()["token"], asistencia="no")
+        res = self.responder(self.otp_nuevo(), asistencia="si")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(RespuestaInvitado.objects.count(), 1)
+
+    def test_confirmar_con_otro_apellido_materno_lo_actualiza(self, *_):
+        self.invitado.ap_materno = "Sánchez"
+        self.invitado.save()
+        res = self.responder(self.verificar()["token"], **{**self.SI, "ap_materno": "Salazar"})
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(self.client.get(self.base).data["invitado"]["ap_materno"], "Salazar")
     def test_si_whatsapp_falla_sale_por_correo(self, mock_otp, mock_correo, mock_waba, _):
         mock_waba.return_value = {"success": False, "error": "x"}
         res = self.responder(self.verificar()["token"], canal_confirmacion="whatsapp", **self.SI)
@@ -1008,14 +1069,450 @@ class ExportarExcelTests(TestCase):
         self.assertEqual(APIClient().get("/api/invitados/exportar/").status_code, 401)
 
 
+@override_settings(API_REQUIERE_TOKEN=False)
+class ImportarExcelTests(TestCase):
+    URL = "/api/invitados/importar/"
+
+    def excel(self, filas, encabezado=None):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        libro = Workbook()
+        hoja = libro.active
+        hoja.append(encabezado or ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
+        for fila in filas:
+            hoja.append(fila)
+        salida = BytesIO()
+        libro.save(salida)
+        return SimpleUploadedFile("p.xlsx", salida.getvalue())
+
+    def subir(self, filas, **kw):
+        return APIClient().post(self.URL, {"archivo": self.excel(filas, **kw)}, format="multipart")
+
+    def test_importa_filas_validas_y_resume_errores(self):
+        Invitado.objects.create(nombres="Ya", ap_paterno="Existe", documento="11111111")
+        res = self.subir([
+            ["01234567", "Ana", "Ruiz", None, "ana@test.com", "987654321"],      # sin materno: OK
+            [1234568, "Luis", "Soto", "Paz", "luis@test.com", 911111111],      # números de Excel: OK
+            ["11111111", "Ya", "Existe", None, "ya@test.com", "922222222"],     # ya registrado: omitido
+            ["01234567", "Otra", "Vez", None, "o@test.com", "933333333"],       # repetido en el archivo
+            ["123", "", "Mal", None, "no-es-correo", ""],                       # varios errores
+            [None, None, None, None, None, None],                               # fila vacía: se salta
+        ])
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["total"], res.data["importados"]), (5, 2))
+        ana = Invitado.objects.get(documento="01234567")
+        self.assertEqual((ana.ap_materno, ana.telefono, ana.origen), ("", "+51987654321", "importacion"))
+        self.assertEqual(Invitado.objects.get(documento="01234568").telefono, "+51911111111")
+        self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
+        errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
+        self.assertIn("repetido", errores[5]["dni"])
+        self.assertEqual(set(errores[6]), {"dni", "nombres", "correo", "telefono"})
+        self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
+
+    def test_reintenta_filas_corregidas_en_json(self):
+        res = self.subir([["", "Ana", "Ruiz", "", "ana@test.com", "987654321"]])
+        self.assertEqual(res.data["importados"], 0)
+        fila = {**res.data["errores"][0]["datos"], "fila": res.data["errores"][0]["fila"], "dni": "45678912"}
+        res = APIClient().post(self.URL, {"filas": [fila]}, format="json")
+        self.assertEqual((res.status_code, res.data["importados"], res.data["errores"]), (200, 1, []))
+        self.assertTrue(Invitado.objects.filter(documento="45678912", nombres="Ana").exists())
+
+    def test_reimportar_lo_exportado_no_duplica(self):
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="a@test.com",
+                                telefono="+51987654321")
+        exportado = APIClient().get("/api/invitados/exportar/").content
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        res = APIClient().post(self.URL, {"archivo": SimpleUploadedFile("e.xlsx", exportado)}, format="multipart")
+        self.assertEqual((res.data["importados"], len(res.data["omitidos"])), (0, 1))
+        self.assertEqual(Invitado.objects.count(), 1)
+
+    def test_archivo_sin_formato(self):
+        res = self.subir([["x"]], encabezado=["DNI", "NOMBRE"])
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("APELLIDO PATERNO", res.data["error"])
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        res = APIClient().post(self.URL, {"archivo": SimpleUploadedFile("a.xlsx", b"no es excel")}, format="multipart")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(APIClient().post(self.URL, {}, format="json").status_code, 400)
+
+    def test_encabezados_con_tildes_y_sin_materno(self):
+        res = self.subir([["45678912", "Ana", "Ruiz", "ana@test.com", "987654321"]],
+                         encabezado=["DNI", "Nombres", "Apellido paterno", "Correo", "Teléfono"])
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+    @override_settings(API_REQUIERE_TOKEN=True)
+    def test_requiere_bearer(self):
+        self.assertEqual(APIClient().post(self.URL, {}, format="json").status_code, 401)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class EliminarInvitadosTests(TestCase):
+    def setUp(self):
+        self.ana = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="11111111")
+        self.luis = Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="22222222")
+        self.eva = Invitado.objects.create(nombres="Eva", ap_paterno="Paz", documento="33333333")
+
+    def ids_listados(self):
+        return {i["id"] for i in APIClient().get("/api/invitados/").data}
+
+    def test_eliminar_es_logico(self):
+        res = APIClient().delete(f"/api/invitados/{self.ana.pk}/")
+        self.assertEqual(res.status_code, 204)
+        ana = Invitado.todos.get(pk=self.ana.pk)
+        self.assertFalse(ana.registro_activo)
+        self.assertIsNotNone(ana.eliminado_en)
+        self.assertTrue(ana.activa)  # el campo de la invitación no se toca
+        self.assertEqual(self.ids_listados(), {self.luis.pk, self.eva.pk})
+        self.assertEqual(APIClient().get(f"/api/invitados/{self.ana.pk}/").status_code, 404)
+        self.assertEqual(APIClient().get("/api/status/").data["stats"]["total_invitados"], 2)
+
+    def test_eliminar_varios(self):
+        res = APIClient().post("/api/invitados/eliminar/", {"ids": [self.ana.pk, self.luis.pk, 999]}, format="json")
+        self.assertEqual((res.status_code, res.data["eliminados"]), (200, 2))
+        self.assertEqual(self.ids_listados(), {self.eva.pk})
+        self.assertEqual(Invitado.todos.count(), 3)  # nada se borró físicamente
+        res = APIClient().post("/api/invitados/eliminar/", {"ids": [self.ana.pk]}, format="json")
+        self.assertEqual(res.data["eliminados"], 0)  # ya estaba eliminado
+
+    def test_eliminar_varios_valida_ids(self):
+        for cuerpo in ({}, {"ids": []}, {"ids": "1"}, {"ids": ["a"]}, {"ids": [True]}):
+            self.assertEqual(APIClient().post("/api/invitados/eliminar/", cuerpo, format="json").status_code, 400)
+
+    def test_eliminado_no_se_exporta_y_su_invitacion_da_404(self):
+        self.ana.eliminar()
+        from io import BytesIO
+        from openpyxl import load_workbook
+        hoja = load_workbook(BytesIO(APIClient().get("/api/invitados/exportar/").content)).active
+        self.assertEqual(hoja.max_row, 3)
+        self.assertEqual(APIClient().get(f"/api/invitacion/{self.ana.token}/").status_code, 404)
+
+    def test_reimportar_un_eliminado_lo_registra_de_nuevo(self):
+        self.ana.eliminar()
+        res = APIClient().post("/api/invitados/importar/", {"filas": [
+            {"fila": 2, "dni": "11111111", "nombres": "Ana", "ap_paterno": "Ruiz", "ap_materno": "",
+             "correo": "ana@test.com", "telefono": "987654321"}]}, format="json")
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+    @override_settings(API_REQUIERE_TOKEN=True)
+    def test_requiere_bearer(self):
+        self.assertEqual(APIClient().post("/api/invitados/eliminar/", {"ids": [1]}, format="json").status_code, 401)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class FormatoListaInvitadosTests(TestCase):
+    """El formato de `Formatos/` (Nombres, Apellido Paterno, DNI, Correo, Celular) se importa tal cual."""
+
+    def test_columnas_del_formato(self):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        libro = Workbook()
+        hoja = libro.active
+        hoja.append(["Nombres", "Apellido Paterno", "DNI", "Correo", "Celular"])
+        hoja.append(["Lucía", "Quispe", "70123451", "lucia@example.com", "900000001"])
+        salida = BytesIO()
+        libro.save(salida)
+        res = APIClient().post("/api/invitados/importar/",
+                               {"archivo": SimpleUploadedFile("f.xlsx", salida.getvalue())}, format="multipart")
+        self.assertEqual(res.data["importados"], 1, res.data)
+
+
 class ConfirmacionWhatsAppTests(TestCase):
+    RESUMEN = {"quinceanera": "Amanda Claribel", "saludo": "Ana Ruiz", "mensaje_principal": "Registramos tu asistencia.",
+               "nombre": "Ana Ruiz Paz", "respuesta": "Asistiré", "edad": "25 años", "alergias": "Ninguna",
+               "mensaje": "—", "cierre": "No incluye pases adicionales.", "enlace": "https://www.xvals.net/i/tok"}
+
     @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
     @patch("api.services.waba_service.requests.post")
-    def test_sin_plantilla_manda_texto_por_prime_code(self, mock_post):
-        import json
+    def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
+        from api.models import ConfiguracionWABA
         from api.services.waba_service import enviar_confirmacion_waba
-        mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}})
-        res = enviar_confirmacion_waba(Invitado(nombres="Ana", telefono="+51987654321"), "Hola Ana")
-        self.assertEqual(res, {"success": True, "wamid": "ABC"})
-        self.assertEqual(mock_post.call_args.args[0], "https://api.test/message/sendText/inst")
-        self.assertEqual(json.loads(mock_post.call_args.kwargs["data"]), {"number": "51987654321", "text": "Hola Ana"})
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        inv = Invitado(nombres="Ana", telefono="+51987654321", token="tok")
+        self.assertTrue(enviar_confirmacion_waba(inv, self.RESUMEN)["success"])
+        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
+        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_si_xv")
+        enviar_confirmacion_waba(inv, {**self.RESUMEN, "respuesta": "No podré asistir"})
+        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_no_xv")
+        for llamada in mock_post.call_args_list:
+            self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
+
+    @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
+    @patch("api.services.waba_service.requests.post")
+    def test_si_meta_falla_no_usa_prime_code(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
+        mock_post.return_value = MagicMock(status_code=400, json=lambda: {"error": {"message": "x", "code": 132001}})
+        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
+        self.assertFalse(res["success"])
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
+
+    def test_sin_credenciales_de_meta_no_envia(self):
+        from api.services.waba_service import enviar_confirmacion_waba
+        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
+        self.assertEqual(res["code"], "CONFIG_MISSING")
+
+    @patch("api.services.waba_service.requests.post")
+    def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
+                                         plantilla_confirmacion="confirmacion_xv")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        self.assertTrue(enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)["success"])
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_xv")
+        cuerpo, boton = plantilla["components"]
+        self.assertEqual(len(cuerpo["parameters"]), 9)
+        self.assertEqual(cuerpo["parameters"][3]["text"], "Ana Ruiz Paz")
+        self.assertEqual(boton["parameters"][0]["text"], "tok")
+
+    def test_definicion_de_la_plantilla_de_confirmacion(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        with self.settings(INVITACION_BASE_URL="https://www.xvals.net"):
+            d = definicion_plantilla("", "confirmacion_xv", "UTILITY", formato="confirmacion")
+        cuerpo = d["components"][0]
+        self.assertEqual(d["category"], "UTILITY")
+        self.assertEqual(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"]), [str(i) for i in range(1, 10)])
+        self.assertEqual(len(cuerpo["example"]["body_text"][0]), 9)
+        self.assertNotIn("código", cuerpo["text"])
+        self.assertFalse(cuerpo["text"].startswith("{{") or cuerpo["text"].endswith("}}"))
+        self.assertEqual(d["components"][2]["buttons"][0]["url"], "https://www.xvals.net/i/{{1}}")
+
+
+class DisenoWhatsAppTests(TestCase):
+    """Diseño actual: invitación `invitacion_xv_corona` y confirmación en dos plantillas hermanas."""
+    RESUMEN_SI = {"asiste": True, "quinceanera": "Amanda Claribel", "saludo": "Raul Quispe",
+                  "nombre": "Raul Quispe Sánchez", "respuesta": "Asistiré", "edad": "23 años",
+                  "alergias": "Mariscos", "mensaje": "ggggg", "enlace": "https://www.xvals.net/i/tok"}
+    RESUMEN_NO = {"asiste": False, "quinceanera": "Amanda Claribel", "saludo": "Jhosep Gómez",
+                  "nombre": "Jhosep Marcelo Gómez", "respuesta": "No podré asistir", "edad": "—",
+                  "alergias": "—", "mensaje": ":(", "enlace": "https://www.xvals.net/i/tok"}
+
+    def test_texto_de_confirmacion_cambia_segun_la_respuesta(self):
+        from api.services.waba_service import texto_confirmacion_whatsapp
+        si = texto_confirmacion_whatsapp(self.RESUMEN_SI, "https://www.xvals.net/i/tok")
+        no = texto_confirmacion_whatsapp(self.RESUMEN_NO, "https://www.xvals.net/i/tok")
+        # Idénticos a los mensajes que definió el cliente (al copiar de WhatsApp se pierden * y _)
+        plano = lambda texto: texto.replace("*", "").replace("_", "")  # noqa: E731
+        self.assertEqual(plano(si), (
+            "👑 XV de Amanda Claribel — Confirmación 👑\n\n"
+            "Hola, Raul Quispe ✨\n\n"
+            "Registramos tu asistencia a los XV de Amanda Claribel. ¡Te esperamos!\n"
+            "👑🌸\n\n"
+            "Tus datos registrados\n"
+            "👤 Nombre: Raul Quispe Sánchez\n"
+            "📝 Respuesta: Asistiré\n"
+            "🎂 Edad: 23 años\n"
+            "🍽️ Alergias o restricciones: Mariscos\n"
+            "💌 Mensaje para la quinceañera: ggggg\n\n"
+            "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes.\n\n"
+            "Si necesitas corregir algún dato, vuelve a abrir tu invitación aquí:\n"
+            "https://www.xvals.net/i/tok\n\n"
+            "XVals · Tus quince, a tu ritmo"
+        ))
+        self.assertEqual(plano(no), (
+            "👑 XV de Amanda Claribel — Confirmación 👑\n\n"
+            "Hola, Jhosep Gómez ✨\n\n"
+            "Registramos que no podrás asistir a los XV de Amanda Claribel. ¡Gracias por avisarnos!\n\n"
+            "Tus datos registrados\n"
+            "👤 Nombre: Jhosep Marcelo Gómez\n"
+            "📝 Respuesta: No podré asistir\n"
+            "🎂 Edad: —\n"
+            "🍽️ Alergias o restricciones: —\n"
+            "💌 Mensaje para la quinceañera: :(\n\n"
+            "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
+            "Si necesitas corregir algún dato, vuelve a abrir tu invitación aquí:\n"
+            "https://www.xvals.net/i/tok\n\n"
+            "XVals · Tus quince, a tu ritmo"
+        ))
+
+    @override_settings(INVITACION_BASE_URL="https://www.xvals.net")
+    def test_enlace_de_la_confirmacion_termina_en_confirmar(self):
+        from api.models import Asistencia
+        from api.services.invitacion_service import resumen_respuesta
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        resumen = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.NO))
+        self.assertEqual(resumen["enlace"], f"https://www.xvals.net/i/{inv.token}/confirmar")
+
+    def test_texto_de_la_invitacion_igual_al_del_cliente(self):
+        from api.services.waba_service import texto_invitacion_corona
+        texto = texto_invitacion_corona("Amanda Claribel", "Jhosep Gómez", "https://www.xvals.net/i/tok")
+        self.assertEqual(texto.replace("*", "").replace("_", ""), (
+            "👑 XV de Amanda Claribel — Invitación Oficial 👑\n\n"
+            "Hola, Jhosep Gómez ✨\n\n"
+            "Amanda Claribel está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+            "Toca Confirmar asistencia para que reservemos tu lugar en su gran noche.\n\n"
+            "Si el botón no funciona, abre este enlace:\n"
+            "https://www.xvals.net/i/tok\n\n"
+            "Este enlace es personal: por favor, no lo compartas."
+        ))
+
+    @patch("api.services.waba_service.requests.post")
+    def test_con_las_plantillas_hermanas_elige_segun_la_respuesta(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
+                                         plantilla_confirmacion="confirmacion_si_xv")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        inv = Invitado(telefono="+51987654321", token="tok")
+        enviar_confirmacion_waba(inv, self.RESUMEN_SI)
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_si_xv")
+        self.assertEqual([p["text"] for p in plantilla["components"][0]["parameters"]],
+                         ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "23 años",
+                          "Mariscos", "ggggg"])
+        enviar_confirmacion_waba(inv, self.RESUMEN_NO)
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_no_xv")
+        self.assertEqual(len(plantilla["components"][0]["parameters"]), 5)
+        self.assertEqual(plantilla["components"][1]["parameters"][0]["text"], "tok/confirmar")
+
+    def test_definiciones_validas_para_meta(self):
+        import re
+        from api.management.commands.plantilla_waba import definicion_plantilla
+        casos = [("invitacion_xv_corona", "MARKETING", "corona", 1, 4, "https://www.xvals.net/i/{{1}}"),
+                 ("confirmacion_si_xv", "UTILITY", "confirmacion_asiste", 0, 7, "https://www.xvals.net/i/{{1}}"),
+                 ("confirmacion_no_xv", "UTILITY", "confirmacion_no_asiste", 0, 5,
+                  "https://www.xvals.net/i/{{1}}")]
+        with self.settings(INVITACION_BASE_URL="https://www.xvals.net"):
+            for nombre, categoria, formato, i_cuerpo, n, url in casos:
+                d = definicion_plantilla("H", nombre, categoria, formato=formato)
+                cuerpo = d["components"][i_cuerpo]
+                self.assertEqual(cuerpo["type"], "BODY")
+                self.assertEqual(sorted(set(re.findall(r"\{\{(\d+)\}\}", cuerpo["text"])), key=int),
+                                 [str(i) for i in range(1, n + 1)], nombre)
+                self.assertEqual(len(cuerpo["example"]["body_text"][0]), n, nombre)
+                self.assertNotIn("código", cuerpo["text"])
+                self.assertFalse(cuerpo["text"].startswith("{{") or cuerpo["text"].endswith("}}"), nombre)
+                self.assertEqual(d["components"][-1]["buttons"][0]["url"], url)
+
+    @override_settings(INVITACION_BASE_URL="https://www.xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/w.jpg")
+    @patch("api.services.waba_service.requests.post")
+    def test_envio_de_la_invitacion_corona(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_invitacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
+                                         template_name="invitacion_xv_corona", language_code="es")
+        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
+        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
+                                      telefono="+51965938082")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        self.assertTrue(enviar_invitacion_waba(inv)["success"])
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        enlace = f"https://www.xvals.net/i/{inv.token}"
+        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
+                         ["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", enlace])
+        texto = inv.mensajes_chat.get().texto
+        self.assertTrue(texto.startswith("👑 XV de Amanda Claribel — Invitación Oficial 👑\n\nHola, Jhosep Gómez ✨\n\n"
+                                        "Amanda Claribel está por cumplir quince años"))
+        self.assertIn("👑🌸", texto)
+        self.assertIn(enlace, texto)
+
+
+class CorreoConfirmacionTests(TestCase):
+    def test_correo_con_diseno_y_datos_registrados(self):
+        from api.services.invitacion_service import resumen_respuesta
+        from api.services.mailtrap_service import construir_contenido_confirmacion
+        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
+        inv = Invitado.objects.create(evento=evento, nombres="Lucía", ap_paterno="Torres", ap_materno="Paz")
+        r = RespuestaInvitado(invitado=inv, asistencia="si", edad=12, alergias="Maní", mensaje="¡Felicidades!",
+                              consentimiento="tutor", tutor_parentesco="Madre", tutor_nombre="Rosa Paz",
+                              verificado_por="correo")
+        c = construir_contenido_confirmacion(inv, resumen_respuesta(inv, r))
+        self.assertEqual(c["subject"], "✨ Asistencia confirmada — XV de Amanda Claribel")
+        for valor in ("Lucía Torres Paz", "12 años", "Maní", "¡Felicidades!", "Rosa Paz", "ASISTENCIA CONFIRMADA",
+                      "no incluye pases adicionales", "#F6BFD0", "white-space:nowrap"):
+            self.assertIn(valor, c["html"])
+        self.assertIn("TUS DATOS REGISTRADOS", c["text"])
+
+    def test_otp_con_fondo_blanco(self):
+        from django.template.loader import render_to_string
+        html = render_to_string("emails/codigo_otp.html", {"codigo": "123456", "minutos": 5, "nombres": "Ana",
+                                                           "nombre_quinceanera": "Amanda"})
+        self.assertNotIn("#FBF6EF", html)
+        self.assertIn('<body bgcolor="#ffffff"', html)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class FotoPerfilCorreoTests(TestCase):
+    def test_genera_el_registro_bimi(self):
+        from api.models import ConfiguracionCorreo
+        from api.serializers import ConfiguracionCorreoSerializer
+        c = ConfiguracionCorreo(sender_email="hola@xvals.net", foto_perfil_url="https://cdn.test/logo.svg")
+        bimi = ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]
+        self.assertEqual(bimi["registro"], {"tipo": "TXT", "nombre": "default._bimi.xvals.net",
+                                            "valor": "v=BIMI1; l=https://cdn.test/logo.svg;"})
+        self.assertEqual(bimi["avisos"], [])
+        c.foto_perfil_url = "https://cdn.test/logo.png"
+        self.assertTrue(ConfiguracionCorreoSerializer(c).data["foto_perfil_bimi"]["avisos"])
+
+    def test_exige_https(self):
+        from api.serializers import ConfiguracionCorreoSerializer
+        s = ConfiguracionCorreoSerializer(data={"foto_perfil_url": "http://cdn.test/logo.svg"})
+        self.assertFalse(s.is_valid())
+        self.assertIn("foto_perfil_url", s.errors)
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class EnvioMasivoTests(TestCase):
+    """Filtros del envío masivo: destinatarios (todos|pendientes) y omitir_enviados."""
+
+    def setUp(self):
+        self.client = APIClient()
+        crear = lambda n, **kw: Invitado.objects.create(
+            nombre_completo=n, correo=f"{n.split()[0].lower()}@example.com", telefono="+51987654321", **kw)
+        self.pendiente = crear("Ana Pendiente")
+        self.enviado = crear("Beto Enviado")
+        self.confirmado = crear("Carla Confirmada", estado=EstadoInvitado.CONFIRMADO)
+        self.rechazado = crear("Dino Rechazado", estado=EstadoInvitado.RECHAZADO)
+        self.cancelado = crear("Eva Cancelada", estado=EstadoInvitado.CANCELADO)
+        self.anulado = crear("Fito Anulado", activa=False)
+        self.sin_correo = Invitado.objects.create(nombre_completo="Gino Sincorreo", telefono="+51987654322")
+        for canal in (Canal.CORREO, Canal.WHATSAPP):
+            Envio.objects.create(invitado=self.enviado, canal=canal, destino="x", estado=EstadoEnvio.ENVIADO)
+
+    def correo(self, **body):
+        with patch("api.views.enviar_invitacion_correo", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-correo/", body, format="json")
+        return res, {c.kwargs["invitado"].id for c in mock.call_args_list}
+
+    def test_por_defecto_todos_sin_reenviar(self):
+        res, ids = self.correo()
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(ids, {self.pendiente.id, self.confirmado.id, self.rechazado.id})
+        self.assertEqual(res.data["filtros"], {"destinatarios": "todos", "omitir_enviados": True})
+
+    def test_solo_pendientes(self):
+        _, ids = self.correo(destinatarios="pendientes")
+        self.assertEqual(ids, {self.pendiente.id})
+
+    def test_pendientes_reenviando(self):
+        _, ids = self.correo(destinatarios="pendientes", omitir_enviados=False)
+        self.assertEqual(ids, {self.pendiente.id, self.enviado.id})
+
+    def test_todos_reenviando_excluye_cancelados_y_anulados(self):
+        _, ids = self.correo(destinatarios="todos", omitir_enviados="false")
+        self.assertEqual(ids, {self.pendiente.id, self.enviado.id, self.confirmado.id, self.rechazado.id})
+
+    def test_ids_explicitos_ignoran_filtros(self):
+        _, ids = self.correo(invitado_ids=[self.confirmado.id], destinatarios="pendientes")
+        self.assertEqual(ids, {self.confirmado.id})
+
+    def test_destinatarios_invalido_400(self):
+        res, ids = self.correo(destinatarios="confirmados")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("destinatarios", res.data)
+        self.assertEqual(ids, set())
+
+    def test_whatsapp_pendientes_incluye_sin_correo(self):
+        with patch("api.views.enviar_invitacion_waba", return_value={"success": True}) as mock:
+            res = self.client.post("/api/invitados/enviar-masivo-waba/", {"destinatarios": "pendientes"}, format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list},
+                         {self.pendiente.id, self.sin_correo.id})

@@ -101,6 +101,8 @@ def _post_mailtrap(cred: CredencialesMailtrap, payload: dict) -> dict:
     Llama a la API de Mailtrap. Devuelve {"success", "message_id"} o
     {"success": False, "error", "code"}.
     """
+    # Las respuestas del invitado llegan a una dirección que sí recibe correo (xvals.net tiene Email Routing)
+    payload.setdefault("reply_to", {"email": settings.MAILTRAP_REPLY_TO or cred.sender_email})
     headers = {"Authorization": f"Bearer {cred.api_token}", "Content-Type": "application/json"}
     try:
         response = requests.post(cred.url_envio, headers=headers, json=payload, timeout=15)
@@ -168,6 +170,32 @@ def construir_contenido_invitacion(invitado, base_url: str | None = None) -> dic
         "subject": f"{contexto['nombre_quinceanera']} 👑 te invita a sus XV años ✨",
         "html": render_to_string("emails/invitacion.html", contexto),
         "text": render_to_string("emails/invitacion.txt", contexto),
+    }
+
+
+def construir_contenido_confirmacion(invitado, resumen: dict) -> dict:
+    """Correo de confirmación con el diseño de la invitación y los datos registrados (`resumen_respuesta`)."""
+    quinceanera = resumen.get("quinceanera") or NOMBRE_QUINCEANERA_DEFECTO
+    nombre_px, nombre_px_movil = tamano_nombre(quinceanera)
+    asiste = resumen.get("asiste", False)
+    contexto = {
+        "invitado": invitado,
+        "nombre_quinceanera": quinceanera,
+        "nombre_px": nombre_px,
+        "nombre_px_movil": nombre_px_movil,
+        "asiste": asiste,
+        "titulo": "Asistencia confirmada" if asiste else "Tu respuesta",
+        "mensaje_principal": resumen.get("mensaje_principal", ""),
+        "datos": resumen.get("datos", []),
+        "aviso_pases": resumen.get("cierre", ""),
+        "enlace_invitacion": resumen.get("enlace") or enlace_invitacion(invitado.token),
+    }
+    asunto = (f"✨ Asistencia confirmada — XV de {quinceanera}" if asiste
+              else f"Tu respuesta — XV de {quinceanera}")
+    return {
+        "subject": asunto,
+        "html": render_to_string("emails/confirmacion.html", contexto),
+        "text": render_to_string("emails/confirmacion.txt", contexto),
     }
 
 

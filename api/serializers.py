@@ -131,6 +131,7 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
     api_token = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=True)
     api_token_masked = serializers.SerializerMethodField(read_only=True)
     has_token = serializers.SerializerMethodField(read_only=True)
+    foto_perfil_bimi = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = ConfiguracionCorreo
@@ -140,6 +141,8 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
             'has_token',
             'sender_email',
             'sender_name',
+            'foto_perfil_url',
+            'foto_perfil_bimi',
             'use_sandbox',
             'inbox_id',
             'verificado',
@@ -156,6 +159,32 @@ class ConfiguracionCorreoSerializer(serializers.ModelSerializer):
 
     def get_has_token(self, obj):
         return bool(obj.api_token)
+
+    def validate_foto_perfil_url(self, value):
+        value = (value or "").strip()
+        if value and not value.lower().startswith("https://"):
+            raise serializers.ValidationError("La foto de perfil debe estar publicada con https.")
+        return value
+
+    def get_foto_perfil_bimi(self, obj):
+        """
+        Registro DNS que hace que Gmail, Yahoo y Apple Mail muestren la foto del remitente (BIMI).
+        Hay que crearlo en el DNS del dominio del remitente; además el dominio necesita DMARC con
+        p=quarantine o p=reject, y Gmail exige un certificado VMC/CMC (se agrega con `a=`).
+        """
+        url = (obj.foto_perfil_url or "").strip()
+        dominio = (obj.sender_email or "").rpartition("@")[2].strip().lower()
+        if not url or not dominio:
+            return None
+        avisos = []
+        if not url.lower().split("?")[0].endswith(".svg"):
+            avisos.append("BIMI solo acepta el logo en SVG (perfil Tiny PS), no PNG ni JPG.")
+        return {
+            "registro": {"tipo": "TXT", "nombre": f"default._bimi.{dominio}", "valor": f"v=BIMI1; l={url};"},
+            "dmarc": {"tipo": "TXT", "nombre": f"_dmarc.{dominio}",
+                      "valor": f"v=DMARC1; p=quarantine; rua=mailto:dmarc@{dominio}"},
+            "avisos": avisos,
+        }
 
     def validate_inbox_id(self, value):
         value = (value or "").strip()
@@ -454,6 +483,22 @@ def _validar_nombre(valor: str, minimo: int, maximo: int, campo: str) -> str:
     return valor
 
 
+def datos_de_confirmacion_anterior(anterior, mensaje: str, canal: dict) -> dict:
+    """Datos validados de una confirmación ("si") anterior, para un "si" que llega sin formulario."""
+    datos = {
+        "asistencia": Asistencia.SI,
+        "edad": anterior.edad,
+        "alergias": anterior.alergias,
+        "mensaje": mensaje or anterior.mensaje,
+        "consentimiento": anterior.consentimiento,
+        **canal,
+    }
+    if anterior.consentimiento == "tutor":
+        datos.update(tutor_parentesco=anterior.tutor_parentesco, tutor_nombre=anterior.tutor_nombre,
+                     tutor_dni=anterior.tutor_dni)
+    return datos
+
+
 class RespuestaInvitacionSerializer(serializers.Serializer):
     """
     Respuesta desde la invitación pública (`POST /api/respuestas/`). Todos los valores llegan
@@ -493,6 +538,12 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             return {"asistencia": Asistencia.NO, "mensaje": attrs["mensaje"], **canal}
 
         invitado = self.context["invitado"]
+        if not attrs["edad"] and not attrs["consentimiento"]:
+            # "Sí" sin formulario (p. ej. "¡Sí podré asistir!" tras un "no"): se reutilizan los datos de su última
+            # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
+            anterior = invitado.respuestas.filter(asistencia=Asistencia.SI, edad__isnull=False).first()
+            if anterior:
+                return datos_de_confirmacion_anterior(anterior, attrs["mensaje"], canal)
         datos = {"asistencia": Asistencia.SI, "mensaje": attrs["mensaje"], "alergias": attrs["alergias"], **canal}
 
         edad = attrs["edad"]
@@ -501,8 +552,10 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
         datos["edad"] = int(edad)
 
         for campo, maximo in (("nombres", 60), ("ap_paterno", 40), ("ap_materno", 40)):
-            if getattr(invitado, campo):
-                continue  # si el invitado ya lo tiene, se ignora
+            # Nombres y apellido paterno los registra el anfitrión: si ya están, se ignoran. El apellido
+            # materno lo puede corregir el invitado en cada confirmación.
+            if getattr(invitado, campo) and (campo != "ap_materno" or not attrs[campo]):
+                continue
             if attrs[campo]:
                 datos[campo] = _validar_nombre(attrs[campo], 2, maximo, campo)
             elif campo == "ap_materno":
