@@ -1,0 +1,141 @@
+{% comment %}
+  Correo de invitación · XVals (lo renderiza Django al enviar: mailtrap_service.construir_contenido_invitacion).
+
+  Asunto:   {{ nombre_quinceanera }} 👑 te invita a sus XV años ✨
+  Contexto: invitado (nombres, ap_paterno, nombre_completo), nombre_quinceanera, enlace_confirmacion,
+            imagen_cabecera (settings.CORREO_IMAGEN_CABECERA_URL).
+  Sin datos del evento (fecha, lugar, vestimenta): el correo solo lleva a abrir la invitación,
+  donde está toda la información.
+  Imagen:   correo-cabecera.jpg (1120×640, se muestra a 542 px: nítida en pantallas retina). Súbanla a un
+            hosting público y pongan su URL en CORREO_IMAGEN_CABECERA_URL. Trae un botón "Confirmar asistencia"
+            dibujado, por eso toda la imagen va dentro de un enlace a enlace_confirmacion.
+  Título:   el nombre de la quinceañera siempre en una línea: el tamaño (nombre_px / nombre_px_movil) lo
+            calcula mailtrap_service.tamano_nombre según su largo, y white-space:nowrap evita el salto.
+  Saludo:   nombre completo del invitado ("Hola, Sofía Valentina Mendoza Rojas").
+  Estilo:   el de la invitación (rosa, frambuesa y oro; Pinyon Script, Cinzel y Cormorant Garamond).
+            Sin <link> a Google Fonts (Gmail y Outlook no lo cargan y los filtros lo ven como recurso externo):
+            los clientes con esas fuentes instaladas las usan; el resto cae en Georgia y el diseño se mantiene.
+{% endcomment %}<!doctype html>
+<html lang="es" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>{{ nombre_quinceanera }} te invita a sus XV años</title>
+  <style>
+    body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; }
+    a { color: #8E2A55; }
+    @media (max-width: 600px) {
+      .contenido { padding-left: 22px !important; padding-right: 22px !important; }
+      .nombre { font-size: {{ nombre_px_movil }}px !important; }
+      .boton a { display: block !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;padding:0;background:#F6BFD0;">
+  <!-- Texto de vista previa (lo que se ve junto al asunto en la bandeja) -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    {% if invitado.nombres %}{{ invitado.nombres.split.0 }}, tienes{% else %}Tienes{% endif %} una invitación personal: abre el cuento y confirma tu asistencia.
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F6BFD0" style="background:#F6BFD0;">
+    <tr>
+      <td align="center" style="padding:28px 12px;">
+
+        <!-- Tarjeta -->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFBF6"
+               style="max-width:560px;background:#FFFBF6;border:1.5px solid #E7B7C7;border-radius:10px;box-shadow:0 14px 30px rgba(110,40,70,0.18);">
+          <tr>
+            <td style="padding:8px;">
+              <!-- Marco interior (como las tarjetas de la invitación) -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+                     style="border:1px solid #E2B3C3;border-radius:6px;">
+
+                <!-- Imagen -->
+                <tr>
+                  <td style="padding:0;">
+                    <!-- La imagen trae un botón "Confirmar asistencia" dibujado: toda la imagen lleva al enlace. -->
+                    <a href="{{ enlace_confirmacion }}" target="_blank" style="display:block;text-decoration:none;">
+                      <img src="{{ imagen_cabecera }}"
+                           alt="Érase una vez una princesa llamada {{ nombre_quinceanera }}, que está por cumplir quince años. Confirma tu asistencia." width="542" height="310"
+                           style="display:block;width:100%;max-width:542px;height:auto;border:0;border-radius:5px 5px 0 0;">
+                    </a>
+                  </td>
+                </tr>
+
+                <!-- Encabezado -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:30px 36px 6px 36px;text-align:center;">
+                    <p style="margin:0;font-family:Cinzel,Georgia,'Times New Roman',serif;font-size:12px;font-weight:700;letter-spacing:5px;color:#8A5A12;">
+                      MIS XV AÑOS
+                    </p>
+                    <h1 class="nombre" style="margin:4px 0 0 0;font-family:'Pinyon Script',Georgia,'Times New Roman',serif;font-weight:400;font-size:{{ nombre_px }}px;line-height:1.15;color:#8E2A55;white-space:nowrap;">
+                      {{ nombre_quinceanera }}
+                    </h1>
+                    <p style="margin:2px 0 0 0;font-size:16px;line-height:1;color:#B8862F;letter-spacing:10px;">&#10022;&nbsp;&#10087;&nbsp;&#10022;</p>
+                  </td>
+                </tr>
+
+                <!-- Saludo -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:18px 40px 4px 40px;text-align:center;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;color:#4A2235;">
+                    <p style="margin:0;font-size:21px;line-height:1.35;font-style:italic;font-weight:600;color:#6B2B45;">
+                      Hola, {{ invitado.saludo }}
+                    </p>
+                    <p style="margin:10px 0 0 0;font-size:18px;line-height:1.5;">
+                      Con mucha ilusión, {{ nombre_quinceanera }} y su familia te invitan a celebrar sus quince años.
+                      Tu presencia hará de esa noche un cuento inolvidable.
+                    </p>
+                  </td>
+                </tr>
+
+                <!-- Botón -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:26px 36px 4px 36px;text-align:center;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" class="boton" style="margin:0 auto;">
+                      <tr>
+                        <td align="center" bgcolor="#9E2E58" style="border-radius:999px;background:#9E2E58;box-shadow:0 6px 14px rgba(158,46,88,0.3);">
+                          <a href="{{ enlace_confirmacion }}" target="_blank"
+                             style="display:inline-block;padding:15px 34px;border-radius:999px;font-family:Cinzel,Georgia,'Times New Roman',serif;font-size:13px;font-weight:700;letter-spacing:2px;color:#FFFBF6;text-decoration:none;">
+                            ABRIR MI INVITACIÓN
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
+                    <p style="margin:14px 0 0 0;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;font-size:16px;font-style:italic;line-height:1.45;color:#6E4A5C;">
+                      Ahí podrás confirmar tu asistencia. Para proteger tus datos, te enviaremos un código
+                      de verificación por WhatsApp o correo.
+                    </p>
+                  </td>
+                </tr>
+
+                <!-- Enlace de respaldo -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:16px 36px 26px 36px;text-align:center;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.5;color:#8A6A79;">
+                    Si el botón no funciona, copia este enlace en tu navegador:<br>
+                    <a href="{{ enlace_confirmacion }}" style="color:#8E2A55;word-break:break-all;">{{ enlace_confirmacion }}</a>
+                  </td>
+                </tr>
+
+                <!-- Pie -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:18px 36px 22px 36px;border-top:1px solid #EFD5DE;text-align:center;font-family:Helvetica,Arial,sans-serif;font-size:11px;line-height:1.55;color:#9A7F8C;">
+                    Este enlace es personal: por favor, no lo compartas. Tus datos se tratan conforme a la Ley N.º 29733
+                    de Protección de Datos Personales y solo se usan para organizar el evento.
+                    <div style="margin-top:14px;font-family:'Cormorant Garamond',Georgia,serif;font-size:21px;font-weight:600;color:#6B2B45;">X<span style="color:#B8862F;">V</span>als</div>
+                    <div style="font-size:9.5px;letter-spacing:3px;color:#9A7F8C;">TUS QUINCE, A TU RITMO</div>
+                  </td>
+                </tr>
+
+              </table>
+            </td>
+          </tr>
+        </table>
+
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

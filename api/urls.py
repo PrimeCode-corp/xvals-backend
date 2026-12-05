@@ -1,34 +1,62 @@
 from django.urls import path, re_path
-from api.views import (
-    api_status,
-    SaludView,
-    ConfiguracionWABAView,
-    WABATestConnectionView,
-    InvitadoListCreateView,
-    ExportarInvitadosExcelView,
-    ImportarInvitadosExcelView,
-    EliminarInvitadosView,
-    InvitadoDetailView,
-    InvitadoByTokenView,
-    EnviarInvitacionWABAView,
-    EnviarMasivoWABAView,
-    EnviarInvitacionCorreoView,
-    EnviarMasivoCorreoView,
-    ConfiguracionCorreoView,
-    CorreoTestView,
-    EnvioListView,
-    InvitadoMensajesView,
-    SimularRespuestaInvitadoView,
-    MetaWebhookView,
-    ChatAssistantView,
+from common.views import DiagnosticoRedView, SaludView
+from security.views import (
+    CuentaCerrarOtrasSesionesView,
+    CuentaDosPasosConfirmarView,
+    CuentaDosPasosDesactivarView,
+    CuentaDosPasosSolicitarView,
+    CuentaPasswordView,
+    CuentaSesionDetalleView,
+    CuentaSesionesView,
+    CuentaView,
     LoginView,
     LogoutView,
+    OlvidePasswordView,
+    Reenviar2FAView,
     RefreshView,
+    RestablecerPasswordView,
     TokenClienteView,
-    InvitacionPublicaView,
-    InvitacionOtpView,
+    UsuarioCerrarSesionesView,
+    UsuarioDetalleView,
+    UsuarioReenviarInvitacionView,
+    UsuariosView,
+    ValidarRecuperacionView,
+    Verificar2FAView,
+)
+from messaging.views import (
+    ConfiguracionCorreoView, ConfiguracionWABAView, CorreoTestView, MetaWebhookView, WABATestConnectionView,
+)
+from invitations.views.panel import (
+    api_status,
+    ChatAssistantView,
+    ConfiguracionPanelView,
+    EliminarInvitadosView,
+    ExportarInvitadosExcelView,
+    ImportarInvitadosExcelView,
+    InvitadoByTokenView,
+    InvitadoDetailView,
+    InvitadoListCreateView,
+    LimpiarRespuestaView,
+    RespuestasInvitadoView,
+    RestaurarRespuestaView,
+    RevertirRespuestaView,
+)
+from invitations.views.envios import (
+    EnviarInvitacionCorreoView,
+    EnviarInvitacionWABAView,
+    EnviarMasivoCorreoView,
+    EnviarMasivoWABAView,
+    EnvioListView,
+    InvitadoMensajesView,
+    PedirDatosFaltantesView,
+    SimularRespuestaInvitadoView,
+)
+from invitations.views.publica import (
+    InvitacionDatosView,
     InvitacionOtpVerificarView,
+    InvitacionOtpView,
     InvitacionPermisoView,
+    InvitacionPublicaView,
     RespuestaInvitacionView,
 )
 
@@ -38,29 +66,67 @@ urlpatterns = [
     path('invitacion/<str:token>/otp/', InvitacionOtpView.as_view(), name='invitacion-otp'),
     path('invitacion/<str:token>/otp/verificar/', InvitacionOtpVerificarView.as_view(), name='invitacion-otp-verificar'),
     path('invitacion/<str:token>/permiso/', InvitacionPermisoView.as_view(), name='invitacion-permiso'),
+    # El invitado completa los datos obligatorios que le faltan (Bearer = permiso del OTP; no lo consume)
+    path('invitacion/<str:token>/datos/', InvitacionDatosView.as_view(), name='invitacion-datos'),
     path('respuestas/', RespuestaInvitacionView.as_view(), name='respuestas'),
 
     # Sesión del panel
     re_path(r'^auth/login/?$', LoginView.as_view(), name='auth-login'),
     re_path(r'^auth/logout/?$', LogoutView.as_view(), name='auth-logout'),
     re_path(r'^auth/refresh/?$', RefreshView.as_view(), name='auth-refresh'),
+    # Segundo factor por correo (AUTH_2FA_ACTIVO) y recuperación de contraseña: abiertos, con límite por IP
+    re_path(r'^auth/2fa/verificar/?$', Verificar2FAView.as_view(), name='auth-2fa-verificar'),
+    re_path(r'^auth/2fa/reenviar/?$', Reenviar2FAView.as_view(), name='auth-2fa-reenviar'),
+    re_path(r'^auth/password/olvide/?$', OlvidePasswordView.as_view(), name='auth-password-olvide'),
+    re_path(r'^auth/password/validar/?$', ValidarRecuperacionView.as_view(), name='auth-password-validar'),
+    re_path(r'^auth/password/restablecer/?$', RestablecerPasswordView.as_view(), name='auth-password-restablecer'),
     # Clientes sin usuario: AUTH TOKEN + SECRET TOKEN → Bearer
     re_path(r'^auth/token/?$', TokenClienteView.as_view(), name='auth-token'),
+
+    # Mi cuenta / Seguridad (solo Bearer de usuario; fuera de /auth/ para que el panel renueve la sesión ante 401)
+    re_path(r'^cuenta/?$', CuentaView.as_view(), name='cuenta'),
+    re_path(r'^cuenta/password/?$', CuentaPasswordView.as_view(), name='cuenta-password'),
+    re_path(r'^cuenta/2fa/solicitar/?$', CuentaDosPasosSolicitarView.as_view(), name='cuenta-2fa-solicitar'),
+    re_path(r'^cuenta/2fa/confirmar/?$', CuentaDosPasosConfirmarView.as_view(), name='cuenta-2fa-confirmar'),
+    re_path(r'^cuenta/2fa/desactivar/?$', CuentaDosPasosDesactivarView.as_view(), name='cuenta-2fa-desactivar'),
+    re_path(r'^cuenta/sesiones/?$', CuentaSesionesView.as_view(), name='cuenta-sesiones'),
+    re_path(r'^cuenta/sesiones/cerrar-otras/?$', CuentaCerrarOtrasSesionesView.as_view(),
+            name='cuenta-sesiones-cerrar-otras'),
+    re_path(r'^cuenta/sesiones/(?P<pk>[0-9]+)/?$', CuentaSesionDetalleView.as_view(), name='cuenta-sesion'),
+
+    # Usuarios del panel (superadmin y administrador): alta por invitación de correo, edición, sesiones
+    re_path(r'^usuarios/?$', UsuariosView.as_view(), name='usuarios'),
+    re_path(r'^usuarios/(?P<pk>[0-9]+)/?$', UsuarioDetalleView.as_view(), name='usuario'),
+    re_path(r'^usuarios/(?P<pk>[0-9]+)/reenviar-invitacion/?$', UsuarioReenviarInvitacionView.as_view(),
+            name='usuario-reenviar-invitacion'),
+    re_path(r'^usuarios/(?P<pk>[0-9]+)/cerrar-sesiones/?$', UsuarioCerrarSesionesView.as_view(),
+            name='usuario-cerrar-sesiones'),
 
     # Estado general
     path('status/', api_status, name='api-status'),
     path('salud/', SaludView.as_view(), name='api-salud'),
+    path('diagnostico/red/', DiagnosticoRedView.as_view(), name='api-diagnostico-red'),
 
     # Configuración Meta WhatsApp Business Cloud API
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
     path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
 
+    # Opciones del registro de participantes (p. ej. pedir o no el DNI)
+    path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),
+
     # Gestión de Participantes / Invitados
-    path('invitados/', InvitadoListCreateView.as_view(), name='invitados-list-create'),
+    path('invitados/',InvitadoListCreateView.as_view(), name='invitados-list-create'),
     path('invitados/exportar/', ExportarInvitadosExcelView.as_view(), name='invitados-exportar'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
+    path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
+    # Historial de respuestas (fuente de verdad): ver, limpiar, revertir a la anterior y restaurar cualquiera
+    path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
+    path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
+         name='invitado-respuesta-restaurar'),
+    path('invitados/<int:pk>/limpiar-respuesta/', LimpiarRespuestaView.as_view(), name='invitado-limpiar-respuesta'),
+    path('invitados/<int:pk>/revertir-respuesta/', RevertirRespuestaView.as_view(), name='invitado-revertir-respuesta'),
     # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
     path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),
