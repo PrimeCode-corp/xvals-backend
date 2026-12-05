@@ -11,10 +11,10 @@ Plantilla de WhatsApp `invitacion_xv` (ver wsp/wsp-plantilla.md).
 
 Diseño actual (el del cliente: 👑 ✨). La confirmación son dos plantillas hermanas: Meta no admite líneas condicionales.
     python manage.py plantilla_waba crear --nombre invitacion_xv_corona --formato corona
-    python manage.py plantilla_waba crear --nombre confirmacion_si_xv --formato confirmacion_asiste --categoria UTILITY
-    python manage.py plantilla_waba crear --nombre confirmacion_no_xv --formato confirmacion_no_asiste --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre confirmacion_si_pases_xv --formato confirmacion_asiste --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre confirmacion_no_pases_xv --formato confirmacion_no_asiste --categoria UTILITY
     python manage.py plantilla_waba activar --nombre invitacion_xv_corona --formato corona
-    python manage.py plantilla_waba activar --nombre confirmacion_si_xv --formato confirmacion_asiste  # exige las dos aprobadas
+    python manage.py plantilla_waba activar --nombre confirmacion_si_pases_xv --formato confirmacion_asiste  # exige las dos aprobadas
 
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
@@ -129,11 +129,11 @@ def definicion_confirmacion(nombre: str = "confirmacion_xv", categoria: str = "U
 
 EJEMPLOS_CONFIRMACION = {
     "confirmacion_asiste": (CUERPO_CONFIRMACION_ASISTE, [
-        "Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "23 años", "Mariscos",
+        "Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe", "0", "23 años", "Mariscos",
         "¡Felices quince, Amanda!",
     ]),
     "confirmacion_no_asiste": (CUERPO_CONFIRMACION_NO_ASISTE, [
-        "Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep Marcelo Gómez", "¡Que la pases lindo!",
+        "Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep Gómez", "¡Que la pases lindo!",
     ]),
 }
 

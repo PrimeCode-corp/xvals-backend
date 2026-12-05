@@ -1285,10 +1285,10 @@ class ConfirmacionWhatsAppTests(TestCase):
 class DisenoWhatsAppTests(TestCase):
     """Diseño actual: invitación `invitacion_xv_corona` y confirmación en dos plantillas hermanas."""
     RESUMEN_SI = {"asiste": True, "quinceanera": "Amanda Claribel", "saludo": "Raul Quispe",
-                  "nombre": "Raul Quispe Sánchez", "respuesta": "Asistiré", "edad": "23 años",
+                  "nombre": "Raul Quispe", "respuesta": "Asistiré", "pases_extra": "0", "edad": "23 años",
                   "alergias": "Mariscos", "mensaje": "ggggg", "enlace": "https://www.xvals.net/i/tok"}
     RESUMEN_NO = {"asiste": False, "quinceanera": "Amanda Claribel", "saludo": "Jhosep Gómez",
-                  "nombre": "Jhosep Marcelo Gómez", "respuesta": "No podré asistir", "edad": "—",
+                  "nombre": "Jhosep Gómez", "pases_extra": "—", "respuesta": "No podré asistir", "edad": "—",
                   "alergias": "—", "mensaje": ":(", "enlace": "https://www.xvals.net/i/tok"}
 
     def test_texto_de_confirmacion_cambia_segun_la_respuesta(self):
@@ -1303,8 +1303,9 @@ class DisenoWhatsAppTests(TestCase):
             "Registramos tu asistencia a los XV de Amanda Claribel. ¡Te esperamos!\n"
             "👑🌸\n\n"
             "Tus datos registrados\n"
-            "👤 Nombre: Raul Quispe Sánchez\n"
+            "👤 Nombre: Raul Quispe\n"
             "📝 Respuesta: Asistiré\n"
+            "🎟️ Pases extra: 0\n"
             "🎂 Edad: 23 años\n"
             "🍽️ Alergias o restricciones: Mariscos\n"
             "💌 Mensaje para la quinceañera: ggggg\n\n"
@@ -1318,8 +1319,9 @@ class DisenoWhatsAppTests(TestCase):
             "Hola, Jhosep Gómez ✨\n\n"
             "Registramos que no podrás asistir a los XV de Amanda Claribel. ¡Gracias por avisarnos!\n\n"
             "Tus datos registrados\n"
-            "👤 Nombre: Jhosep Marcelo Gómez\n"
+            "👤 Nombre: Jhosep Gómez\n"
             "📝 Respuesta: No podré asistir\n"
+            "🎟️ Pases extra: —\n"
             "🎂 Edad: —\n"
             "🍽️ Alergias o restricciones: —\n"
             "💌 Mensaje para la quinceañera: :(\n\n"
@@ -1362,7 +1364,7 @@ class DisenoWhatsAppTests(TestCase):
         plantilla = mock_post.call_args.kwargs["json"]["template"]
         self.assertEqual(plantilla["name"], "confirmacion_si_xv")
         self.assertEqual([p["text"] for p in plantilla["components"][0]["parameters"]],
-                         ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "23 años",
+                         ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe", "23 años",
                           "Mariscos", "ggggg"])
         enviar_confirmacion_waba(inv, self.RESUMEN_NO)
         plantilla = mock_post.call_args.kwargs["json"]["template"]
@@ -1370,12 +1372,40 @@ class DisenoWhatsAppTests(TestCase):
         self.assertEqual(len(plantilla["components"][0]["parameters"]), 5)
         self.assertEqual(plantilla["components"][1]["parameters"][0]["text"], "tok/confirmar")
 
+    @patch("api.services.waba_service.requests.post")
+    def test_plantillas_con_pases_extra(self, mock_post):
+        from api.models import ConfiguracionWABA
+        from api.services.waba_service import enviar_confirmacion_waba
+        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
+                                         plantilla_confirmacion="confirmacion_si_pases_xv")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        inv = Invitado(telefono="+51987654321", token="tok")
+        enviar_confirmacion_waba(inv, {**self.RESUMEN_SI, "pases_extra": "2"})
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_si_pases_xv")
+        self.assertEqual([p["text"] for p in plantilla["components"][0]["parameters"]],
+                         ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe", "2", "23 años",
+                          "Mariscos", "ggggg"])
+        enviar_confirmacion_waba(inv, self.RESUMEN_NO)
+        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_no_pases_xv")
+
+    def test_resumen_con_nombre_y_apellido_y_pases_extra(self):
+        from api.models import Asistencia
+        from api.services.invitacion_service import resumen_respuesta
+        inv = Invitado.objects.create(nombres="Jhosep Marcelo", ap_paterno="Gómez", ap_materno="Paz",
+                                      pases_asignados=3)
+        si = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.SI, edad=20))
+        self.assertEqual((si["nombre"], si["pases_extra"]), ("Jhosep Gómez", "2"))
+        no = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.NO))
+        self.assertEqual(no["pases_extra"], "—")
+
     def test_definiciones_validas_para_meta(self):
         import re
         from api.management.commands.plantilla_waba import definicion_plantilla
         casos = [("invitacion_xv_corona", "MARKETING", "corona", 1, 4, "https://www.xvals.net/i/{{1}}"),
-                 ("confirmacion_si_xv", "UTILITY", "confirmacion_asiste", 0, 7, "https://www.xvals.net/i/{{1}}"),
-                 ("confirmacion_no_xv", "UTILITY", "confirmacion_no_asiste", 0, 5,
+                 ("confirmacion_si_pases_xv", "UTILITY", "confirmacion_asiste", 0, 8,
+                  "https://www.xvals.net/i/{{1}}"),
+                 ("confirmacion_no_pases_xv", "UTILITY", "confirmacion_no_asiste", 0, 5,
                   "https://www.xvals.net/i/{{1}}")]
         with self.settings(INVITACION_BASE_URL="https://www.xvals.net"):
             for nombre, categoria, formato, i_cuerpo, n, url in casos:
