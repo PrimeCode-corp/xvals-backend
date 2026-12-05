@@ -529,13 +529,15 @@ CUERPO_CONFIRMACION_ASISTE = (
     "*Tus datos registrados*\n"
     "👤 Nombre: {{4}}\n"
     "📝 Respuesta: Asistiré\n"
-    "🎂 Edad: {{5}}\n"
-    "🍽️ Alergias o restricciones: {{6}}\n"
-    "💌 Mensaje para la quinceañera: {{7}}\n\n"
+    "🎟️ Pases extra: {{5}}\n"
+    "🎂 Edad: {{6}}\n"
+    "🍽️ Alergias o restricciones: {{7}}\n"
+    "💌 Mensaje para la quinceañera: {{8}}\n\n"
     f"{AVISO_PASES_WHATSAPP}\n\n"
     "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
 )
-CAMPOS_CONFIRMACION_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre", "edad", "alergias", "mensaje")
+CAMPOS_CONFIRMACION_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre", "pases_extra", "edad", "alergias",
+                              "mensaje")
 
 CUERPO_CONFIRMACION_NO_ASISTE = (
     "👑 XV de {{1}} — Confirmación 👑\n\n"
@@ -544,6 +546,7 @@ CUERPO_CONFIRMACION_NO_ASISTE = (
     "*Tus datos registrados*\n"
     "👤 Nombre: {{4}}\n"
     "📝 Respuesta: No podré asistir\n"
+    "🎟️ Pases extra: —\n"
     "🎂 Edad: —\n"
     "🍽️ Alergias o restricciones: —\n"
     "💌 Mensaje para la quinceañera: {{5}}\n\n"
@@ -552,8 +555,22 @@ CUERPO_CONFIRMACION_NO_ASISTE = (
 )
 CAMPOS_CONFIRMACION_NO_ASISTE = ("quinceanera", "saludo", "quinceanera", "nombre", "mensaje")
 
+# Versión anterior, sin "Pases extra" (aprobada en Meta como confirmacion_si_xv / confirmacion_no_xv)
+CUERPO_CONFIRMACION_ASISTE_V1 = (CUERPO_CONFIRMACION_ASISTE.replace("🎟️ Pases extra: {{5}}\n", "")
+                                 .replace("{{6}}", "{{5}}").replace("{{7}}", "{{6}}").replace("{{8}}", "{{7}}"))
+CAMPOS_CONFIRMACION_ASISTE_V1 = ("quinceanera", "saludo", "quinceanera", "nombre", "edad", "alergias", "mensaje")
+CUERPO_CONFIRMACION_NO_ASISTE_V1 = CUERPO_CONFIRMACION_NO_ASISTE.replace("🎟️ Pases extra: —\n", "")
+
 # Plantilla de "asistiré" (la que se activa en `ConfiguracionWABA.plantilla_confirmacion`) → su hermana de "no"
-PAREJAS_CONFIRMACION = {"confirmacion_si_xv": "confirmacion_no_xv"}
+PAREJAS_CONFIRMACION = {"confirmacion_si_pases_xv": "confirmacion_no_pases_xv",
+                        "confirmacion_si_xv": "confirmacion_no_xv"}
+# Cuerpo y campos ({{1}}, {{2}}, … en orden) de cada plantilla de confirmación aprobada
+DISENOS_CONFIRMACION = {
+    "confirmacion_si_pases_xv": (CUERPO_CONFIRMACION_ASISTE, CAMPOS_CONFIRMACION_ASISTE),
+    "confirmacion_no_pases_xv": (CUERPO_CONFIRMACION_NO_ASISTE, CAMPOS_CONFIRMACION_NO_ASISTE),
+    "confirmacion_si_xv": (CUERPO_CONFIRMACION_ASISTE_V1, CAMPOS_CONFIRMACION_ASISTE_V1),
+    "confirmacion_no_xv": (CUERPO_CONFIRMACION_NO_ASISTE_V1, CAMPOS_CONFIRMACION_NO_ASISTE),
+}
 # Aprobadas en Meta: se usan si el panel no tiene `plantilla_confirmacion` (la confirmación siempre va por Meta)
 PLANTILLA_CONFIRMACION_DEFECTO = "confirmacion_si_xv"
 
@@ -612,7 +629,7 @@ def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None)
         asiste = _asiste(resumen)
         plantilla = plantilla if asiste else PAREJAS_CONFIRMACION[plantilla]
         # Botón …/i/{{1}} con {{1}} = "<token>/confirmar" (Meta solo admite la variable al final de la URL)
-        components = componentes_confirmacion(invitado, resumen, cuerpo_confirmacion(asiste)[1], "/confirmar")
+        components = componentes_confirmacion(invitado, resumen, DISENOS_CONFIRMACION[plantilla][1], "/confirmar")
     elif plantilla in PLANTILLAS_CONFIRMACION:
         components = componentes_confirmacion(invitado, resumen)
     else:

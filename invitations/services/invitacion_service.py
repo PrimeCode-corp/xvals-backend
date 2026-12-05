@@ -604,7 +604,8 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "quinceanera": quinceanera,
         "saludo": nombre_saludo(invitado),
         "mensaje_principal": mensaje_principal,
-        "nombre": invitado.nombre_completo,
+        "nombre": nombre_saludo(invitado),  # solo nombre y apellido: "Jhosep Gómez"
+        "pases_extra": str(max((invitado.pases_asignados or 1) - 1, 0)) if asiste else SIN_DATO,
         "respuesta": "Asistiré" if asiste else "No podré asistir",
         "edad": f"{respuesta.edad} años" if asiste and respuesta.edad else SIN_DATO,
         "alergias": (respuesta.alergias or "Ninguna") if asiste else SIN_DATO,
