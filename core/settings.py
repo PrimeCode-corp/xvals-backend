@@ -5,6 +5,8 @@ Django settings for core project.
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import os
+import tempfile
+import warnings
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -24,12 +26,17 @@ if not SECRET_KEY:
         raise RuntimeError('Define SECRET_KEY en las variables de entorno (obligatoria con DEBUG=False).')
     SECRET_KEY = 'django-insecure-tf98p@o8%b!1v=btydf68-4^cd&d#2(w(96^7g!_i7bzr--vz%'
 
-ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,*').split(',') if host.strip()]
+# Sin variable: '*' solo en desarrollo. Un valor explícito (incluso '*') se respeta tal cual.
+_HOSTS_POR_DEFECTO = 'localhost,127.0.0.1,*' if DEBUG else 'localhost,127.0.0.1'
+ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', _HOSTS_POR_DEFECTO).split(',') if host.strip()]
 
-# Railway: el dominio público del servicio se agrega solo
+# Railway: el dominio público del servicio y el host del healthcheck se agregan solos
+# (el healthcheck llega con Host: healthcheck.railway.app; sin él Django responde 400 y el deploy falla)
 RAILWAY_PUBLIC_DOMAIN = os.getenv('RAILWAY_PUBLIC_DOMAIN', '')
-if RAILWAY_PUBLIC_DOMAIN and RAILWAY_PUBLIC_DOMAIN not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)
+EN_RAILWAY = bool(RAILWAY_PUBLIC_DOMAIN or os.getenv('RAILWAY_ENVIRONMENT', ''))
+for _host in ([RAILWAY_PUBLIC_DOMAIN] if RAILWAY_PUBLIC_DOMAIN else []) + (['healthcheck.railway.app'] if EN_RAILWAY else []):
+    if _host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_host)
 
 # Orígenes de confianza para formularios con CSRF (admin de Django)
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
@@ -41,6 +48,9 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    # HSTS solo para este host (sin subdominios ni preload)
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '31536000'))
+    # Sin SECURE_SSL_REDIRECT: el healthcheck interno de Railway entra por HTTP sin X-Forwarded-Proto y recibiría 301.
 
 
 # Application definition
@@ -57,8 +67,12 @@ INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
 
-    # Local apps
-    'api',
+    # Apps del proyecto, en orden de dependencia (cada una solo importa de las anteriores)
+    'common',        # transversal: IP real, throttle, utilidades, salud y diagnóstico
+    'messaging',     # proveedores: Mailtrap, Meta, Prime Code
+    'security',      # usuarios del panel, clientes de la API, autenticación y permisos
+    'invitations',   # evento, invitados, invitación pública, respuestas, envíos
+    'api',           # historial de migraciones 0001–0029, raíz de URLs y tests de integración
 ]
 
 MIDDLEWARE = [
@@ -105,9 +119,12 @@ if USE_SQLITE:
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
-elif os.getenv('DATABASE_URL'):
-    # Railway inyecta DATABASE_URL (postgresql://usuario:clave@host:puerto/base)
-    _db = urlparse(os.environ['DATABASE_URL'])
+elif os.getenv('BD_ENTORNO', '').strip():
+    # Ya no existe: un BD_ENTORNO olvidado haría creer que se apunta a QA/local cuando manda DATABASE_URL
+    raise ImproperlyConfigured("BD_ENTORNO ya no se usa: la base se elige solo con DATABASE_URL (o DB_* si está vacía).")
+elif os.getenv('DATABASE_URL', '').strip():
+    # Conexión principal (Railway inyecta DATABASE_URL: postgresql://usuario:clave@host:puerto/base)
+    _db = urlparse(os.environ['DATABASE_URL'].strip())
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -121,24 +138,15 @@ elif os.getenv('DATABASE_URL'):
         }
     }
 else:
-    # BD_ENTORNO=prod|qa|local elige el juego de variables <ENTORNO>_DB_* del .env
-    # (p. ej. QA_DB_HOST). Sin BD_ENTORNO se usan DB_* tal cual.
-    BD_ENTORNO = os.getenv('BD_ENTORNO', '').strip().lower()
-    if BD_ENTORNO and BD_ENTORNO not in ('prod', 'qa', 'local'):
-        raise ImproperlyConfigured(f"BD_ENTORNO='{BD_ENTORNO}' no válido: usa prod, qa o local.")
-    _prefijo = f"{BD_ENTORNO.upper()}_" if BD_ENTORNO else ""
-
-    def _var_db(nombre, defecto):
-        return os.getenv(f"{_prefijo}DB_{nombre}", defecto)
-
+    # Solo si DATABASE_URL está vacía: Postgres por campos sueltos (normalmente la base local xvals_db)
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': _var_db('NAME', 'xvals_db'),
-            'USER': _var_db('USER', 'postgres'),
-            'PASSWORD': _var_db('PASSWORD', 'postgres'),
-            'HOST': _var_db('HOST', 'localhost'),
-            'PORT': _var_db('PORT', '5432'),
+            'NAME': os.getenv('DB_NAME', 'xvals_db'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
+            'HOST': os.getenv('DB_HOST', 'localhost'),
+            'PORT': os.getenv('DB_PORT', '5432'),
         }
     }
 
@@ -168,9 +176,40 @@ STORAGES = {
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Tests sin red: cualquier llamada HTTP real sin `patch` falla en vez de salir (core/pruebas.py)
+TEST_RUNNER = 'core.pruebas.RunnerSinRed'
+
+
+# Caché (hoy solo la usan los límites por IP de DRF).
+# Producción: FileBasedCache, compartida entre los workers de gunicorn del mismo contenedor (LocMemCache es por
+# proceso: con 2 workers cada límite se duplicaba). Se vacía en cada despliegue; con más de una réplica en Railway
+# dejaría de ser compartida (ahí tocaría Redis o base de datos). Desarrollo y tests (DEBUG=True): LocMemCache.
+# Si la carpeta no se puede crear o escribir se vuelve a LocMemCache: un throttle sin caché daría 500 en el login.
+def _cache_en_disco():
+    carpeta = os.getenv('CACHE_DIR', '').strip() or os.path.join(tempfile.gettempdir(), 'xvals-cache')
+    try:
+        os.makedirs(carpeta, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=carpeta, prefix='.prueba-escritura-'):
+            pass
+    except OSError as error:
+        warnings.warn(f'CACHE_DIR {carpeta!r} no se puede escribir ({error}); se usa LocMemCache por proceso.')
+        return None
+    return {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': carpeta,
+        'OPTIONS': {'MAX_ENTRIES': 5000},  # el valor por defecto (300) descarta contadores demasiado pronto
+    }
+
+
+CACHES = {
+    'default': (None if DEBUG else _cache_en_disco())
+    or {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+}
+
 
 # CORS Configuration
-CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True').lower() in ('true', '1', 't')
+# Sin variable: abierto solo en desarrollo (DEBUG=True). Un valor explícito se respeta.
+CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', str(DEBUG)).lower() in ('true', '1', 't')
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv(
         'CORS_ALLOWED_ORIGINS',
@@ -198,22 +237,45 @@ JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
 JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
 JWT_CLIENTE_MINUTOS = int(os.getenv('JWT_CLIENTE_MINUTOS', '60'))
 
+# Login del panel: bloqueo por cuenta (username normalizado, exista o no), 2FA por correo y recuperación.
+AUTH_BLOQUEO_INTENTOS = int(os.getenv('AUTH_BLOQUEO_INTENTOS', '5'))   # fallos seguidos antes de bloquear
+AUTH_BLOQUEO_MINUTOS = int(os.getenv('AUTH_BLOQUEO_MINUTOS', '15'))    # duración del bloqueo
+# Apagado por defecto: encenderlo solo tras comprobar que el correo sale en ese entorno
+AUTH_2FA_ACTIVO = os.getenv('AUTH_2FA_ACTIVO', 'False').lower() in ('true', '1', 't')
+AUTH_2FA_VALIDEZ_SEGUNDOS = 5 * 60    # vida del código (reenviar la renueva)
+AUTH_2FA_REENVIO_SEGUNDOS = 30        # espera mínima entre envíos
+AUTH_2FA_MAX_ENVIOS = 5               # envíos por desafío (el primero incluido)
+AUTH_2FA_MAX_INTENTOS = 5             # códigos incorrectos por desafío
+AUTH_RECUPERACION_MINUTOS = int(os.getenv('AUTH_RECUPERACION_MINUTOS', '30'))
+AUTH_RECUPERACION_ESPERA_SEGUNDOS = 60  # un enlace nuevo por usuario como máximo cada minuto
+# Invitación a un usuario nuevo del panel: el mismo enlace /restablecer/<token>, con más validez
+AUTH_INVITACION_HORAS = int(os.getenv('AUTH_INVITACION_HORAS', '72'))
+# Panel de administración: el correo de recuperación enlaza a {PANEL_BASE_URL}/restablecer/<token>
+PANEL_BASE_URL = (os.getenv('PANEL_BASE_URL') or 'http://localhost:5173').rstrip('/')
+
+# IP real del visitante: CF-Connecting-IP solo se acepta si quien se conectó a Railway está en los rangos de
+# Cloudflare (constante en common/services/ip_cliente.py). PROXIES_CONFIABLES (CIDR separados por coma, opcional)
+# agrega rangos, p. ej. si Cloudflare publica nuevos antes de actualizar el código.
+PROXIES_CONFIABLES = tuple(c.strip() for c in os.getenv('PROXIES_CONFIABLES', '').split(',') if c.strip())
+
 # Django REST Framework Configuration
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'api.authentication.BearerTokenAuthentication',
+        'security.authentication.BearerTokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'api.permissions.PermisoPanel',
+        'security.permissions.PermisoPanel',
     ],
+    # API navegable solo en desarrollo; en producción solo JSON
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
-        'rest_framework.renderers.BrowsableAPIRenderer',
-    ],
+    ] + (['rest_framework.renderers.BrowsableAPIRenderer'] if DEBUG else []),
     # Límites por IP: invitación pública (evita probar tokens al azar) y login del panel
     'DEFAULT_THROTTLE_RATES': {
         'invitacion': os.getenv('THROTTLE_INVITACION', '30/min'),
         'login': os.getenv('THROTTLE_LOGIN', '10/min'),
+        # Recuperación de contraseña (olvidé / validar / restablecer)
+        'recuperacion': os.getenv('THROTTLE_RECUPERACION', '10/min'),
     },
 }
 
@@ -247,6 +309,16 @@ CORREO_IMAGEN_CABECERA_URL = (
     # Cabecera "Érase una vez…" (1120×640). f_jpg: Cloudinary la entrega en JPG, que Outlook sí muestra (WebP no)
     or 'https://res.cloudinary.com/dtg0w0v8v/image/upload/f_jpg/v1795845259/unnamed_v82g6v.webp'
 )
+
+# Webhook de WhatsApp de Meta (/api/webhook/whatsapp/). Sin valores por defecto:
+# - META_WEBHOOK_VERIFY_TOKEN vacío = la verificación de suscripción (GET) siempre responde 403.
+# - META_APP_SECRET (App Secret de la app de Meta) firma cada POST (X-Hub-Signature-256). Vacío: con DEBUG=True
+#   se acepta sin firma; con DEBUG=False se rechaza todo (403).
+META_WEBHOOK_VERIFY_TOKEN = os.getenv('META_WEBHOOK_VERIFY_TOKEN', '')
+META_APP_SECRET = os.getenv('META_APP_SECRET', '')
+# Interruptor del webhook: apagado por defecto (GET y POST → 404, no guarda ni valida nada). Encender solo cuando
+# el webhook esté registrado en Meta y META_APP_SECRET + META_WEBHOOK_VERIFY_TOKEN estén definidos.
+META_WEBHOOK_ACTIVO = os.getenv('META_WEBHOOK_ACTIVO', 'False').lower() in ('true', '1', 't')
 
 # Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
 CATERING_CORREO = os.getenv('CATERING_CORREO', '')

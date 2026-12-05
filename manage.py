@@ -15,7 +15,9 @@ def main():
             "available on your PYTHONPATH environment variable? Did you "
             "forget to activate a virtual environment?"
         ) from exc
-    execute_from_command_line(sys.argv)
+    # Fuera de Railway, pide confirmación (o --prod) antes de usar la base de producción
+    from core.proteccion_bd import confirmar_si_produccion
+    execute_from_command_line(confirmar_si_produccion(sys.argv))
 
 
 if __name__ == '__main__':

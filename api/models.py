@@ -143,6 +143,208 @@ class ConfiguracionCorreo(models.Model):
         return f"Mailtrap ({self.sender_email or 'Sin configurar'})"
 
 
+class ConfiguracionPanel(models.Model):
+    """
+    Campos del participante que el anfitrión configura desde el panel (fila única, pk=1). Una sola regla:
+
+    - **Activo**: el campo existe. Apellido materno y DNI se pueden desactivar (`<campo>_activo=False`): deja
+      de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que llegue se ignora; lo ya guardado se
+      conserva y reaparece al reactivarlo. Nombres, apellido paterno, correo y celular siempre existen.
+    - **Obligatorio** (`obligatorio`): rige SOLO el formulario público (pedido del dueño): el invitado debe
+      terminar teniendo ese dato. Nombres y apellido paterno siempre lo son.
+    - **Correo y celular** (`CAMPOS_CONTACTO`): son el contacto que registra el anfitrión en el panel; el
+      formulario público NO los pide (pedido del dueño). Nunca son obligatorios ni opcionales para el invitado:
+      no entran en `datos_faltantes`, `datos_opcionales`, el aviso "Faltan datos" ni el bloqueo, y lo que
+      llegue por la invitación pública se ignora. `correo_obligatorio` / `telefono_obligatorio` se conservan
+      (columna y API) solo por compatibilidad: no tienen efecto.
+    - **Panel**: nada es obligatorio, salvo que cada invitado tenga siempre correo o celular (flexibilidad para
+      el anfitrión). Lo que se envíe se sigue validando en su formato.
+    - **Formulario público**: pide lo obligatorio que esté vacío (`datos_faltantes_si_asiste`, el "sí" lo exige)
+      y pregunta como opcional lo opcional vacío (`datos_opcionales`).
+    """
+    CAMPOS = ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono")
+    # Nombres, apellido paterno, correo y celular siempre están activos
+    CAMPOS_ACTIVABLES = ("ap_materno", "dni")
+    # Siempre obligatorios en el formulario público (identifican al invitado); no se configuran
+    CAMPOS_SIEMPRE_OBLIGATORIOS = ("nombres", "ap_paterno")
+    # Contacto: lo registra el anfitrión; el formulario público nunca lo pide ni lo guarda
+    CAMPOS_CONTACTO = ("correo", "telefono")
+    # Los que pueden ser opcionales (y entonces se preguntan como opcionales si están vacíos)
+    CAMPOS_OPCIONALES_POSIBLES = ("ap_materno", "dni")
+
+    dni_activo = models.BooleanField(default=True)
+    dni_obligatorio = models.BooleanField(default=True)
+    ap_materno_activo = models.BooleanField(default=True)
+    ap_materno_obligatorio = models.BooleanField(
+        default=False, help_text="Si no es obligatorio, el invitado lo completa en la invitación"
+    )
+    # SIN EFECTO (compatibilidad): el formulario público ya no pide correo ni celular (`CAMPOS_CONTACTO`)
+    correo_obligatorio = models.BooleanField(default=True)
+    telefono_obligatorio = models.BooleanField(default=True)
+    # Campos de la RESPUESTA del invitado (formulario de confirmación), no del registro: no entran en
+    # `datos_faltantes` ni en el registro del panel. Por defecto, como siempre: activos y opcionales.
+    alergias_activo = models.BooleanField(default=True)
+    alergias_obligatorio = models.BooleanField(default=False)
+    mensaje_activo = models.BooleanField(default=True, help_text="Palabras para la quinceañera")
+    mensaje_obligatorio = models.BooleanField(default=False)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "configuracion_panel"
+        verbose_name = "Configuración del panel"
+        verbose_name_plural = "Configuración del panel"
+
+    def __str__(self):
+        return "Configuración del panel"
+
+    @classmethod
+    def actual(cls) -> "ConfiguracionPanel":
+        """La fila única; sin guardar nada si aún no existe (valores por defecto)."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    def activo(self, campo: str) -> bool:
+        if campo not in self.CAMPOS_ACTIVABLES:
+            return True  # nombres, correo y celular
+        return getattr(self, f"{campo}_activo")
+
+    def obligatorio(self, campo: str) -> bool:
+        """El invitado debe terminar teniendo este dato (lo exige el formulario público, no el panel)."""
+        if campo in self.CAMPOS_SIEMPRE_OBLIGATORIOS:
+            return True
+        if campo in self.CAMPOS_CONTACTO:
+            return False  # el invitado no los llena: `<campo>_obligatorio` no tiene efecto
+        return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
+
+    # --- Campos de la respuesta (alergias, palabras para la quinceañera): grupo propio
+    CAMPOS_RESPUESTA = ("alergias", "mensaje")
+
+    def respuesta_activo(self, campo: str) -> bool:
+        """El formulario de confirmación pide este campo (inactivo: no se pide, no se guarda, no se muestra)."""
+        return getattr(self, f"{campo}_activo")
+
+    def respuesta_obligatorio(self, campo: str) -> bool:
+        """El "sí" con formulario lo exige (solo si está activo)."""
+        return self.respuesta_activo(campo) and getattr(self, f"{campo}_obligatorio")
+
+    @property
+    def solicitar_dni(self) -> bool:
+        """Compatibilidad con la primera versión (un solo interruptor del DNI)."""
+        return self.dni_activo
+
+    def errores(self) -> dict:
+        """
+        Reglas de la configuración: hoy ninguna. El medio de contacto se exige por invitado en el panel
+        (siempre correo o celular).
+        """
+        return {}
+
+    # --- Datos faltantes: lo que el invitado debe completar y aún tiene vacío
+    CAMPO_MODELO = {"nombres": "nombres", "ap_paterno": "ap_paterno", "ap_materno": "ap_materno",
+                    "dni": "documento", "correo": "correo", "telefono": "telefono"}
+
+    def nombre_visible(self, invitado) -> str:
+        """Nombre completo sin el apellido materno si está inactivo (el de la BD no cambia)."""
+        partes = [invitado.nombres, invitado.ap_paterno]
+        partes += [invitado.ap_materno] if self.activo("ap_materno") else []
+        return " ".join(p for p in partes if p)
+
+    def obligatorios(self) -> list:
+        """Campos que el invitado debe terminar teniendo (activos y obligatorios, más nombres y paterno)."""
+        return [c for c in self.CAMPOS if self.obligatorio(c)]
+
+    def _vacio(self, invitado, campo: str) -> bool:
+        return not str(getattr(invitado, self.CAMPO_MODELO[campo]) or "").strip()
+
+    def datos_opcionales(self, invitado) -> list:
+        """Campos activos, no obligatorios y vacíos: el formulario público los pregunta como opcionales."""
+        return [c for c in self.CAMPOS_OPCIONALES_POSIBLES
+                if self.activo(c) and not self.obligatorio(c) and self._vacio(invitado, c)]
+
+    # Quien ya respondió que NO asistirá no tiene datos que completar (pedido del dueño). Una sola definición
+    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación, el del panel
+    # (`confirmacion_service`) y el cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
+    @staticmethod
+    def no_asistira(invitado) -> bool:
+        return invitado.estado == EstadoInvitado.RECHAZADO
+
+    Q_NO_ASISTIRA = models.Q(estado=EstadoInvitado.RECHAZADO)
+
+    def datos_faltantes(self, invitado, ignorar_respuesta: bool = False) -> list:
+        """
+        Campos que el invitado debe completar y tiene vacíos (p. ej. `["dni"]`; nunca correo ni celular). `[]` si respondió que no
+        asistirá, salvo con `ignorar_respuesta` (lo usa la respuesta pública: un "sí" nuevo los vuelve a exigir).
+        """
+        if not ignorar_respuesta and self.no_asistira(invitado):
+            return []
+        return [c for c in self.obligatorios() if self._vacio(invitado, c)]
+
+    # Aviso "Faltan datos" del PANEL (y bloqueo, incompletos, conteos, "pedir datos"), una sola definición:
+    # - quien no asistirá y quien aún no responde (pendiente: todo lo vacío se le pide al confirmar): nunca;
+    # - confirmado: cualquier obligatorio vacío (p. ej. un dato que se volvió obligatorio después).
+    # La invitación pública no usa esta exención: al pendiente le pide la lista real.
+    Q_SIN_AVISO = models.Q(estado__in=[EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE])
+
+    @staticmethod
+    def sin_aviso(invitado) -> bool:
+        return invitado.estado in (EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE)
+
+    def datos_faltantes_panel(self, invitado) -> list:
+        """Lo que el panel avisa como faltante (`datos_faltantes` del serializer de invitados)."""
+        return [] if self.sin_aviso(invitado) else self.datos_faltantes(invitado)
+
+    # Invitación bloqueada (pedido del dueño): quien tiene el aviso "Faltan datos" en el panel no puede responder
+    # ni recibir invitaciones hasta completar sus datos (por `/datos/`, que sigue abierto). Misma definición que
+    # el aviso: Python = `datos_faltantes_panel` no vacío; SQL = `filtro_incompletos()`.
+    MOTIVO_BLOQUEO = "datos_incompletos"
+
+    def invitacion_bloqueada(self, invitado) -> bool:
+        return bool(self.datos_faltantes_panel(invitado))
+
+    def datos_faltantes_si_asiste(self, invitado) -> list:
+        """
+        Lo que se le exigirá si responde "sí" (la lista real, sin la exención por "no asistirá"). Es la misma
+        función que usa `validar_datos_faltantes` al validar la respuesta.
+        """
+        return self.datos_faltantes(invitado, ignorar_respuesta=True)
+
+    def filtro_vacios(self) -> models.Q:
+        """Q de los participantes con algún dato por completar vacío, sin mirar su respuesta."""
+        filtro = models.Q(pk__in=[])
+        for campo in self.obligatorios():
+            filtro |= models.Q(**{self.CAMPO_MODELO[campo]: ""})
+        return filtro
+
+    def filtro_incompletos(self) -> models.Q:
+        """Q de los participantes con el aviso "Faltan datos" (misma regla que `datos_faltantes_panel`)."""
+        return self.filtro_vacios() & ~self.Q_SIN_AVISO
+
+    def conteo_faltantes(self) -> dict:
+        """`{campo: n}` participantes (no eliminados) con ese aviso por cada campo, más `total` con alguno."""
+        base = Invitado.objects.exclude(self.Q_SIN_AVISO)
+        conteo = {c: base.filter(**{self.CAMPO_MODELO[c]: ""}).count() for c in self.obligatorios()}
+        conteo["total"] = Invitado.objects.filter(self.filtro_incompletos()).count()
+        return conteo
+
+
+# Saludo de quien aún no tiene nombre (lo completa en su formulario al confirmar)
+SALUDO_SIN_NOMBRE = "querido(a) invitado(a)"
+
+
+def configuracion_panel() -> ConfiguracionPanel:
+    return ConfiguracionPanel.actual()
+
+
+def dni_solicitado() -> bool:
+    """¿El DNI está activo en el panel? (True por defecto)."""
+    return ConfiguracionPanel.actual().dni_activo
+
+
+def contacto_invitado(invitado, canal: str, config: "ConfiguracionPanel" = None) -> str:
+    """Celular (whatsapp) o correo del invitado, o "" si no lo tiene. (`config` se mantiene por compatibilidad.)"""
+    dato = invitado.telefono if canal == "whatsapp" else invitado.correo
+    return (dato or "").strip()
+
+
 class Evento(models.Model):
     """Datos de la fiesta de quince años (RF-012, RF-023)."""
     slug = models.SlugField(max_length=80, unique=True, default="xv-amanda")
@@ -185,12 +387,16 @@ class InvitadoActivoManager(models.Manager):
 class Invitado(models.Model):
     """Participante / Invitado a la fiesta (RF-013, RF-014, RF-024)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="invitados", null=True, blank=True)
-    nombres = models.CharField(max_length=60)
+    # Puede quedar vacío al registrar: el invitado lo completa al confirmar; ver `saludo`
+    nombres = models.CharField(max_length=60, blank=True)
     ap_paterno = models.CharField(max_length=40, blank=True)
     ap_materno = models.CharField(max_length=40, blank=True, help_text="Si está vacío, el invitado lo completa en la invitación")
     telefono = models.CharField(max_length=20, blank=True, help_text="Formato E.164 (+51...)")
     correo = models.EmailField(max_length=254, blank=True)
-    pases_asignados = models.PositiveSmallIntegerField(default=1)
+    # Pases EXTRA (acompañantes). Registrar al invitado ya le da su propio pase: total = 1 + pases_asignados.
+    pases_asignados = models.PositiveSmallIntegerField(
+        default=0, help_text="Pases extra además del pase del titular (0 = solo el invitado)"
+    )
 
     token = models.CharField(max_length=43, unique=True, default=generar_token, editable=False)
 
@@ -207,6 +413,13 @@ class Invitado(models.Model):
     respondido_en = models.DateTimeField(null=True, blank=True)
     # Medio que el invitado eligió para que le escribamos (la última `canal_confirmacion` manda)
     canal_preferido = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
+    # La respuesta que cuenta (el historial es la fuente de verdad). Vacía = sin responder o limpiada en el panel.
+    # Los campos de respuesta de arriba se recalculan desde ella (`respuestas_service.aplicar_respuesta_vigente`)
+    respuesta_vigente = models.ForeignKey("RespuestaInvitado", on_delete=models.SET_NULL, null=True, blank=True,
+                                          related_name="+")
+    # Último cambio de la vigente desde el panel (limpiar / revertir / restaurar): los permisos del OTP emitidos
+    # antes ya no sirven
+    respuesta_cambiada_en = models.DateTimeField(null=True, blank=True)
 
     # El consentimiento (Ley 29733) y los datos del tutor están en `Tutor` (1 a 1: `invitado.tutor`)
 
@@ -250,6 +463,16 @@ class Invitado(models.Model):
     @nombre_completo.setter
     def nombre_completo(self, valor: str):
         self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
+
+    @property
+    def saludo(self) -> str:
+        """Nombre para "Hola, …": el completo o, si aún no lo completó, uno genérico."""
+        return self.nombre_completo or SALUDO_SIN_NOMBRE
+
+    @property
+    def pases_totales(self) -> int:
+        """Pase del titular (siempre incluido al registrarlo) + pases extra."""
+        return 1 + (self.pases_asignados or 0)
 
     @property
     def dni(self) -> str:
@@ -460,7 +683,10 @@ class Asistencia(models.TextChoices):
 
 class RespuestaInvitado(models.Model):
     """
-    Historial de respuestas desde la invitación pública (no se sobrescribe; la última es la vigente).
+    Historial de respuestas desde la invitación pública: nada se borra ni se sobrescribe, y cada fila basta sola
+    para restaurarla (el "sí" sin formulario copia los datos que reutiliza). La que cuenta es la que apunta
+    `Invitado.respuesta_vigente` (`respuestas_service`), no necesariamente la más reciente: el panel puede
+    limpiarla, revertirla a la anterior o restaurar cualquiera.
     Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha.
     """
     invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="respuestas")
@@ -484,4 +710,152 @@ class RespuestaInvitado(models.Model):
 
     class Meta:
         db_table = "respuesta_invitado"
-        ordering = ["-creado_en"]
+        ordering = ["-creado_en", "-id"]
+
+
+# --------------------------------------------------------------------------- Login seguro del panel
+
+class TipoBloqueo(models.TextChoices):
+    LOGIN = "login", "Login (clave = username normalizado)"
+    CUENTA = "cuenta", "Contraseña actual en Mi cuenta (clave = id del usuario)"
+
+
+class BloqueoLogin(models.Model):
+    """
+    Fallos de contraseña seguidos por `clave` = username normalizado (minúsculas, sin espacios), exista o no
+    el usuario (así la respuesta no revela qué cuentas existen). Al llegar a `AUTH_BLOQUEO_INTENTOS` se bloquea
+    `AUTH_BLOQUEO_MINUTOS`; un login correcto o un restablecimiento de contraseña borran la fila.
+
+    `tipo=cuenta`: contador aparte para `password_actual` en "Mi cuenta" (clave = id del usuario), con las
+    mismas reglas; así una sesión robada no bloquea el login del dueño ni un login ajeno bloquea "Mi cuenta".
+    """
+    tipo = models.CharField(max_length=10, choices=TipoBloqueo.choices, default=TipoBloqueo.LOGIN)
+    clave = models.CharField(max_length=150)
+    fallos = models.PositiveSmallIntegerField(default=0)
+    ultimo_fallo = models.DateTimeField(null=True, blank=True)
+    bloqueado_hasta = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "bloqueo_login"
+        # Lo que se escriba en el login nunca puede chocar con el contador de "Mi cuenta"
+        constraints = [models.UniqueConstraint(fields=["tipo", "clave"], name="bloqueo_login_tipo_clave_unico")]
+
+    def __str__(self):
+        return f"{self.tipo}:{self.clave}: {self.fallos} fallos"
+
+
+class DesafioLogin(models.Model):
+    """
+    Segundo paso del login (2FA por correo). El panel recibe un `desafio` opaco (solo se guarda su HMAC) y un
+    código de 6 dígitos llega al correo del usuario (también solo como HMAC). Reenviar cambia el código y
+    renueva `expira`; los intentos fallidos se cuentan por desafío. Al verificar se marca `usado`.
+    """
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="desafios_login")
+    desafio_hash = models.CharField(max_length=64, unique=True)
+    codigo_hash = models.CharField(max_length=64)
+    intentos = models.PositiveSmallIntegerField(default=0)
+    envios = models.PositiveSmallIntegerField(default=1)
+    creado = models.DateTimeField(auto_now_add=True)
+    enviado_en = models.DateTimeField()
+    expira = models.DateTimeField()
+    usado = models.BooleanField(default=False)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        db_table = "desafio_login"
+        ordering = ["-creado"]
+
+
+class TipoEnlace(models.TextChoices):
+    RECUPERACION = "recuperacion", "Recuperar contraseña"
+    INVITACION = "invitacion", "Invitación a crear la contraseña"
+
+
+class RecuperacionPassword(models.Model):
+    """
+    Enlace de un solo uso para fijar la contraseña del panel (`{PANEL_BASE_URL}/restablecer/<token>`). Solo se
+    guarda el HMAC del token. `tipo`: recuperar la contraseña o invitación de un usuario nuevo (más validez).
+    """
+    tipo = models.CharField(max_length=12, choices=TipoEnlace.choices, default=TipoEnlace.RECUPERACION)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name="recuperaciones_password")
+    token_hash = models.CharField(max_length=64, unique=True)
+    creado = models.DateTimeField(auto_now_add=True)
+    expira = models.DateTimeField()
+    usado = models.DateTimeField(null=True, blank=True, help_text="Usado o reemplazado por un enlace nuevo")
+    ip = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        db_table = "recuperacion_password"
+        ordering = ["-creado"]
+
+
+class Rol(models.TextChoices):
+    """
+    Rol de un USUARIO del panel (`rol_usuario`). No confundir `Rol.CLIENTE` (usuario de solo lectura, cliente de
+    quien alquila el servicio) con `ClienteApi` (aplicación sin usuario que usa AUTH TOKEN + SECRET TOKEN).
+    """
+    SUPERADMIN = "superadmin", "Superadministrador"  # Prime Code: equivale a is_superuser, no se guarda aquí
+    ADMINISTRADOR = "administrador", "Administrador"  # quien alquila el servicio y lo opera
+    CLIENTE = "cliente", "Cliente (solo lectura)"
+
+
+class PerfilSeguridad(models.Model):
+    """
+    Datos de seguridad por usuario del panel (1:1, se crea al primer uso con `perfil_seguridad_de`).
+    `dos_pasos_activo`: el usuario activó la verificación en dos pasos (el login la pide también si el entorno
+    la impone con `AUTH_2FA_ACTIVO`). Solo se activa tras comprobar un código enviado a su correo.
+    `rol`: administrador o cliente; un superusuario es superadmin sin importar este campo (`rol_usuario`).
+    """
+    usuario = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                   related_name="perfil_seguridad")
+    dos_pasos_activo = models.BooleanField(default=False)
+    password_cambiada_en = models.DateTimeField(null=True, blank=True)
+    rol = models.CharField(max_length=15, default=Rol.ADMINISTRADOR,
+                           choices=[(Rol.ADMINISTRADOR, Rol.ADMINISTRADOR.label), (Rol.CLIENTE, Rol.CLIENTE.label)])
+    creado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="usuarios_creados", help_text="Quién lo dio de alta en el panel")
+
+    class Meta:
+        db_table = "perfil_seguridad"
+
+    def __str__(self):
+        return f"Seguridad de {self.usuario}"
+
+
+def _autenticado(user) -> bool:
+    return bool(user is not None and getattr(user, "is_authenticated", False) and getattr(user, "pk", None))
+
+
+def perfil_seguridad_de(user) -> "PerfilSeguridad":
+    """Perfil del usuario (se crea al primer uso). Nunca crea una fila para un usuario no autenticado."""
+    if not _autenticado(user):
+        raise ValueError("perfil_seguridad_de: el usuario no está autenticado.")
+    perfil, _ = PerfilSeguridad.objects.get_or_create(usuario=user)
+    return perfil
+
+
+def rol_usuario(user) -> str:
+    """"superadmin" (is_superuser), o el `rol` de su perfil ("administrador" por defecto, o "cliente").
+    Usuario anónimo (API abierta con `API_REQUIERE_TOKEN=False`, sin Bearer) → "" (ningún rol: sin permiso)."""
+    if not _autenticado(user):
+        return ""
+    if user.is_superuser:
+        return Rol.SUPERADMIN
+    return perfil_seguridad_de(user).rol
+
+
+class CodigoDosPasos(models.Model):
+    """Código de 6 dígitos para activar la verificación en dos pasos desde "Mi cuenta" (solo su HMAC)."""
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="codigos_dos_pasos")
+    codigo_hash = models.CharField(max_length=64)
+    destino = models.EmailField(help_text="Correo al que se envió; si el usuario lo cambia, el código deja de servir")
+    intentos = models.PositiveSmallIntegerField(default=0)
+    creado = models.DateTimeField(auto_now_add=True)
+    expira = models.DateTimeField()
+    usado = models.BooleanField(default=False, help_text="Usado, agotado o reemplazado por uno nuevo")
+
+    class Meta:
+        db_table = "codigo_dos_pasos"
+        ordering = ["-creado"]

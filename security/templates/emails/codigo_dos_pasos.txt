@@ -1,0 +1,5 @@
+Hola {{ nombre }},
+
+Tu código para activar la verificación en dos pasos en el panel de XVals es: {{ codigo }}
+
+Vence en {{ minutos }} minutos. Si no lo pediste tú, cambia tu contraseña: alguien entró a tu cuenta.
