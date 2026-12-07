@@ -215,6 +215,22 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
         self.assertIn("Tu invitación incluye tu pase y 1 pase extra.", mock_correo.call_args.args[2])
 
+    @patch("invitations.services.invitacion_service.enviar_correo_simple")
+    def test_la_tabla_del_correo_lleva_la_fila_pases_extra(self, mock_correo):
+        """La fila sale en texto y en HTML cuando asiste (también con 0) y no sale cuando no asiste."""
+        from api.models import Asistencia
+        mock_correo.return_value = {"success": True}
+        for pases in (0, 2):
+            inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo=f"ana{pases}@test.com",
+                                          pases_asignados=pases)
+            invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+            self.assertIn(f"- Pases extra: {pases}\n", mock_correo.call_args.args[2])
+            self.assertIn("Pases extra", mock_correo.call_args.kwargs["html"])
+        inv = Invitado.objects.create(nombres="Luz", ap_paterno="Ruiz", correo="luz@test.com", pases_asignados=2)
+        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.NO), Canal.CORREO)
+        self.assertNotIn("Pases extra", mock_correo.call_args.args[2])
+        self.assertNotIn("Pases extra", mock_correo.call_args.kwargs["html"])
+
 
 class ConfirmacionWhatsAppTests(TestCase):
     RESUMEN = {"quinceanera": "Amanda Claribel", "saludo": "Ana Ruiz", "mensaje_principal": "Registramos tu asistencia.",

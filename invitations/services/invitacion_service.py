@@ -637,6 +637,7 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     datos = [("Nombre", resumen["nombre"]), ("Respuesta", resumen["respuesta"])]
     if asiste:
         datos.append(("Edad", resumen["edad"]))
+        datos.append(("Pases extra", resumen["pases_extra"]))
         if config.respuesta_activo("alergias"):
             datos.append(("Alergias o restricciones", resumen["alergias"]))
         if tutor:
