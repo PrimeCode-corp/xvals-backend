@@ -644,8 +644,9 @@ DISENOS_CONFIRMACION = {
     "confirmacion_si_xv": (CUERPO_CONFIRMACION_ASISTE_V1, CAMPOS_CONFIRMACION_ASISTE_V1),
     "confirmacion_no_xv": (CUERPO_CONFIRMACION_NO_ASISTE_V1, CAMPOS_CONFIRMACION_NO_ASISTE),
 }
-# Aprobadas en Meta: se usan si el panel no tiene `plantilla_confirmacion` (la confirmación siempre va por Meta)
-PLANTILLA_CONFIRMACION_DEFECTO = "confirmacion_si_xv"
+# Aprobadas en Meta: se usan si el panel no tiene `plantilla_confirmacion` (la confirmación siempre va por Meta).
+# Diseño actual (aprobado el 2026-12-07): entra en uso al desplegar, sin ejecutar `plantilla_waba activar`.
+PLANTILLA_CONFIRMACION_DEFECTO = "confirmacion_si_enlace_xv"
 
 
 def _asiste(resumen: dict) -> bool:
