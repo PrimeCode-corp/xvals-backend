@@ -176,7 +176,7 @@ class ImportarInvitadosExcelView(APIView):
     """
     `POST /api/invitados/importar/`: registra participantes desde el Excel de la exportación
     (multipart, campo `archivo`) o, para reintentar las filas corregidas en el panel, desde JSON
-    `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono}]}`.
+    `{"filas": [{fila, dni, nombres, ap_paterno, ap_materno, correo, telefono, pases_asignados}]}`.
     `modo=completar` (campo del multipart o del JSON): solo completa. A los participantes que ya existen les
     llena los datos vacíos con los del archivo (nunca sobrescribe); las filas que no son de nadie se omiten.
     Responde 200 con el resumen (`importados`, `completados`, `omitidos`, `errores` por fila) aunque haya

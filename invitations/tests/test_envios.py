@@ -248,6 +248,45 @@ class CorreoConfirmacionTests(TestCase):
         self.assertIn('<body bgcolor="#ffffff"', html)
 
 
+class EnlaceRespaldoCorreoTests(TestCase):
+    """Todo correo con botón muestra también el enlace escrito (clicable y visible) por si el botón no funciona."""
+    FRASE = "Si el botón no funciona, copia este enlace en tu navegador:"
+    ENLACE = "https://www.xvals.net/i/tok-123/datos"
+
+    def assertEnlaceDeRespaldo(self, html, texto, enlace=ENLACE):
+        self.assertIn(self.FRASE, html)
+        self.assertIn(f'href="{enlace}"', html)
+        self.assertIn(f">{enlace}</a>", html)  # visible como texto, no solo en el href
+        self.assertLess(html.index(self.FRASE), html.index("<!-- Pie -->"))
+        self.assertIn(enlace, texto)
+
+    def test_plantillas_con_boton(self):
+        from django.template.loader import render_to_string
+        for plantilla, variable in (("invitacion", "enlace_confirmacion"), ("confirmacion", "enlace_invitacion"),
+                                    ("datos_faltantes", "enlace")):
+            with self.subTest(plantilla=plantilla):
+                contexto = {variable: self.ENLACE, "nombre_quinceanera": "Amanda", "asiste": True}
+                self.assertEnlaceDeRespaldo(render_to_string(f"emails/{plantilla}.html", contexto),
+                                            render_to_string(f"emails/{plantilla}.txt", contexto))
+
+    def test_correos_reales_de_confirmacion_y_datos_faltantes(self):
+        from invitations.services.invitacion_service import resumen_respuesta
+        from invitations.services.mailtrap_service import construir_contenido_confirmacion
+        from invitations.services.pedir_datos_service import contenido_correo
+        from invitations.services.enlaces import enlace_confirmar, enlace_completar_datos
+        inv = Invitado.objects.create(nombres="Lucía", ap_paterno="Torres", correo="lucia@example.com")
+        r = RespuestaInvitado(invitado=inv, asistencia="si", edad=20, consentimiento="on", verificado_por="correo")
+        c = construir_contenido_confirmacion(inv, resumen_respuesta(inv, r))
+        self.assertEnlaceDeRespaldo(c["html"], c["text"], enlace_confirmar(inv.token))
+        c = contenido_correo(inv, ["dni"])
+        self.assertEnlaceDeRespaldo(c["html"], c["texto"], enlace_completar_datos(inv.token))
+
+    def test_correos_de_codigo_no_tienen_boton(self):
+        from django.template.loader import render_to_string
+        html = render_to_string("emails/codigo_otp.html", {"codigo": "123456", "minutos": 5})
+        self.assertNotIn("href=", html)
+
+
 @override_settings(API_REQUIERE_TOKEN=False)
 class EnvioMasivoTests(TestCase):
     """Filtros del envío masivo: destinatarios (todos|pendientes) y omitir_enviados."""

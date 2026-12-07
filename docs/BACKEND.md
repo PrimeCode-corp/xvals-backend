@@ -117,8 +117,8 @@ navegador es público.
 | Método y ruta | Qué hace |
 |---|---|
 | `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_preferido`. 404 si no existe, está anulada o eliminada; 410 si venció. |
-| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min; 1 cada 30 s y 5 por hora). |
-| `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos. |
+| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min). Espera de 30 s **por canal** (cambiar de canal, p. ej. tras un 502 de WhatsApp, es inmediato) y tope de 5 por hora **por invitado, sumando ambos canales**. 429 `{motivo, reenviar_en, error}` con `motivo` `espera_reenvio` (solo ese canal) o `limite_envios` (los dos). Un código nuevo anula el anterior de cualquier canal. |
+| `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
 | `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}`. |
 
@@ -142,7 +142,7 @@ abrir enlace → GET invitacion → POST otp → POST otp/verificar → (permiso
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2] }` |
-| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO |
+| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
 | `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
 | `POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/` | Envío masivo |
@@ -157,8 +157,10 @@ abrir enlace → GET invitacion → POST otp → POST otp/verificar → (permiso
 ### Importación desde Excel
 
 - Columnas reconocidas por nombre, sin importar el orden ni las tildes: DNI, NOMBRE(S), APELLIDO PATERNO,
-  APELLIDO MATERNO (opcional), CORREO, TELEFONO o CELULAR. Sirven tanto la exportación como el formato de
+  APELLIDO MATERNO (opcional), CORREO, TELEFONO o CELULAR, PASES EXTRA o PASES ADICIONALES (opcional). Sirven tanto la exportación como el formato de
   `Formatos/Formato lista de invitados.xlsx`.
+- PASES EXTRA (`pases_asignados`): entero de 0 a 19; vacío o sin columna = 0. `PASES` a secas no se reconoce (podría
+  ser el total). No cambia los pases de un participante ya registrado y `modo=completar` la ignora.
 - Las filas válidas se registran al momento. La respuesta resume `importados`, `omitidos` (DNI ya registrado: no se
   duplica ni se sobrescribe) y `errores` (fila, datos y error por campo).
 - El panel muestra solo las filas con error en una tabla editable y las reenvía como `{filas: [...]}`.

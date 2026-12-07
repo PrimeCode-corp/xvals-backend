@@ -389,6 +389,97 @@ class InvitacionPublicaTests(TestCase):
 @patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+class OtpPorCanalYPasesExtraTests(TestCase):
+    """La espera de 30 s es por canal; el tope por hora suma ambos. `pases_extra` solo tras verificar."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.invitado = Invitado.objects.create(
+            nombres="María", ap_paterno="Pérez", ap_materno="Soto", documento="45678912",
+            telefono="+51987654321", correo="maria@correo.com",
+        )
+        self.base = f"/api/invitacion/{self.invitado.token}/"
+        _, auth, secret = auth_service.crear_cliente("invitacion")
+        bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
+
+    def pedir(self, canal):
+        return self.client.post(self.base + "otp/", {"canal": canal}, format="json")
+
+    def verificar(self, canal):
+        return self.client.post(self.base + "otp/verificar/", {"canal": canal, "otp": OTP_FIJO}, format="json")
+
+    def test_cambiar_de_canal_no_espera(self, *_):
+        self.assertEqual(self.pedir("whatsapp").status_code, 200)
+        res = self.pedir("correo")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 300})
+
+    def test_mismo_canal_antes_de_30_s_429_espera_reenvio(self, *_):
+        for canal in ("whatsapp", "correo"):
+            with self.subTest(canal=canal):
+                CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+                self.assertEqual(self.pedir(canal).status_code, 200)
+                res = self.pedir(canal)
+                self.assertEqual(res.status_code, 429)
+                self.assertEqual(res.data["motivo"], "espera_reenvio")
+                self.assertGreater(res.data["reenviar_en"], 0)
+                self.assertIn("error", res.data)
+
+    def test_whatsapp_falla_502_y_correo_enseguida(self, mock_otp, *_):
+        mock_otp.return_value = {"success": False, "error": "Prime Code caído"}
+        self.assertEqual(self.pedir("whatsapp").status_code, 502)
+        self.assertEqual(self.pedir("correo").status_code, 200)
+        # El envío fallido sigue contando para la espera de su propio canal
+        res = self.pedir("whatsapp")
+        self.assertEqual((res.status_code, res.data["motivo"]), (429, "espera_reenvio"))
+
+    def test_tope_por_hora_suma_ambos_canales(self, *_):
+        for canal in ("whatsapp", "correo", "whatsapp", "correo", "whatsapp"):
+            CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+            self.assertEqual(self.pedir(canal).status_code, 200)
+        CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+        for canal in ("whatsapp", "correo"):
+            with self.subTest(canal=canal):
+                res = self.pedir(canal)
+                self.assertEqual(res.status_code, 429)
+                self.assertEqual(res.data["motivo"], "limite_envios")
+                self.assertGreater(res.data["reenviar_en"], 0)
+
+    def test_codigo_nuevo_por_otro_canal_anula_el_anterior(self, *_):
+        self.pedir("whatsapp")
+        self.assertEqual(self.pedir("correo").status_code, 200)
+        self.assertEqual(self.verificar("whatsapp").status_code, 410)
+        self.assertEqual(self.verificar("correo").status_code, 200)
+
+    def test_pases_extra_tras_verificar_y_en_datos(self, *_):
+        for pases in (0, 3):
+            with self.subTest(pases=pases):
+                cache.clear()
+                Invitado.objects.filter(pk=self.invitado.pk).update(pases_asignados=pases)
+                CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+                self.pedir("whatsapp")
+                res = self.verificar("whatsapp")
+                self.assertEqual(res.status_code, 200, res.data)
+                self.assertEqual(res.data["pases_extra"], pases)
+                datos = APIClient().post(self.base + "datos/", {}, format="json",
+                                         HTTP_AUTHORIZATION=f"Bearer {res.data['token']}")
+                self.assertEqual(datos.status_code, 200, datos.data)
+                self.assertEqual(datos.data["pases_extra"], pases)
+
+    def test_pases_extra_no_va_en_el_get_publico(self, *_):
+        Invitado.objects.filter(pk=self.invitado.pk).update(pases_asignados=2)
+        res = self.client.get(self.base)
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn("pases_extra", res.data)
+
+
+@override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
+@patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
+@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
+@patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class CompletarDatosPublicoTests(TestCase):
     """Fase 2: el invitado completa desde la invitación los datos obligatorios que le faltan."""
 
