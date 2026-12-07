@@ -231,9 +231,13 @@ class ConfirmacionWhatsAppTests(TestCase):
         inv = Invitado(nombres="Ana", telefono="+51987654321", token="tok")
         self.assertTrue(enviar_confirmacion_waba(inv, self.RESUMEN)["success"])
         self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
-        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_si_xv")
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_si_enlace_xv")
+        self.assertEqual(len(plantilla["components"][0]["parameters"]), 8)
         enviar_confirmacion_waba(inv, {**self.RESUMEN, "respuesta": "No podré asistir"})
-        self.assertEqual(mock_post.call_args.kwargs["json"]["template"]["name"], "confirmacion_no_xv")
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual(plantilla["name"], "confirmacion_no_enlace_xv")
+        self.assertEqual(len(plantilla["components"][0]["parameters"]), 5)
         for llamada in mock_post.call_args_list:
             self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
 
