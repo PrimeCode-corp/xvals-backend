@@ -1092,3 +1092,25 @@ class IpSesionLoginTests(TestCase):
         self._login(HTTP_X_REAL_IP=IP_DIRECTA, HTTP_X_FORWARDED_FOR=f"{IP_DIRECTA}, {IP_RAILWAY}",
                     HTTP_CF_CONNECTING_IP="9.9.9.9")
         self.assertEqual(SesionPanel.objects.get().ip, IP_DIRECTA)
+
+
+class EnlaceRespaldoCorreoPanelTests(TestCase):
+    """Los correos del panel con botón muestran también el enlace escrito (clicable y visible)."""
+    FRASE = "Si el botón no funciona, copia este enlace en tu navegador:"
+    ENLACE = "https://panel.xvals.net/restablecer/tok-123"
+
+    def test_plantillas_con_boton(self):
+        from django.template.loader import render_to_string
+        for plantilla in ("invitacion_panel", "restablecer_password"):
+            with self.subTest(plantilla=plantilla):
+                html = render_to_string(f"emails/{plantilla}.html", {"enlace": self.ENLACE})
+                self.assertIn(self.FRASE, html)
+                self.assertIn(f'href="{self.ENLACE}"', html)
+                self.assertIn(f">{self.ENLACE}</a>", html)  # visible como texto, no solo en el href
+                self.assertIn(self.ENLACE, render_to_string(f"emails/{plantilla}.txt", {"enlace": self.ENLACE}))
+
+    def test_correos_de_codigo_no_tienen_boton(self):
+        from django.template.loader import render_to_string
+        for plantilla in ("codigo_login", "codigo_dos_pasos"):
+            with self.subTest(plantilla=plantilla):
+                self.assertNotIn("href=", render_to_string(f"emails/{plantilla}.html", {"codigo": "123456"}))

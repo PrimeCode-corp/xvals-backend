@@ -200,7 +200,7 @@ class ConfiguracionCamposTests(TestCase):
         from openpyxl import load_workbook
         self.configurar(dni_activo=False, ap_materno_activo=False, telefono_obligatorio=False)
         hoja = load_workbook(BytesIO(self.client.get("/api/invitados/exportar/").content)).active
-        self.assertEqual([c.value for c in hoja[1]], ["NOMBRE", "APELLIDO PATERNO", "CORREO", "TELEFONO"])
+        self.assertEqual([c.value for c in hoja[1]], ["NOMBRE", "APELLIDO PATERNO", "CORREO", "TELEFONO", "PASES EXTRA"])
         filas = [{"fila": 2, **self.BASE, "correo": "a@b.com", "dni": "12345678", "ap_materno": "X"}]
         res = self.client.post("/api/invitados/importar/", {"filas": filas}, format="json")
         self.assertEqual(res.data["importados"], 1, res.data)
@@ -271,7 +271,7 @@ class DniOpcionalTests(TestCase):
         res = self.client.get("/api/invitados/exportar/")
         hoja = load_workbook(BytesIO(res.content)).active
         self.assertEqual([c.value for c in hoja[1]],
-                         ["NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
+                         ["NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO", "PASES EXTRA"])
 
     def test_importar_sin_dni_omite_repetidos_por_nombre_y_correo(self):
         self.desactivar()

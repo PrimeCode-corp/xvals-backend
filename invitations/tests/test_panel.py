@@ -140,7 +140,7 @@ class ExportarExcelTests(TestCase):
         from io import BytesIO
         from openpyxl import load_workbook
         Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", ap_materno="Paz", documento="01234567",
-                                correo="ana@test.com", telefono="+51987654321")
+                                correo="ana@test.com", telefono="+51987654321", pases_asignados=3)
         Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="7654321", correo="l@test.com",
                                 telefono="+51911111111")
         res = APIClient().get("/api/invitados/exportar/")
@@ -149,9 +149,11 @@ class ExportarExcelTests(TestCase):
         self.assertIn("attachment", res["Content-Disposition"])
         hoja = load_workbook(BytesIO(res.content)).active
         filas = [list(f) for f in hoja.iter_rows(values_only=True)]
-        self.assertEqual(filas[0], ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"])
-        self.assertEqual(filas[1], ["01234567", "Ana", "Ruiz", "Paz", "ana@test.com", "+51987654321"])
+        self.assertEqual(filas[0], ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO",
+                                    "PASES EXTRA"])
+        self.assertEqual(filas[1], ["01234567", "Ana", "Ruiz", "Paz", "ana@test.com", "+51987654321", 3])
         self.assertEqual(filas[2][3], None)  # sin apellido materno
+        self.assertEqual(filas[2][6], 0)
 
     def test_filtra_con_search(self):
         from io import BytesIO
@@ -241,6 +243,66 @@ class ImportarExcelTests(TestCase):
         res = self.subir([["45678912", "Ana", "Ruiz", "ana@test.com", "987654321"]],
                          encabezado=["DNI", "Nombres", "Apellido paterno", "Correo", "Teléfono"])
         self.assertEqual(res.data["importados"], 1, res.data)
+
+    CON_PASES = ["DNI", "NOMBRE", "APELLIDO PATERNO", "CORREO", "PASES EXTRA"]
+
+    def pases(self):
+        return dict(Invitado.objects.values_list("nombres", "pases_asignados"))
+
+    def test_pases_extra_validos(self):
+        res = self.subir([
+            [None, "Ana", "Ruiz", "ana@test.com", 2],
+            [None, "Luis", "Soto", "luis@test.com", 2.0],
+            [None, "Eva", "Paz", "eva@test.com", "19"],
+            [None, "Beto", "Diaz", "beto@test.com", None],    # vacía: 0
+            [None, "Caro", "Vega", "caro@test.com", 0],
+            [None, None, None, None, 0],                      # solo pases: no hay participante, se salta
+        ], encabezado=self.CON_PASES)
+        self.assertEqual((res.data["total"], res.data["importados"]), (5, 5), res.data)
+        self.assertEqual(self.pases(), {"Ana": 2, "Luis": 2, "Eva": 19, "Beto": 0, "Caro": 0})
+
+    def test_pases_extra_float_de_excel(self):
+        # openpyxl puede reescribir 2.0 como 2 al guardar el archivo de prueba: se prueba también la lectura sola
+        from invitations.services.importacion_service import _texto_celda
+        self.assertEqual(_texto_celda(2.0, "pases_asignados"), "2")
+        self.assertEqual(_texto_celda(2.5, "pases_asignados"), "2.5")
+
+    def test_pases_extra_encabezados(self):
+        for encabezado, esperado in (("Pases adicionales", 4), ("pases_extra", 4), ("PASES", 0)):
+            Invitado.todos.all().delete()
+            self.subir([["Ana", "ana@test.com", 4]], encabezado=["NOMBRE", "CORREO", encabezado])
+            self.assertEqual(self.pases(), {"Ana": esperado}, encabezado)
+
+    def test_pases_extra_invalidos(self):
+        malos = ["dos", 2.5, -1, 20, 99999]
+        res = self.subir([[None, f"N{i}", "Ruiz", f"n{i}@test.com", malo] for i, malo in enumerate(malos)],
+                         encabezado=self.CON_PASES)
+        self.assertEqual((res.data["importados"], Invitado.objects.count()), (0, 0))
+        for error, malo in zip(res.data["errores"], malos, strict=True):
+            self.assertEqual(error["errores"],
+                             {"pases_asignados": "Los pases extra deben ser un número entero de 0 a 19."})
+            self.assertEqual(error["datos"]["pases_asignados"], str(malo))  # texto, como vino
+
+    def test_pases_extra_reintento_json(self):
+        filas = [{"nombres": f"N{i}", "correo": f"n{i}@test.com", **extra} for i, extra in enumerate([
+            {"pases_asignados": "3"}, {"pases_asignados": 3}, {"pases_asignados": ""}, {"pases_asignados": 0},
+            {"pases_asignados": None}, {}, {"pases_asignados": "dos"}, {"pases_asignados": True}])]
+        res = APIClient().post(self.URL, {"filas": filas}, format="json")
+        self.assertEqual(self.pases(), {"N0": 3, "N1": 3, "N2": 0, "N3": 0, "N4": 0, "N5": 0})
+        self.assertEqual([e["fila"] for e in res.data["errores"]], [7, 8])
+
+    def test_pases_extra_no_tocan_al_ya_registrado(self):
+        """Ni al importar (se omite) ni al completar (la columna se ignora, aunque sea inválida)."""
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
+        fila = {"nombres": "Ana", "ap_paterno": "Ruiz", "correo": "ana@test.com", "pases_asignados": 5}
+        res = APIClient().post(self.URL, {"filas": [fila]}, format="json")
+        self.assertEqual(res.data["omitidos"][0]["datos"]["pases_asignados"], "5")
+        for pases, dni in ((5, ""), ("dos", "45678912")):
+            res = APIClient().post(self.URL, {"modo": "completar", "filas": [
+                {**fila, "pases_asignados": pases, "dni": dni}]}, format="json")
+            self.assertEqual(res.data["errores"], [])
+        self.assertEqual(res.data["completados"][0]["campos"], ["dni"])
+        self.assertEqual(self.pases(), {"Ana": 0})
 
     @override_settings(API_REQUIERE_TOKEN=True)
     def test_requiere_bearer(self):

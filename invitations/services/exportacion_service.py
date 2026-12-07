@@ -1,6 +1,6 @@
 """
 Exportación de participantes a Excel (.xlsx) para el panel.
-Columnas: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO.
+Columnas: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA.
 """
 from io import BytesIO
 
@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-COLUMNAS = ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO"]
+COLUMNAS = ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO", "PASES EXTRA"]
 CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -20,12 +20,13 @@ def _fila(invitado) -> list:
         invitado.ap_materno or "",
         invitado.correo or "",
         invitado.telefono or "",
+        invitado.pases_asignados or 0,
     ]
 
 
 def excel_invitados(invitados, columnas: list = None) -> bytes:
     """
-    Devuelve el .xlsx. DNI y teléfono van como texto para no perder ceros ni el '+'.
+    Devuelve el .xlsx. DNI y teléfono van como texto para no perder ceros ni el '+'; los pases extra, como número.
     `columnas`: las que salen (subconjunto de COLUMNAS en su orden); las de campos inactivos en el panel no.
     """
     columnas = [c for c in COLUMNAS if c in columnas] if columnas else list(COLUMNAS)
