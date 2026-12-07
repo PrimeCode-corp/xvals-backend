@@ -22,7 +22,9 @@
       .contenido { padding-left: 22px !important; padding-right: 22px !important; }
       .nombre { font-size: {{ nombre_px_movil }}px !important; }
       .boton a { display: block !important; }
-      .etiqueta, .valor { display: block !important; width: 100% !important; padding-left: 0 !important; }
+      /* Datos: etiqueta arriba y valor debajo. Sin width:100% (con padding desbordaba el recuadro). */
+      .dato-etiqueta, .dato-valor { display: block !important; width: auto !important; padding: 0 !important; }
+      .dato-etiqueta { padding-bottom: 2px !important; }
     }
   </style>
 </head>
@@ -79,26 +81,52 @@
                   </td>
                 </tr>
 
-                <!-- Datos registrados -->
+                <!-- Datos registrados: un <td> por dato (lleva el separador) con una tabla anidada etiqueta | valor.
+                     El fondo y el color base van solo en el recuadro: en el modo oscuro de Gmail no salen bandas. -->
                 <tr>
                   <td class="contenido" style="padding:24px 36px 4px 36px;">
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF"
-                           style="background:#FFFFFF;border:1px solid #EFD5DE;border-radius:8px;">
+                           style="background:#FFFFFF;border:1px solid #EFD5DE;border-radius:8px;color:#4A2235;">
+                      <!-- Título -->
                       <tr>
-                        <td colspan="2" style="padding:14px 18px 6px 18px;font-family:Cinzel,Georgia,'Times New Roman',serif;font-size:11px;font-weight:700;letter-spacing:3px;color:#8A5A12;">
-                          TUS DATOS REGISTRADOS
+                        <td align="center" style="padding:20px 20px 0 20px;text-align:center;">
+                          <p style="margin:0;font-family:Cinzel,Georgia,'Times New Roman',serif;font-size:11px;font-weight:700;letter-spacing:3px;line-height:1.4;color:#8A5A12;">
+                            TUS DATOS REGISTRADOS
+                          </p>
+                          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px auto 0 auto;">
+                            <tr>
+                              <td width="36" style="width:36px;border-top:1px solid #E3C98F;font-size:0;line-height:0;">&nbsp;</td>
+                              <td style="padding:0 8px;font-size:10px;line-height:10px;color:#C9A15A;">&#10022;</td>
+                              <td width="36" style="width:36px;border-top:1px solid #E3C98F;font-size:0;line-height:0;">&nbsp;</td>
+                            </tr>
+                          </table>
                         </td>
                       </tr>
-                      {% for etiqueta, valor in datos %}
+                      <!-- Filas -->
                       <tr>
-                        <td class="etiqueta" valign="top" width="42%" style="padding:8px 8px 8px 18px;border-top:1px solid #F5E6EC;font-family:Helvetica,Arial,sans-serif;font-size:12.5px;line-height:1.45;color:#8A6A79;">
-                          {{ etiqueta }}
-                        </td>
-                        <td class="valor" valign="top" style="padding:8px 18px 8px 8px;border-top:1px solid #F5E6EC;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;font-size:17px;font-weight:600;line-height:1.35;color:#4A2235;">
-                          {{ valor }}
+                        <td style="padding:10px 22px 14px 22px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                            {% for etiqueta, valor in datos %}
+                            <tr>
+                              <td style="padding:11px 0;{% if not forloop.first %}border-top:1px solid #F2E1E8;{% endif %}">
+                                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                                  <tr>
+                                    <td class="dato-etiqueta" width="40%" valign="top"
+                                        style="width:40%;padding:4px 14px 0 0;font-family:Helvetica,Arial,sans-serif;font-size:10.5px;line-height:1.45;letter-spacing:1.5px;text-transform:uppercase;color:#8A6A79;">
+                                      {{ etiqueta }}
+                                    </td>
+                                    <td class="dato-valor" valign="top"
+                                        style="padding:0;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;font-size:17.5px;font-weight:600;line-height:1.4;color:#4A2235;overflow-wrap:break-word;word-wrap:break-word;word-break:break-word;">
+                                      {{ valor }}
+                                    </td>
+                                  </tr>
+                                </table>
+                              </td>
+                            </tr>
+                            {% endfor %}
+                          </table>
                         </td>
                       </tr>
-                      {% endfor %}
                     </table>
                   </td>
                 </tr>
@@ -130,6 +158,14 @@
                     <p style="margin:14px 0 0 0;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;font-size:16px;font-style:italic;line-height:1.45;color:#6E4A5C;">
                       Si necesitas corregir algún dato o cambiar tu respuesta, vuelve a abrir tu invitación.
                     </p>
+                  </td>
+                </tr>
+
+                <!-- Enlace de respaldo -->
+                <tr>
+                  <td class="contenido" align="center" style="padding:16px 36px 26px 36px;text-align:center;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.5;color:#8A6A79;">
+                    Si el botón no funciona, copia este enlace en tu navegador:<br>
+                    <a href="{{ enlace_invitacion }}" style="color:#8E2A55;word-break:break-all;">{{ enlace_invitacion }}</a>
                   </td>
                 </tr>
 

@@ -204,6 +204,8 @@ def datos_completos(invitado: Invitado) -> dict:
         "datos_opcionales": config.datos_opcionales(invitado),
         **estado_bloqueo(invitado, config),  # tras completar en /datos/, la invitación sabe que ya se desbloqueó
         "respuesta": respuesta,
+        # Solo tras verificar (nunca en `datos_publicos`): `pases_asignados` tal cual, ya son los extra
+        "pases_extra": pases_extra(invitado),
     }
 
 
@@ -241,8 +243,11 @@ def _enviar_codigo(invitado: Invitado, canal: str, codigo: str, expira) -> dict:
 
 def solicitar_otp(invitado: Invitado, canal: str) -> dict:
     """
-    Genera y envía un código nuevo (invalida los anteriores).
-    429 `{reenviar_en}` si pasaron < 30 s desde el último o se superaron 5 envíos por hora.
+    Genera y envía un código nuevo (invalida los anteriores de todos los canales: un solo código vigente).
+    429 `{motivo, reenviar_en, error}`:
+    - `espera_reenvio`: pasaron < OTP_REENVIO_SEGUNDOS desde el último código del MISMO canal (cambiar de
+      canal es inmediato, p. ej. tras un 502 de WhatsApp). Un envío fallido cuenta para su canal.
+    - `limite_envios`: OTP_MAX_ENVIOS_HORA en la última hora, sumando ambos canales (por invitado).
     """
     if not _destino(invitado, canal):
         raise InvitacionError(400, {"error": "La invitación no tiene ese medio de contacto."})
@@ -259,16 +264,19 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
             CodigoVerificacion.objects.filter(invitado=invitado, creado__gte=ahora - timedelta(hours=1))
             .order_by("-creado")
         )
-        if recientes:
-            desde_ultimo = (ahora - recientes[0].creado).total_seconds()
+        ultimo_del_canal = next((r for r in recientes if r.canal == canal), None)
+        if ultimo_del_canal:
+            desde_ultimo = (ahora - ultimo_del_canal.creado).total_seconds()
             if desde_ultimo < espera_min:
                 raise InvitacionError(429, {
+                    "motivo": "espera_reenvio",
                     "reenviar_en": math.ceil(espera_min - desde_ultimo),
                     "error": "Espera unos segundos para pedir otro código.",
                 })
         if len(recientes) >= max_hora:
             mas_antiguo = recientes[max_hora - 1].creado
             raise InvitacionError(429, {
+                "motivo": "limite_envios",
                 "reenviar_en": max(1, math.ceil((mas_antiguo + timedelta(hours=1) - ahora).total_seconds())),
                 "error": "Pediste demasiados códigos. Inténtalo más tarde.",
             })
@@ -637,6 +645,7 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     datos = [("Nombre", resumen["nombre"]), ("Respuesta", resumen["respuesta"])]
     if asiste:
         datos.append(("Edad", resumen["edad"]))
+        datos.append(("Pases extra", resumen["pases_extra"]))
         if config.respuesta_activo("alergias"):
             datos.append(("Alergias o restricciones", resumen["alergias"]))
         if tutor:

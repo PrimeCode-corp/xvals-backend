@@ -1,6 +1,7 @@
 """
 Importación de participantes desde Excel (.xlsx) con el mismo formato que la exportación
-(`exportacion_service.COLUMNAS`): DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO.
+(`exportacion_service.COLUMNAS`): DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO,
+PASES EXTRA.
 
 Las filas válidas se registran de inmediato (cada una por separado: una fila con error no frena a las
 demás). Las que fallan vuelven con sus datos y el error por campo para corregirlas en el panel y
@@ -12,6 +13,8 @@ con la configuración del panel (`ConfiguracionPanel`):
 - Repetidos: un DNI ya registrado se omite (no se duplica ni se sobrescribe). Si la fila no trae DNI (o el
   DNI está inactivo), se reconoce por nombres + apellido paterno + correo o celular; y un invitado SIN nombre,
   por su correo o celular (aunque la fila traiga nombre).
+- PASES EXTRA (`pases_asignados`): columna opcional, entero de 0 a 19; vacía o ausente = 0. No identifica a nadie
+  (no cuenta para reconocer repetidos) y al completar datos se ignora.
 """
 import unicodedata
 from io import BytesIO
@@ -26,7 +29,8 @@ from invitations.services.exportacion_service import COLUMNAS
 
 MAX_FILAS = 2000
 MAX_BYTES = 5 * 1024 * 1024
-CAMPOS = ["dni", "nombres", "ap_paterno", "ap_materno", "correo", "telefono"]
+CAMPOS = ["dni", "nombres", "ap_paterno", "ap_materno", "correo", "telefono", "pases_asignados"]
+MENSAJE_PASES = "Los pases extra deben ser un número entero de 0 a 19."
 
 # Encabezado (sin tildes ni espacios extra, en mayúsculas) → campo
 ENCABEZADOS = {
@@ -41,6 +45,9 @@ ENCABEZADOS = {
     "EMAIL": "correo",
     "TELEFONO": "telefono",
     "CELULAR": "telefono",
+    # "PASES" a secas no se acepta: podría ser el total (con el del titular)
+    "PASES EXTRA": "pases_asignados",
+    "PASES ADICIONALES": "pases_asignados",
 }
 
 
@@ -71,7 +78,7 @@ def _normalizar_encabezado(valor) -> str:
 
 
 def _texto_celda(valor, campo: str) -> str:
-    """Excel guarda DNI y teléfono como número si no tienen formato de texto: se recuperan como texto."""
+    """Excel guarda DNI, teléfono y pases como número (a veces 2.0): se recuperan como texto."""
     if valor is None:
         return ""
     if isinstance(valor, float) and valor.is_integer():
@@ -119,7 +126,8 @@ def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: b
         datos = {
             campo: _texto_celda(fila[i] if i < len(fila) else None, campo) for campo, i in indices.items()
         }
-        if not any(datos.values()):
+        # Solo con pases extra (p. ej. la columna rellenada con 0 hasta abajo) no hay participante: fila vacía
+        if not any(v for c, v in datos.items() if c != "pases_asignados"):
             continue
         resultado.append({"fila": numero, **{c: datos.get(c, "") for c in CAMPOS}})
         if len(resultado) > MAX_FILAS:
@@ -146,6 +154,8 @@ def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
     falló, así que se agrega aquí para mostrar todo lo que hay que corregir de una vez.
     """
     plano = _plano(errores)
+    if "pases_asignados" in plano:  # un solo mensaje: texto, decimal, negativo o mayor que 19
+        plano["pases_asignados"] = MENSAJE_PASES
     if not (datos.get("correo") or datos.get("telefono")):  # lo único obligatorio: correo o celular
         for campo in ("correo", "telefono"):
             plano.setdefault(campo, MENSAJE_CONTACTO)
@@ -211,7 +221,7 @@ class _Registrados:
 def _completar(invitado, datos: dict, activos: list, config: ConfiguracionPanel):
     """
     Llena solo los datos vacíos del participante con los de la fila. Devuelve (campos completados, errores):
-    `([], None)` si no había nada que completar.
+    `([], None)` si no había nada que completar. Los pases extra no entran: 0 es un valor válido, no un vacío.
     """
     vacios = {}
     for campo in ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono"):
@@ -250,6 +260,8 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
         numero = fila.get("fila") or posicion
         # Los campos inactivos en el panel se ignoran aunque vengan en el archivo
         datos = {c: (str(fila.get(c) or "").strip() if c in activos else "") for c in CAMPOS}
+        # El JSON los puede traer como número (0 incluido)
+        datos["pases_asignados"] = _texto_celda(fila.get("pases_asignados"), "pases_asignados")
         claves = ({("dni", datos["dni"])} if datos["dni"] else set()) | claves_persona(
             datos["nombres"], datos["ap_paterno"], datos["correo"], datos["telefono"], config)
 
@@ -288,6 +300,7 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
             continue
 
         envio = {c: v for c, v in datos.items() if c in activos}
+        envio["pases_asignados"] = datos["pases_asignados"] or "0"
         serializer = InvitadoSerializer(data=envio, context={"config": config})
         if not serializer.is_valid():
             errores.append({"fila": numero, "datos": datos,
