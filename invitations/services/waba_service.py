@@ -561,11 +561,84 @@ CUERPO_CONFIRMACION_ASISTE_V1 = (CUERPO_CONFIRMACION_ASISTE.replace("🎟️ Pas
 CAMPOS_CONFIRMACION_ASISTE_V1 = ("quinceanera", "saludo", "quinceanera", "nombre", "edad", "alergias", "mensaje")
 CUERPO_CONFIRMACION_NO_ASISTE_V1 = CUERPO_CONFIRMACION_NO_ASISTE.replace("🎟️ Pases extra: —\n", "")
 
+# Diseño con nombre y apellidos separados (pedido del dueño): sin Respuesta, Edad ni Mensaje para la quinceañera.
+# El aviso de pases es una variable ({{8}} = `cierre`): con pases extra dice cuántos, sin ellos que es personal
+# (el texto fijo AVISO_PASES_WHATSAPP contradecía "Pases extra: 2").
+CUERPO_CONFIRMACION_ASISTE_NOMBRES = (
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos tu asistencia a los XV de {{3}}. ¡Te esperamos!\n"
+    "👑🌸\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "👤 Apellidos: {{5}}\n"
+    "🎟️ Pases extra: {{6}}\n"
+    "🍽️ Alergias o restricciones: {{7}}\n\n"
+    "{{8}}\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
+)
+CAMPOS_CONFIRMACION_ASISTE_NOMBRES = ("quinceanera", "saludo", "quinceanera", "nombres", "apellidos", "pases_extra",
+                                      "alergias", "cierre")
+CUERPO_CONFIRMACION_NO_ASISTE_NOMBRES = (
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos que no podrás asistir a los XV de {{3}}. ¡Gracias por avisarnos!\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "👤 Apellidos: {{5}}\n"
+    "🎟️ Pases extra: —\n"
+    "🍽️ Alergias o restricciones: —\n\n"
+    "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
+)
+CAMPOS_CONFIRMACION_NO_ASISTE_NOMBRES = ("quinceanera", "saludo", "quinceanera", "nombres", "apellidos")
+
+# Diseño "resumen" (ejemplo del dueño, 2026-12-07): Nombre completo, Respuesta, Edad y Pases extra (0 a n); sin
+# alergias ni mensaje. El aviso final es variable ({{7}} = `cierre`) para no contradecir "Pases extra: 2".
+CUERPO_CONFIRMACION_ASISTE_RESUMEN = (
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos tu asistencia a los XV de {{3}}. ¡Te esperamos!\n"
+    "👑🌸\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "📝 Respuesta: Asistiré\n"
+    "🎂 Edad: {{5}}\n"
+    "🎟️ Pases extra: {{6}}\n\n"
+    "{{7}}\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{8}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+CAMPOS_CONFIRMACION_ASISTE_RESUMEN = ("quinceanera", "saludo", "quinceanera", "nombre_completo", "edad",
+                                      "pases_extra", "cierre", "enlace")
+CUERPO_CONFIRMACION_NO_ASISTE_RESUMEN = (
+    "👑 XV de {{1}} — Confirmación 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Registramos que no podrás asistir a los XV de {{3}}. ¡Gracias por avisarnos!\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "📝 Respuesta: No podré asistir\n\n"
+    "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
+    "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{5}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+# Sin líneas de edad ni de pases extra: solo van en la de "asistiré" (pedido del dueño, 2026-12-07). Las dos llevan el enlace
+# escrito (…/i/<token>/confirmar) por si el botón no funciona.
+CAMPOS_CONFIRMACION_NO_ASISTE_RESUMEN = ("quinceanera", "saludo", "quinceanera", "nombre_completo", "enlace")
+
 # Plantilla de "asistiré" (la que se activa en `ConfiguracionWABA.plantilla_confirmacion`) → su hermana de "no"
-PAREJAS_CONFIRMACION = {"confirmacion_si_pases_xv": "confirmacion_no_pases_xv",
+PAREJAS_CONFIRMACION = {"confirmacion_si_enlace_xv": "confirmacion_no_enlace_xv",
+                        "confirmacion_si_nombres_xv": "confirmacion_no_nombres_xv",
+                        "confirmacion_si_pases_xv": "confirmacion_no_pases_xv",
                         "confirmacion_si_xv": "confirmacion_no_xv"}
 # Cuerpo y campos ({{1}}, {{2}}, … en orden) de cada plantilla de confirmación aprobada
 DISENOS_CONFIRMACION = {
+    "confirmacion_si_enlace_xv": (CUERPO_CONFIRMACION_ASISTE_RESUMEN, CAMPOS_CONFIRMACION_ASISTE_RESUMEN),
+    "confirmacion_no_enlace_xv": (CUERPO_CONFIRMACION_NO_ASISTE_RESUMEN, CAMPOS_CONFIRMACION_NO_ASISTE_RESUMEN),
+    "confirmacion_si_nombres_xv": (CUERPO_CONFIRMACION_ASISTE_NOMBRES, CAMPOS_CONFIRMACION_ASISTE_NOMBRES),
+    "confirmacion_no_nombres_xv": (CUERPO_CONFIRMACION_NO_ASISTE_NOMBRES, CAMPOS_CONFIRMACION_NO_ASISTE_NOMBRES),
     "confirmacion_si_pases_xv": (CUERPO_CONFIRMACION_ASISTE, CAMPOS_CONFIRMACION_ASISTE),
     "confirmacion_no_pases_xv": (CUERPO_CONFIRMACION_NO_ASISTE, CAMPOS_CONFIRMACION_NO_ASISTE),
     "confirmacion_si_xv": (CUERPO_CONFIRMACION_ASISTE_V1, CAMPOS_CONFIRMACION_ASISTE_V1),
@@ -592,11 +665,17 @@ def _rellenar(cuerpo: str, valores) -> str:
     return cuerpo
 
 
-def texto_confirmacion_whatsapp(resumen: dict, enlace: str = "") -> str:
-    """El texto de la plantilla que corresponde a la respuesta, con los valores puestos (API de Prime Code)."""
-    cuerpo, campos = cuerpo_confirmacion(_asiste(resumen))
+def texto_confirmacion_whatsapp(resumen: dict, enlace: str = "", plantilla: str = "") -> str:
+    """
+    El texto de la plantilla que corresponde a la respuesta, con los valores puestos (API de Prime Code).
+    `plantilla` (la de "asistiré" de una pareja) elige el diseño; sin ella, el diseño de CUERPO_CONFIRMACION_*.
+    """
+    if plantilla in PAREJAS_CONFIRMACION:
+        cuerpo, campos = DISENOS_CONFIRMACION[plantilla if _asiste(resumen) else PAREJAS_CONFIRMACION[plantilla]]
+    else:
+        cuerpo, campos = cuerpo_confirmacion(_asiste(resumen))
     texto = _rellenar(cuerpo, [resumen.get(c) for c in campos])
-    if enlace:
+    if enlace and "Si el botón no funciona" not in cuerpo:  # los diseños con el enlace escrito ya lo traen
         texto = texto.replace("con el botón de abajo.", f"aquí:\n{enlace}")
     return f"{texto}\n\n_{PIE_WHATSAPP}_"
 

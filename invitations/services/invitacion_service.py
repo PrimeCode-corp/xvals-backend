@@ -578,19 +578,28 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
 SIN_DATO = "—"
 
 
+def pases_extra(invitado: Invitado) -> int:
+    """
+    Acompañantes que se le comunican al invitado en la confirmación (correo y WhatsApp):
+    `pases_asignados` ya son los pases extra (el panel los registra así; el del titular va aparte).
+    """
+    return invitado.pases_asignados or 0
+
+
 def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     """
     Datos que el invitado registró, listos para la confirmación por correo (`datos`) y por WhatsApp
     (parámetros de la plantilla `confirmacion_xv`). Ningún valor queda vacío (Meta no acepta parámetros vacíos).
     """
     evento = invitado.evento
+    config = configuracion_panel()
     quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
     asiste = respuesta.asistencia == Asistencia.SI
     if asiste:
         mensaje_principal = f"Registramos tu asistencia a los XV de {quinceanera}. ¡Te esperamos!"
-        extra = invitado.pases_asignados or 0
+        extra = pases_extra(invitado)
         cierre = AVISO_SIN_PASES_EXTRA if not extra else (
-            f"Tu invitación incluye tu pase y {extra} pase(s) adicional(es) para tus acompañantes."
+            f"Tu invitación incluye tu pase y {extra} {'pase extra' if extra == 1 else 'pases extra'}."
         )
     else:
         mensaje_principal = f"Registramos que no podrás asistir a los XV de {quinceanera}. ¡Gracias por avisarnos!"
@@ -605,7 +614,12 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "saludo": nombre_saludo(invitado),
         "mensaje_principal": mensaje_principal,
         "nombre": nombre_saludo(invitado),  # solo nombre y apellido: "Jhosep Gómez"
-        "pases_extra": str(max((invitado.pases_asignados or 1) - 1, 0)) if asiste else SIN_DATO,
+        # Nombres y apellidos (sin el materno si está inactivo): "Raul Quispe Sánchez"
+        "nombre_completo": config.nombre_visible(invitado) or nombre_saludo(invitado),
+        "nombres": invitado.nombres or SIN_DATO,
+        "apellidos": " ".join(p for p in (invitado.ap_paterno, invitado.ap_materno if config.activo("ap_materno") else "")
+                              if p) or SIN_DATO,
+        "pases_extra": str(pases_extra(invitado)) if asiste else SIN_DATO,
         "respuesta": "Asistiré" if asiste else "No podré asistir",
         "edad": f"{respuesta.edad} años" if asiste and respuesta.edad else SIN_DATO,
         "alergias": (respuesta.alergias or "Ninguna") if asiste else SIN_DATO,
@@ -616,7 +630,6 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     }
     # Alergias / palabras desactivadas en el panel: fuera del correo. La plantilla de WhatsApp de Meta tiene
     # esas líneas fijas (sin condicionales), así que ahí salen con "—" (SIN_DATO).
-    config = configuracion_panel()
     if not config.respuesta_activo("alergias"):
         resumen["alergias"] = SIN_DATO
     if not config.respuesta_activo("mensaje"):

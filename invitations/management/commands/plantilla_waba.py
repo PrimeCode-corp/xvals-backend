@@ -16,6 +16,11 @@ Diseño actual (el del cliente: 👑 ✨). La confirmación son dos plantillas h
     python manage.py plantilla_waba activar --nombre invitacion_xv_corona --formato corona
     python manage.py plantilla_waba activar --nombre confirmacion_si_pases_xv --formato confirmacion_asiste  # exige las dos aprobadas
 
+Confirmación con Nombre y Apellidos separados (sin Respuesta, Edad ni Mensaje):
+    python manage.py plantilla_waba crear --nombre confirmacion_si_nombres_xv --formato confirmacion_asiste --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre confirmacion_no_nombres_xv --formato confirmacion_no_asiste --categoria UTILITY
+    python manage.py plantilla_waba activar --nombre confirmacion_si_nombres_xv --formato confirmacion_asiste
+
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
 el código de verificación.
@@ -38,6 +43,7 @@ from invitations.services.waba_service import (
     CUERPO_CONFIRMACION_ASISTE,
     CUERPO_CONFIRMACION_NO_ASISTE,
     CUERPO_INVITACION_CORONA,
+    DISENOS_CONFIRMACION,
     PAREJAS_CONFIRMACION,
     PIE_WHATSAPP,
 )
@@ -138,10 +144,27 @@ EJEMPLOS_CONFIRMACION = {
 }
 
 
+# Valores de ejemplo por campo del resumen, para los diseños de DISENOS_CONFIRMACION
+EJEMPLO_RESUMEN = {
+    "quinceanera": "Amanda Claribel", "saludo": "Raul Quispe", "nombre": "Raul Quispe", "nombres": "Raul",
+    "apellidos": "Quispe Mamani", "nombre_completo": "Raul Quispe Mamani", "pases_extra": "2", "edad": "23 años",
+    "alergias": "Mariscos", "mensaje": "¡Felices quince, Amanda!",
+    "cierre": "Tu invitación incluye tu pase y 2 pases extra.",
+    "enlace": f"https://www.xvals.net/i/{TOKEN_EJEMPLO}/confirmar",
+}
+
+
 def definicion_confirmacion_diseno(nombre: str, categoria: str, formato: str) -> dict:
-    """Confirmación con el diseño actual: confirmacion_asiste o confirmacion_no_asiste. Sin imagen."""
+    """
+    Confirmación de "asistiré" o "no podré asistir" (formato confirmacion_asiste / confirmacion_no_asiste). Sin imagen.
+    Si el nombre está en DISENOS_CONFIRMACION usa ese cuerpo y sus campos; si no, el diseño actual.
+    """
     base = base_invitacion()
-    cuerpo, ejemplo = EJEMPLOS_CONFIRMACION[formato]
+    if nombre in DISENOS_CONFIRMACION:
+        cuerpo, campos = DISENOS_CONFIRMACION[nombre]
+        ejemplo = [EJEMPLO_RESUMEN[c] for c in campos]
+    else:
+        cuerpo, ejemplo = EJEMPLOS_CONFIRMACION[formato]
     return {
         "name": nombre,
         "language": IDIOMA,
