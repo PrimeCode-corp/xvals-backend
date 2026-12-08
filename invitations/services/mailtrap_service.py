@@ -1,5 +1,5 @@
 """
-Composición de los correos de invitación y de confirmación (plantillas `emails/…`, registro en `Envio`).
+Composición de los correos de invitación, de confirmación y de avisos (plantillas `emails/…`, registro en `Envio`).
 El transporte (credenciales y llamada a Mailtrap) está en `messaging/services/correo_transporte.py`.
 """
 from django.conf import settings
@@ -92,6 +92,27 @@ def construir_contenido_confirmacion(invitado, resumen: dict) -> dict:
         "html": render_to_string("emails/confirmacion.html", contexto),
         "text": render_to_string("emails/confirmacion.txt", contexto),
     }
+
+
+def _construir_aviso(plantilla: str, asunto: str, resumen: dict) -> dict:
+    nombre_px, nombre_px_movil = tamano_nombre(resumen["quinceanera"])
+    contexto = {**resumen, "nombre_quinceanera": resumen["quinceanera"], "nombre_px": nombre_px,
+                "nombre_px_movil": nombre_px_movil}
+    return {
+        "subject": f"{asunto} — XV de {resumen['quinceanera']}",
+        "html": render_to_string(f"emails/{plantilla}.html", contexto),
+        "text": render_to_string(f"emails/{plantilla}.txt", contexto),
+    }
+
+
+def construir_contenido_invitacion_cancelada(resumen: dict) -> dict:
+    """Aviso "invitación cancelada" (`avisos_service.resumen_aviso`). Sin ningún enlace (pedido del dueño)."""
+    return _construir_aviso("invitacion_cancelada", "Invitación cancelada", resumen)
+
+
+def construir_contenido_datos_actualizados(resumen: dict) -> dict:
+    """Aviso "datos actualizados" (`avisos_service.resumen_aviso`), con los datos y el enlace."""
+    return _construir_aviso("datos_actualizados", "Datos actualizados", resumen)
 
 
 def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:

@@ -18,9 +18,12 @@ from invitations.services.waba_service import enviar_invitacion_waba, enviar_men
 
 def _bloqueo_de_envio(invitado):
     """
-    409 si la invitación está bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
+    409 si la invitación está cancelada o anulada, o bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
     invitaciones hasta que los complete (sí "Pedir datos faltantes"). Sin `Envio`. None si se puede enviar.
     """
+    if not invitado.activa or invitado.estado == EstadoInvitado.CANCELADO:
+        return Response({"motivo": "cancelado", "error": "La invitación está cancelada: reactívala para enviarla."},
+                        status=status.HTTP_409_CONFLICT)
     faltantes = ConfiguracionPanel.actual().datos_faltantes_panel(invitado)
     if not faltantes:
         return None
@@ -85,6 +88,7 @@ class EnviarMasivoWABAView(APIView):
             "fallidos": fallidos_count,
             "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
             "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
+            "omitidos_cancelados": filtros["omitidos_cancelados"],
             "filtros": filtros,
             "detalles": resultados
         }, status=status.HTTP_200_OK)
@@ -134,6 +138,7 @@ class EnviarMasivoCorreoView(APIView):
             "fallidos": len(resultados) - enviados_count,
             "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
             "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
+            "omitidos_cancelados": filtros["omitidos_cancelados"],
             "filtros": filtros,
             "detalles": resultados,
         }, status=status.HTTP_200_OK)
@@ -203,7 +208,8 @@ class SimularRespuestaInvitadoView(APIView):
 
         # Si el mensaje contiene confirmación explícita, actualizar estado
         txt_lower = texto.lower()
-        if any(w in txt_lower for w in ["confirmo", "asistire", "asistiré", "si voy", "sí voy"]):
+        if (invitado.estado != EstadoInvitado.CANCELADO
+                and any(w in txt_lower for w in ["confirmo", "asistire", "asistiré", "si voy", "sí voy"])):
             invitado.estado = EstadoInvitado.CONFIRMADO
             if invitado.pases_confirmados == 0:
                 invitado.pases_confirmados = invitado.pases_totales

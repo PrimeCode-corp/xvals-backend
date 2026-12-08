@@ -1797,6 +1797,18 @@
     "unique": false
    },
    {
+    "columna": "estado_antes_de_cancelar",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 12,
+    "nombre": "estado_antes_de_cancelar",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "auto_now": false,
     "auto_now_add": false,
     "columna": "vence",

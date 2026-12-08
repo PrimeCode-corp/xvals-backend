@@ -3,6 +3,7 @@ Utilidades sin dominio que usan varias apps.
 
 - `enmascarar_correo`, `enmascarar_telefono`: los usan la invitación pública y el login / Mi cuenta / usuarios del
   panel.
+- `enmascarar_documento`: los avisos al invitado.
 - `normalizar_telefono_e164`: la usan serializers, importación y WhatsApp.
 """
 
@@ -22,6 +23,15 @@ def enmascarar_telefono(telefono: str):
     if len(digitos) < 3:
         return None
     return f"*** *** {digitos[-3:]}"
+
+
+def enmascarar_documento(documento: str):
+    """'45678912' → '4567****' (visible solo la primera mitad)."""
+    documento = (documento or "").strip()
+    if not documento:
+        return None
+    visibles = len(documento) // 2
+    return documento[:visibles] + "*" * (len(documento) - visibles)
 
 
 def normalizar_telefono_e164(telefono: str, codigo_pais_defecto: str = "51") -> str:

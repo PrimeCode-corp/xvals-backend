@@ -726,3 +726,50 @@ def enviar_confirmacion_waba(invitado, resumen: dict | None = None, config=None)
     if not resultado.get("success"):
         logger.info("Meta rechazó la confirmación (%s, %s)", plantilla, resultado.get("error"))
     return resultado
+
+
+# Avisos del panel al invitado (aprobados en Meta, UTILITY, idioma es; cuerpos leídos de Meta el 2026-12-08). Se usan
+# por nombre, sin `plantilla_waba activar`. El idioma es el de estas plantillas, no el `language_code` de la invitación.
+IDIOMA_AVISOS = "es"
+PLANTILLA_INVITACION_CANCELADA = "invitacion_cancelada_xv"
+PLANTILLA_DATOS_ACTUALIZADOS = "datos_actualizados_xv"
+
+# Sin botón y sin ningún enlace (pedido del dueño)
+CUERPO_INVITACION_CANCELADA = (
+    "👑 XV de {{1}} — Invitación cancelada 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Te informamos que tu invitación a los XV de {{3}} ha sido cancelada.\n\n"
+    "Si crees que se trata de un error, comunícate con los organizadores.\n\n"
+    "_Gracias por tu comprensión._"
+)
+CAMPOS_INVITACION_CANCELADA = ("quinceanera", "saludo", "quinceanera")
+
+CUERPO_DATOS_ACTUALIZADOS = (
+    "👑 XV de {{1}} — Datos actualizados 👑\n\n"
+    "Hola, {{2}} ✨\n\n"
+    "Actualizamos los datos de tu invitación a los XV de {{3}}. 👑🌸\n\n"
+    "*Tus datos registrados*\n"
+    "👤 Nombre: {{4}}\n"
+    "🪪 DNI: {{5}}\n"
+    "📱 Celular: {{6}}\n"
+    "✉️ Correo: {{7}}\n"
+    "🎟️ Pases extra: {{8}}\n\n"
+    "Si algún dato no es correcto, revísalo en tu invitación con el botón de abajo.\n\n"
+    "Si el botón no funciona, abre este enlace:\n{{9}}\n\n"
+    "_Este enlace es personal: por favor, no lo compartas._"
+)
+CAMPOS_DATOS_ACTUALIZADOS = ("quinceanera", "saludo", "quinceanera", "nombre_completo", "dni", "celular", "correo",
+                             "pases_extra", "enlace")
+
+
+def enviar_invitacion_cancelada_waba(invitado, resumen: dict, config=None) -> dict:
+    """Avisa por Meta que la invitación fue cancelada (`avisos_service.resumen_aviso`). Solo cuerpo; sin `Envio`."""
+    components = [{"type": "body", "parameters": [
+        {"type": "text", "text": _param(resumen.get(c))} for c in CAMPOS_INVITACION_CANCELADA]}]
+    return _enviar_plantilla(invitado.telefono, PLANTILLA_INVITACION_CANCELADA, components, config, idioma=IDIOMA_AVISOS)
+
+
+def enviar_datos_actualizados_waba(invitado, resumen: dict, config=None) -> dict:
+    """Avisa por Meta que sus datos cambiaron (`avisos_service.resumen_aviso`), con el botón a su invitación; sin `Envio`."""
+    components = componentes_confirmacion(invitado, resumen, CAMPOS_DATOS_ACTUALIZADOS, resumen["sufijo"])
+    return _enviar_plantilla(invitado.telefono, PLANTILLA_DATOS_ACTUALIZADOS, components, config, idioma=IDIOMA_AVISOS)

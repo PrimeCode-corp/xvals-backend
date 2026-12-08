@@ -10,6 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from api.models import Invitado, Pase, EstadoInvitado, Tutor
+from invitations.services.respuestas_service import MENSAJE_CANCELADO, RespuestasError
 
 
 def calcular_edad(fecha_nacimiento, hoy=None):
@@ -26,9 +27,11 @@ def registrar_respuesta_invitado(invitado: Invitado, datos: dict) -> Invitado:
     """
     Guarda la respuesta (confirmado / rechazado) y sincroniza los pases:
     el titular ocupa el pase 1 y los acompañantes los pases 2..N.
-    Nunca se confirman más pases que el del titular + los extra (`pases_totales`).
+    Nunca se confirman más pases que el del titular + los extra (`pases_totales`). 409 si está cancelado.
     """
     invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+    if invitado.estado == EstadoInvitado.CANCELADO:
+        raise RespuestasError(409, {"motivo": "cancelado", "error": MENSAJE_CANCELADO})
     ahora = timezone.now()
 
     invitado.estado = datos["estado"]
