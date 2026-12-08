@@ -221,9 +221,9 @@ def _destino(invitado: Invitado, canal: str) -> str:
     return contacto_invitado(invitado, canal)
 
 
-def _enviar_codigo(invitado: Invitado, canal: str, codigo: str, expira) -> dict:
+def _enviar_codigo(invitado: Invitado, canal: str, codigo: str) -> dict:
     if canal == Canal.WHATSAPP:
-        return enviar_codigo_otp_waba(invitado, codigo, expira)
+        return enviar_codigo_otp_waba(invitado, codigo)
     contexto = {
         "codigo": codigo,
         "minutos": max(1, _cfg("OTP_VALIDEZ_SEGUNDOS", 300) // 60),
@@ -288,7 +288,7 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
             expira=ahora + timedelta(seconds=validez),
         )
 
-    resultado = _enviar_codigo(invitado, canal, codigo, registro.expira)
+    resultado = _enviar_codigo(invitado, canal, codigo)
     if not resultado.get("success"):
         # Nunca se registra el código en los logs
         logger.warning("No se pudo enviar el OTP (invitado %s, %s): %s", invitado.pk, canal, resultado.get("error"))
