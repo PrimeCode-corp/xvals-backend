@@ -428,7 +428,7 @@ class OtpPorCanalYPasesExtraTests(TestCase):
                 self.assertIn("error", res.data)
 
     def test_whatsapp_falla_502_y_correo_enseguida(self, mock_otp, *_):
-        mock_otp.return_value = {"success": False, "error": "Prime Code caído"}
+        mock_otp.return_value = {"success": False, "error": "Meta caído"}
         self.assertEqual(self.pedir("whatsapp").status_code, 502)
         self.assertEqual(self.pedir("correo").status_code, 200)
         # El envío fallido sigue contando para la espera de su propio canal

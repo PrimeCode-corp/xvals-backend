@@ -1,8 +1,10 @@
 """
 Transporte de WhatsApp: credenciales y llamadas a los proveedores, sin conocer invitados, envíos ni chat.
 
-- Meta WhatsApp Cloud API (`ConfiguracionWABA`): prueba de credenciales y envío de una plantilla aprobada.
-- API de WhatsApp de Prime Code (`WHATSAPP_API_*`): mensaje de texto libre (OTP).
+- Meta WhatsApp Cloud API (`ConfiguracionWABA`): prueba de credenciales y envío de una plantilla aprobada
+  (invitación, confirmación y código OTP).
+- API de WhatsApp de Prime Code (`WHATSAPP_API_*`): mensaje de texto libre. Sin uso desde que el OTP va por la
+  plantilla de autenticación de Meta (`waba_service.enviar_codigo_otp_waba`).
 
 La composición (plantillas, textos, `Envio`, `MensajeChat`) está en `invitations/services/waba_service.py`.
 """
@@ -65,10 +67,12 @@ def test_waba_credentials(phone_number_id: str, access_token: str) -> dict:
         }
 
 
-def _enviar_plantilla(telefono: str, plantilla: str, components: list, config=None) -> dict:
+def _enviar_plantilla(telefono: str, plantilla: str, components: list, config=None, idioma: str = "") -> dict:
     """
     Envía una plantilla aprobada a un número sin registrar `Envio` (OTP y confirmaciones
     no son invitaciones: no deben contar como "ya enviado" en el panel).
+    `idioma` es el de la plantilla en Meta cuando no es el de la invitación (`config.language_code`):
+    Meta responde 132001 si el idioma no coincide con el que se aprobó.
     Devuelve {"success", "wamid"} o {"success": False, "error", "code"}.
     """
     config = config or ConfiguracionWABA.objects.first()
@@ -86,7 +90,7 @@ def _enviar_plantilla(telefono: str, plantilla: str, components: list, config=No
         "type": "template",
         "template": {
             "name": plantilla,
-            "language": {"code": (config.language_code or "es").strip()},
+            "language": {"code": (idioma or config.language_code or "es").strip()},
             "components": components,
         },
     }
