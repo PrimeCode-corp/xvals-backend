@@ -1,18 +1,17 @@
 """
 Composición de los mensajes de WhatsApp: invitación (registra `Envio`), chat directo (`MensajeChat`), OTP y
-confirmación de respuesta. El transporte (credenciales y llamadas a Meta / Prime Code) está en
+confirmación de respuesta, todos por la API oficial de Meta. El transporte (credenciales y llamadas a Meta) está en
 `messaging/services/whatsapp_transporte.py`; `enviar_invitacion_waba` y `enviar_mensaje_texto_directo` todavía hacen
 su propio `requests.post` a Meta.
 """
 import logging
-from zoneinfo import ZoneInfo
 
 import requests
 from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
 from invitations.services.enlaces import enlace_invitacion
-from messaging.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla, enviar_texto_whatsapp
+from messaging.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla
 from common.services.utilidades import normalizar_telefono_e164
 
 logger = logging.getLogger(__name__)
@@ -467,29 +466,37 @@ def enviar_mensaje_texto_directo(invitado, texto: str, config=None) -> dict:
         }
 
 
-def enviar_codigo_otp_waba(invitado, codigo: str, expira) -> dict:
+# Plantilla de autenticación del código OTP, creada en WhatsApp Manager (no con `plantilla_waba`). Estructura
+# leída de Meta el 2026-12-07 (`GET {waba_id}/message_templates?name=codigo_verificacion`): AUTHENTICATION,
+# idioma es_PE, vigencia del mensaje 600 s.
+#   BODY    "Tu código de verificación es *{{1}}*. Por tu seguridad, no lo compartas."   {{1}} = código
+#   BUTTONS URL "Copiar código" → https://www.whatsapp.com/otp/code/?otp_type=COPY_CODE&code=otp{{1}}   {{1}} = código
+PLANTILLA_OTP_DEFECTO = "codigo_verificacion"
+IDIOMA_OTP_DEFECTO = "es_PE"
+
+
+def componentes_otp(codigo: str) -> list:
+    """Componentes de la plantilla de autenticación: el código va en el cuerpo y en el botón "Copiar código"."""
+    return [
+        {"type": "body", "parameters": [{"type": "text", "text": codigo}]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": codigo}]},
+    ]
+
+
+def enviar_codigo_otp_waba(invitado, codigo: str, config=None) -> dict:
     """
-    Envía el código OTP por WhatsApp con la API de Prime Code (`enviar_texto_whatsapp`).
-    `expira` es el vencimiento del código (para mostrar minutos y hora en Lima).
+    Envía el código OTP por WhatsApp con la API oficial de Meta: plantilla de autenticación
+    `ConfiguracionWABA.plantilla_otp` (`codigo_verificacion`) en el idioma `WABA_OTP_IDIOMA` (es_PE; no es el
+    `language_code` de la invitación). No usa la API de Prime Code ni registra `Envio`.
     Devuelve {"success", "wamid"} o {"success": False, "error", "code"}. El código nunca se registra en logs.
     """
-    minutos = max(1, round((expira - timezone.now()).total_seconds() / 60))
-    hora = timezone.localtime(expira, ZoneInfo("America/Lima")).strftime("%H:%M")
-    app = getattr(settings, "WHATSAPP_OTP_APP", "") or "XVals"
-    texto = "\n".join([
-        "🔐 *Código de verificación*",
-        "",
-        f"Hola, tu código para ingresar a *{app}* es:",
-        "",
-        f"*{codigo}*",
-        "",
-        f"⏳ Vence en *{minutos} minutos* (a las {hora}).",
-        "",
-        "🚫 No compartas este código con nadie. Nuestro equipo nunca te lo va a pedir.",
-        "",
-        "_Si no solicitaste este código, ignora este mensaje._",
-    ])
-    return enviar_texto_whatsapp(invitado.telefono, texto)
+    config = config or ConfiguracionWABA.objects.first()
+    plantilla = ((config.plantilla_otp if config else "") or "").strip() or PLANTILLA_OTP_DEFECTO
+    idioma = (getattr(settings, "WABA_OTP_IDIOMA", "") or "").strip() or IDIOMA_OTP_DEFECTO
+    resultado = _enviar_plantilla(invitado.telefono, plantilla, componentes_otp(codigo), config, idioma=idioma)
+    if not resultado.get("success"):
+        logger.info("Meta rechazó el OTP (%s, %s, %s)", plantilla, idioma, resultado.get("code"))
+    return resultado
 
 
 # Plantilla de confirmación de respuesta (la crea `plantilla_waba crear --formato confirmacion`).

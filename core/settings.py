@@ -289,7 +289,11 @@ OTP_MAX_INTENTOS = 5                  # intentos fallidos antes de bloquear el c
 # Pasado ese tiempo, /api/respuestas/ responde 401 "Tu código OTP ya venció" y hay que pedir otro.
 PERMISO_INVITACION_SEGUNDOS = int(os.getenv('PERMISO_INVITACION_MINUTOS', '30')) * 60
 
-# WhatsApp (API de Prime Code) para el envío del código OTP. Ver WHATSAPP-OTP.md
+# Idioma con el que se aprobó en Meta la plantilla de autenticación del OTP (`ConfiguracionWABA.plantilla_otp`,
+# `codigo_verificacion`). No es el `language_code` de la invitación; si no coincide, Meta responde 132001.
+WABA_OTP_IDIOMA = os.getenv('WABA_OTP_IDIOMA', 'es_PE')
+
+# WhatsApp (API de Prime Code): mensaje de texto libre. Sin uso desde que el OTP va por la plantilla de Meta.
 WHATSAPP_API_URL = os.getenv('WHATSAPP_API_URL', 'https://api-whatsapp.prime-code.net')
 WHATSAPP_API_KEY = os.getenv('WHATSAPP_API_KEY', '')
 WHATSAPP_INSTANCE = os.getenv('WHATSAPP_INSTANCE', '')

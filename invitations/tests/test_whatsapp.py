@@ -1,48 +1,86 @@
-"""Tests de WhatsApp: OTP por Prime Code, plantillas de invitación (completa, breve, oficial, corona) y
+"""Tests de WhatsApp: OTP por la plantilla de autenticación de Meta, plantillas de invitación (completa, breve, oficial, corona) y
 de confirmación."""
-from datetime import date, timedelta
+from datetime import date
 from unittest.mock import patch, MagicMock
 
 from django.test import TestCase, override_settings
-from django.utils import timezone
 
 from api.models import Evento, Invitado, Canal, RespuestaInvitado
 from invitations.services import invitacion_service
 
 
 @override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
-                   WHATSAPP_INSTANCE="inst123", WHATSAPP_OTP_APP="XVals")
+                   WHATSAPP_INSTANCE="inst123")
 class WhatsAppOtpTests(TestCase):
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_envia_por_api_prime_code(self, mock_post):
-        import json as _json
-        from invitations.services.waba_service import enviar_codigo_otp_waba
-        mock_post.return_value = MagicMock(status_code=201, json=lambda: {"key": {"id": "ABC"}, "status": "PENDING"})
-        inv = Invitado(nombres="Ana", telefono="+51901981127")
-        res = enviar_codigo_otp_waba(inv, "735581", timezone.now() + timedelta(minutes=5))
+    """El OTP va por la API oficial de Meta con la plantilla de autenticación `codigo_verificacion` (es_PE)."""
 
-        self.assertEqual(res, {"success": True, "wamid": "ABC"})
-        self.assertEqual(mock_post.call_args.args[0], "https://api-whatsapp.test/message/sendText/inst123")
-        self.assertEqual(mock_post.call_args.kwargs["headers"]["apiKey"], "clave")
-        body = _json.loads(mock_post.call_args.kwargs["data"].decode("utf-8"))
-        self.assertEqual(body["number"], "51901981127")
-        self.assertIn("*735581*", body["text"])
-        self.assertIn("Vence en *5 minutos*", body["text"])
-        self.assertIn("*XVals*", body["text"])
+    def _config(self, **campos):
+        from api.models import ConfiguracionWABA
+        # language_code es el de la invitación: el OTP no lo usa
+        return ConfiguracionWABA.objects.create(phone_number_id="222", access_token="tok", language_code="es", **campos)
 
     @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_error_de_la_api(self, mock_post):
+    def test_envia_la_plantilla_de_autenticacion_de_meta(self, mock_post):
         from invitations.services.waba_service import enviar_codigo_otp_waba
+        self._config()
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.OTP"}]})
+        res = enviar_codigo_otp_waba(Invitado(nombres="Ana", telefono="901981127"), "735581")
+
+        self.assertEqual(res, {"success": True, "wamid": "wamid.OTP"})
+        self.assertEqual(mock_post.call_count, 1)  # nunca por Prime Code
+        self.assertEqual(mock_post.call_args.args[0], "https://graph.facebook.com/v21.0/222/messages")
+        self.assertEqual(mock_post.call_args.kwargs["headers"]["Authorization"], "Bearer tok")
+        cuerpo = mock_post.call_args.kwargs["json"]
+        self.assertEqual((cuerpo["to"], cuerpo["type"]), ("+51901981127", "template"))
+        plantilla = cuerpo["template"]
+        self.assertEqual((plantilla["name"], plantilla["language"]["code"]), ("codigo_verificacion", "es_PE"))
+        # Estructura aprobada en Meta: {{1}} del cuerpo y {{1}} del botón "Copiar código" = el código
+        self.assertEqual(plantilla["components"], [
+            {"type": "body", "parameters": [{"type": "text", "text": "735581"}]},
+            {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": "735581"}]},
+        ])
+
+    @override_settings(WABA_OTP_IDIOMA="es")
+    @patch("messaging.services.whatsapp_transporte.requests.post")
+    def test_plantilla_e_idioma_configurables(self, mock_post):
+        from invitations.services.waba_service import enviar_codigo_otp_waba
+        self._config(plantilla_otp="otro_codigo")
+        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
+        enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "000123")
+        plantilla = mock_post.call_args.kwargs["json"]["template"]
+        self.assertEqual((plantilla["name"], plantilla["language"]["code"]), ("otro_codigo", "es"))
+        self.assertEqual(plantilla["components"][0]["parameters"][0]["text"], "000123")  # conserva los ceros
+
+    @patch("messaging.services.whatsapp_transporte.requests.post")
+    def test_error_de_meta_no_registra_el_codigo(self, mock_post):
+        from invitations.services.waba_service import enviar_codigo_otp_waba
+        self._config()
         mock_post.return_value = MagicMock(
-            status_code=400, json=lambda: {"status": 400, "error": "Bad Request", "response": {"message": ["no existe"]}})
-        res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now() + timedelta(minutes=5))
-        self.assertEqual((res["success"], res["code"], res["error"]), (False, "400", "no existe"))
+            status_code=404, json=lambda: {"error": {"message": "Template name does not exist", "code": 132001}})
+        with self.assertLogs("invitations.services.waba_service", level="INFO") as logs:
+            res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "735581")
+        self.assertEqual((res["success"], res["code"]), (False, "132001"))
+        self.assertEqual(mock_post.call_count, 1)  # sin reintento por Prime Code
+        self.assertNotIn("735581", " ".join(logs.output))
 
-    @override_settings(WHATSAPP_API_KEY="")
-    def test_sin_configurar(self):
+    def test_sin_credenciales_de_meta(self):
         from invitations.services.waba_service import enviar_codigo_otp_waba
-        res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1", timezone.now())
+        res = enviar_codigo_otp_waba(Invitado(telefono="+51901981127"), "1")
         self.assertEqual(res["code"], "CONFIG_MISSING")
+
+    def test_sin_telefono_valido(self):
+        from invitations.services.waba_service import enviar_codigo_otp_waba
+        self._config()
+        res = enviar_codigo_otp_waba(Invitado(telefono=""), "1")
+        self.assertEqual(res["code"], "INVALID_PHONE")
+
+    @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
+    def test_solicitar_otp_por_whatsapp_usa_esa_funcion(self, mock_otp):
+        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", telefono="+51901981127")
+        invitacion_service.solicitar_otp(inv, Canal.WHATSAPP)
+        invitado, codigo = mock_otp.call_args.args
+        self.assertEqual(invitado.pk, inv.pk)
+        self.assertRegex(codigo, r"^\d{6}$")
 
 
 @override_settings(INVITACION_BASE_URL="https://xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
