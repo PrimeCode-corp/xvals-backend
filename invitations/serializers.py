@@ -344,6 +344,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         config = config_de(self)
+        # Un cancelado solo se reactiva con `POST …/reactivar/`: al editarlo, su estado no cambia
+        if self.instance is not None and self.instance.estado == EstadoInvitado.CANCELADO:
+            attrs.pop('estado', None)
+            attrs.pop('activa', None)
         # Compatibilidad: nombre_completo → partes; dni → documento
         completo = attrs.pop('nombre_completo', None)
         if completo is not None and not attrs.get('nombres'):

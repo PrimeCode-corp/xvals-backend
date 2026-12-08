@@ -279,14 +279,15 @@ class ConfiguracionPanel(models.Model):
         return [c for c in self.obligatorios() if self._vacio(invitado, c)]
 
     # Aviso "Faltan datos" del PANEL (y bloqueo, incompletos, conteos, "pedir datos"), una sola definición:
-    # - quien no asistirá y quien aún no responde (pendiente: todo lo vacío se le pide al confirmar): nunca;
+    # - quien no asistirá, el cancelado y quien aún no responde (pendiente: todo lo vacío se le pide al confirmar): nunca;
     # - confirmado: cualquier obligatorio vacío (p. ej. un dato que se volvió obligatorio después).
     # La invitación pública no usa esta exención: al pendiente le pide la lista real.
-    Q_SIN_AVISO = models.Q(estado__in=[EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE])
+    ESTADOS_SIN_AVISO = (EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE, EstadoInvitado.CANCELADO)
+    Q_SIN_AVISO = models.Q(estado__in=ESTADOS_SIN_AVISO)
 
     @staticmethod
     def sin_aviso(invitado) -> bool:
-        return invitado.estado in (EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE)
+        return invitado.estado in ConfiguracionPanel.ESTADOS_SIN_AVISO
 
     def datos_faltantes_panel(self, invitado) -> list:
         """Lo que el panel avisa como faltante (`datos_faltantes` del serializer de invitados)."""
@@ -424,6 +425,8 @@ class Invitado(models.Model):
     # El consentimiento (Ley 29733) y los datos del tutor están en `Tutor` (1 a 1: `invitado.tutor`)
 
     activa = models.BooleanField(default=True, help_text="False = invitación anulada (el enlace responde 404)")
+    # Lo guarda `cancelacion_service.cancelar` y lo restaura `reactivar`; vacío si no está cancelada
+    estado_antes_de_cancelar = models.CharField(max_length=12, choices=EstadoInvitado.choices, null=True, blank=True)
     vence = models.DateTimeField(
         null=True, blank=True, help_text="Vencida → el enlace responde 410. Vacío = fin del día del evento."
     )

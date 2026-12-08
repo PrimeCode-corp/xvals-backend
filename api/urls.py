@@ -28,6 +28,8 @@ from messaging.views import (
 )
 from invitations.views.panel import (
     api_status,
+    AvisarDatosView,
+    CancelarInvitadoView,
     ChatAssistantView,
     ConfiguracionPanelView,
     EliminarInvitadosView,
@@ -37,6 +39,7 @@ from invitations.views.panel import (
     InvitadoDetailView,
     InvitadoListCreateView,
     LimpiarRespuestaView,
+    ReactivarInvitadoView,
     RespuestasInvitadoView,
     RestaurarRespuestaView,
     RevertirRespuestaView,
@@ -120,8 +123,11 @@ urlpatterns = [
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
     path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
+    path('invitados/avisar-datos/', AvisarDatosView.as_view(), name='invitados-avisar-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
     # Historial de respuestas (fuente de verdad): ver, limpiar, revertir a la anterior y restaurar cualquiera
+    path('invitados/<int:pk>/cancelar/', CancelarInvitadoView.as_view(), name='invitado-cancelar'),
+    path('invitados/<int:pk>/reactivar/', ReactivarInvitadoView.as_view(), name='invitado-reactivar'),
     path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
     path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
          name='invitado-respuesta-restaurar'),

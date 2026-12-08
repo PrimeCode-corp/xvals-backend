@@ -320,7 +320,7 @@ class EnvioMasivoTests(TestCase):
         self.assertEqual(ids, {self.pendiente.id, self.confirmado.id, self.rechazado.id})
         self.assertEqual(res.data["filtros"],
                          {"destinatarios": "todos", "omitir_enviados": True, "omitidos_sin_dato": 1,
-                          "omitidos_datos_incompletos": 0})
+                          "omitidos_datos_incompletos": 0, "omitidos_cancelados": 0})
         self.assertEqual(res.data["omitidos_sin_dato"], 1)  # Gino no tiene correo
 
     def test_solo_pendientes(self):

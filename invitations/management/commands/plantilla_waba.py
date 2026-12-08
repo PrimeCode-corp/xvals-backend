@@ -21,6 +21,10 @@ Confirmación con Nombre y Apellidos separados (sin Respuesta, Edad ni Mensaje):
     python manage.py plantilla_waba crear --nombre confirmacion_no_nombres_xv --formato confirmacion_no_asiste --categoria UTILITY
     python manage.py plantilla_waba activar --nombre confirmacion_si_nombres_xv --formato confirmacion_asiste
 
+Avisos al invitado (se usan por nombre en cuanto Meta los aprueba: no se activan):
+    python manage.py plantilla_waba crear --nombre invitacion_cancelada_xv --formato invitacion_cancelada --categoria UTILITY
+    python manage.py plantilla_waba crear --nombre datos_actualizados_xv --formato datos_actualizados --categoria UTILITY
+
 Categoría: MARKETING por defecto (como la invitación ya aprobada en la cuenta). `--categoria` y `--nombre` la cambian.
 Rechazos anteriores (INCORRECT_CATEGORY): `invitacion_xv` y `confirmar_asistencia_xv`, cuyo texto mencionaba
 el código de verificación.
@@ -37,15 +41,20 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from api.models import ConfiguracionWABA
-from invitations.services.enlaces import base_invitacion
+from invitations.services.enlaces import SUFIJO_CONFIRMAR, base_invitacion
 from invitations.services.waba_service import (
     CUERPO_CONFIRMACION,
     CUERPO_CONFIRMACION_ASISTE,
     CUERPO_CONFIRMACION_NO_ASISTE,
+    CUERPO_DATOS_ACTUALIZADOS,
+    CUERPO_INVITACION_CANCELADA,
     CUERPO_INVITACION_CORONA,
     DISENOS_CONFIRMACION,
+    IDIOMA_AVISOS,
     PAREJAS_CONFIRMACION,
     PIE_WHATSAPP,
+    PLANTILLA_DATOS_ACTUALIZADOS,
+    PLANTILLA_INVITACION_CANCELADA,
 )
 
 G = "https://graph.facebook.com/v21.0"
@@ -184,8 +193,39 @@ def definicion_confirmacion_diseno(nombre: str, categoria: str, formato: str) ->
     }
 
 
+FORMATOS_AVISO = ("invitacion_cancelada", "datos_actualizados")
+PLANTILLAS_AVISO = {PLANTILLA_INVITACION_CANCELADA, PLANTILLA_DATOS_ACTUALIZADOS}
+
+
+def definicion_aviso(nombre: str, categoria: str, formato: str) -> dict:
+    """Avisos al invitado, sin imagen. La cancelación no lleva botón ni enlace."""
+    base = base_invitacion()
+    if formato == "invitacion_cancelada":
+        cuerpo, ejemplo, botones = CUERPO_INVITACION_CANCELADA, ["Amanda Claribel", "Raul Quispe", "Amanda Claribel"], []
+    else:
+        enlace = f"{base}/i/{TOKEN_EJEMPLO}{SUFIJO_CONFIRMAR}"
+        cuerpo = CUERPO_DATOS_ACTUALIZADOS
+        ejemplo = ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "4567****",
+                   "+51 987 654 321", "raul.quispe@correo.com", "2", enlace]
+        botones = [{"type": "BUTTONS", "buttons": [{
+            "type": "URL", "text": "Ver mi invitación", "url": f"{base}/i/{{{{1}}}}", "example": [enlace]}]}]
+    return {
+        "name": nombre,
+        "language": IDIOMA_AVISOS,
+        "category": categoria,
+        "parameter_format": "POSITIONAL",
+        "components": [
+            {"type": "BODY", "text": cuerpo, "example": {"body_text": [ejemplo]}},
+            {"type": "FOOTER", "text": PIE_WHATSAPP},
+            *botones,
+        ],
+    }
+
+
 def definicion_plantilla(handle: str, nombre: str = NOMBRE, categoria: str = "MARKETING",
                          formato: str = "completa") -> dict:
+    if formato in FORMATOS_AVISO:
+        return definicion_aviso(nombre, categoria, formato)
     if formato == "confirmacion":
         return definicion_confirmacion(nombre, categoria)
     if formato in EJEMPLOS_CONFIRMACION:
@@ -219,12 +259,14 @@ class Command(BaseCommand):
         parser.add_argument("--nombre", default=NOMBRE, help=f"Nombre de la plantilla (por defecto {NOMBRE})")
         parser.add_argument("--categoria", default="MARKETING", choices=["UTILITY", "MARKETING"])
         parser.add_argument("--formato", default="completa", choices=["completa", "breve", "oficial", "corona", "confirmacion",
-                                                                     "confirmacion_asiste", "confirmacion_no_asiste"],
+                                                                     "confirmacion_asiste", "confirmacion_no_asiste",
+                                                                     *FORMATOS_AVISO],
                             help="completa = con fecha, lugar y vestimenta; breve = solo saludo, quinceañera y "
                                  "enlace; oficial = empieza con 'Invitación Oficial — XV de …'; "
                                  "corona = diseño actual de la invitación; confirmacion = confirmación con los datos "
                                  "registrados (una plantilla); confirmacion_asiste / confirmacion_no_asiste = diseño actual, "
-                                 "una plantilla por respuesta")
+                                 "una plantilla por respuesta; invitacion_cancelada / datos_actualizados = avisos al "
+                                 "invitado")
 
     def handle(self, *args, accion, waba_id=None, nombre=NOMBRE, categoria="MARKETING", formato="completa", **options):
         self.nombre, self.categoria, self.formato = nombre, categoria, formato
@@ -242,6 +284,9 @@ class Command(BaseCommand):
             self._mostrar_estado(waba_id)
         else:
             self._activar(config, waba_id)
+
+    def _es_aviso(self) -> bool:
+        return self.formato in FORMATOS_AVISO or self.nombre in PLANTILLAS_AVISO
 
     # ------------------------------------------------------------------ Meta
     def _get(self, ruta, **params):
@@ -291,7 +336,7 @@ class Command(BaseCommand):
             self.stdout.write(f"WABA ID guardado en la configuración: {waba_id}")
 
         handle = ""
-        if not self.formato.startswith("confirmacion"):  # la confirmación no lleva imagen
+        if not self.formato.startswith("confirmacion") and not self._es_aviso():  # no llevan imagen
             handle = self._subir_imagen()
             self.stdout.write("Imagen de ejemplo subida a Meta.")
         r = requests.post(f"{G}/{waba_id}/message_templates", headers={"Authorization": f"Bearer {self.token}"},
@@ -303,7 +348,9 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f"Plantilla {self.nombre} creada: id {data.get('id')}, estado {data.get('status')}, "
             f"categoría {data.get('category')}. Botón: {base_invitacion()}/i/{{{{1}}}}"))
-        if data.get("status") == "APPROVED":
+        if self._es_aviso():
+            self.stdout.write("No hace falta activarla: se usa en cuanto Meta la apruebe.")
+        elif data.get("status") == "APPROVED":
             self._activar(config, waba_id)
         else:
             self.stdout.write(f"Cuando Meta la apruebe: python manage.py plantilla_waba activar --nombre {self.nombre}"
@@ -318,6 +365,8 @@ class Command(BaseCommand):
         self._imprimir(plantillas)
 
     def _activar(self, config, waba_id):
+        if self._es_aviso():  # si no, quedaría como plantilla de la invitación
+            raise CommandError(f"{self.nombre} es un aviso: no se activa, se usa en cuanto Meta la aprueba.")
         aprobadas = [t for t in self._plantillas(waba_id) if t.get("status") == "APPROVED"]
         if not aprobadas:
             raise CommandError(f"{self.nombre} todavía no está aprobada (ver: plantilla_waba estado).")

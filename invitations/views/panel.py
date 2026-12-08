@@ -23,7 +23,9 @@ from invitations.serializers import (
     InvitadoSerializer, ConfirmacionInvitadoSerializer, PaseSerializer, ConfiguracionPanelSerializer,
     RespuestaHistorialSerializer,
 )
-from invitations.services import exportacion_service, importacion_service, respuestas_service
+from invitations.services import (
+    avisos_service, cancelacion_service, exportacion_service, importacion_service, respuestas_service,
+)
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
 
@@ -68,7 +70,7 @@ def api_status(request):
         },
         "correo": estado_configuracion_mailtrap(),
         "stats": {
-            "total_invitados": Invitado.objects.count(),
+            "total_invitados": Invitado.objects.exclude(estado=EstadoInvitado.CANCELADO).count(),
             "envios_realizados": Envio.objects.filter(estado=EstadoEnvio.ENVIADO).count(),
             "envios_fallidos": Envio.objects.filter(estado=EstadoEnvio.FALLIDO).count(),
         }
@@ -295,16 +297,58 @@ class RestaurarRespuestaView(AccionRespuestaView):
         return self.ejecutar(pk, respuestas_service.restaurar, rid)
 
 
+class CancelarInvitadoView(APIView):
+    """
+    `POST /api/invitados/<id>/cancelar/ {avisar?, canal?}`: cancela la invitación y cierra su enlace. 200
+    `{invitado, aviso | null}`; 409 con `motivo` en `ya_cancelado|ingreso_registrado`.
+    """
+    def post(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        try:
+            canal = avisos_service.validar_canal(request.data.get('canal'))
+            invitado, aviso = cancelacion_service.cancelar(invitado, _es_verdadero(request.data.get('avisar')), canal)
+        except avisos_service.AvisoError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
+        return Response({"invitado": InvitadoSerializer(invitado).data, "aviso": aviso})
+
+
+class ReactivarInvitadoView(AccionRespuestaView):
+    """`POST /api/invitados/<id>/reactivar/`: abre otra vez su enlace, con el estado que tenía."""
+    def post(self, request, pk):
+        return self.ejecutar(pk, cancelacion_service.reactivar)
+
+
+class AvisarDatosView(APIView):
+    """`POST /api/invitados/avisar-datos/ {invitado_ids, canal?}`: les envía sus datos actuales (`avisos_service`)."""
+    def post(self, request):
+        try:
+            ids = avisos_service.validar_ids(request.data.get('invitado_ids'))
+            canal = avisos_service.validar_canal(request.data.get('canal'))
+        except avisos_service.AvisoError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+        return Response(avisos_service.avisar_datos(ids, canal))
+
+
 class EliminarInvitadosView(APIView):
-    """`POST /api/invitados/eliminar/ {"ids": [..]}`: borrado lógico de varios participantes."""
+    """
+    `POST /api/invitados/eliminar/ {"ids": [..], avisar?, canal?}`: borrado lógico de varios participantes. Con
+    `avisar` se les avisa que su invitación se canceló (`aviso`; null sin él).
+    """
 
     def post(self, request):
         ids = request.data.get('ids')
         if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
             return Response({"error": "Envía `ids` con la lista de participantes a eliminar."},
                             status=status.HTTP_400_BAD_REQUEST)
-        eliminados = Invitado.objects.eliminar(ids)
-        return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s)."})
+        try:
+            canal = avisos_service.validar_canal(request.data.get('canal'))
+        except avisos_service.AvisoError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+        eliminados, aviso = cancelacion_service.eliminar(ids, _es_verdadero(request.data.get('avisar')), canal)
+        return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s).",
+                         "aviso": aviso})
 
 
 class InvitadoByTokenView(APIView):
@@ -361,7 +405,10 @@ class InvitadoByTokenView(APIView):
                 "errores": serializer.errors,
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        invitado = registrar_respuesta_invitado(invitado, serializer.validated_data)
+        try:
+            invitado = registrar_respuesta_invitado(invitado, serializer.validated_data)
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
 
         return Response({
             "success": True,
@@ -387,10 +434,11 @@ class ChatAssistantView(APIView):
         msg_lower = user_message.lower()
 
         # Datos en tiempo real
-        total_inv = Invitado.objects.count()
-        total_pases = sum(i.pases_totales for i in Invitado.objects.all())
+        vigentes = Invitado.objects.exclude(estado=EstadoInvitado.CANCELADO)
+        total_inv = vigentes.count()
+        total_pases = sum(i.pases_totales for i in vigentes)
         confirmados = Invitado.objects.filter(estado=EstadoInvitado.CONFIRMADO).count()
-        pases_confirmados = sum(i.pases_confirmados for i in Invitado.objects.all())
+        pases_confirmados = sum(i.pases_confirmados for i in vigentes)
         pendientes = Invitado.objects.filter(estado=EstadoInvitado.PENDIENTE).count()
         envios_ok = Envio.objects.filter(estado=EstadoEnvio.ENVIADO).count()
         envios_err = Envio.objects.filter(estado=EstadoEnvio.FALLIDO).count()

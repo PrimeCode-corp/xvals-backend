@@ -19,6 +19,7 @@ from api.models import Canal, ConfiguracionPanel, EstadoInvitado, Invitado
 from invitations.serializers import ETIQUETAS_CAMPO
 from invitations.services.enlaces import SUFIJO_DATOS, enlace_completar_datos
 from messaging.services.correo_transporte import enviar_correo_simple
+from invitations.services.envio_masivo_service import Q_CANCELADOS
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, tamano_nombre
 from invitations.services.waba_service import enviar_invitacion_waba
 
@@ -64,9 +65,12 @@ def pedir_datos_faltantes(datos) -> dict:
 
     ids = datos.get("invitado_ids") or []
     if ids:
-        seleccion = Invitado.objects.filter(id__in=ids)
+        pedidos = Invitado.objects.filter(id__in=ids)
+        cancelados = pedidos.filter(Q_CANCELADOS).count()
+        seleccion = pedidos.exclude(Q_CANCELADOS)
     else:
-        seleccion = Invitado.objects.filter(activa=True).exclude(estado=EstadoInvitado.CANCELADO)
+        cancelados = 0
+        seleccion = Invitado.objects.exclude(Q_CANCELADOS)
     invitados = seleccion.filter(config.filtro_incompletos())
     # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
     # se cuenta aparte: quien no asistirá y el pendiente (todo lo vacío se le pide al confirmar)
@@ -101,6 +105,7 @@ def pedir_datos_faltantes(datos) -> dict:
         "omitidos_sin_contacto": sin_contacto,
         "omitidos_no_asistiran": no_asistiran,  # siempre presente (0 si no hay): faltan datos, pero no asistirán
         "omitidos_sin_responder": sin_responder,  # siempre presente: pendiente con vacíos (los da al confirmar)
+        "omitidos_cancelados": cancelados,  # siempre presente: cancelados o anulados en `invitado_ids`
         "canal": canal,
         "detalles": detalles,
     }
