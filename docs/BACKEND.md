@@ -187,8 +187,19 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales |
 | `GET/POST /api/waba/config/`, `POST /api/waba/test/` | Credenciales de Meta (solo usuarios) |
 | `GET/POST/DELETE /api/correo/config/`, `POST /api/correo/test/` | Credenciales de Mailtrap (solo usuarios) |
+| `GET/PATCH/POST /api/configuracion/` | Campos activos y obligatorios, `faltantes`, y los datos del evento para el panel (ver abajo) |
 | `GET /api/status/` | Estado del sistema y estadísticas |
 | `GET /api/salud/` | Healthcheck público: 503 si la base no responde o faltan migraciones (ver "Salud") |
+
+**Datos del evento en `/api/configuracion/`** (09/12/2026). La respuesta de `GET` (y la de `PATCH`/`POST`) trae
+dos claves de solo lectura, tomadas del `Evento` (hay uno solo, `Evento.objects.first()`); si se envían, se
+ignoran. Las lee quien puede leer el endpoint: superadmin, administrador, el rol cliente y un `ClienteApi` con
+`acceso=panel`.
+
+| Clave | Tipo | Valor |
+|---|---|---|
+| `nombre_quinceanera` | string, nunca null ni vacío | `Evento.nombre_quinceanera` tal como está guardado (nombre completo, p. ej. "Amanda Claribel"; no hay campo corto). Sin evento o con el nombre en blanco: "Amanda Claribel" (`NOMBRE_QUINCEANERA_DEFECTO`, el respaldo de los correos) |
+| `fecha_evento` | string `YYYY-MM-DD` o null | `Evento.fecha` (la misma columna que `evento.fecha` en `/api/invitados/token/<token>/`). null sin evento o sin fecha; no hay fecha de respaldo |
 
 ### Inscripción manual desde el panel
 

@@ -29,6 +29,7 @@ from invitations.services import (
     respuestas_service,
 )
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
+from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
 
 logger = logging.getLogger(__name__)
@@ -139,8 +140,15 @@ class ConfiguracionPanelView(APIView):
     lectura_cliente = True  # el rol cliente puede leer (GET)
     @staticmethod
     def _respuesta(config):
-        # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total})
-        return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes()})
+        # `faltantes`: participantes registrados sin un dato que hoy es obligatorio ({campo: n, total}).
+        # `nombre_quinceanera` (solo lectura): `Evento.nombre_quinceanera` tal como está guardado (nombre
+        # completo), con el mismo respaldo que los correos; nunca null ni vacío.
+        evento = Evento.objects.first()
+        # `fecha_evento` (solo lectura): `Evento.fecha` en ISO `YYYY-MM-DD`; null sin evento o sin fecha (sin respaldo).
+        nombre = ((evento.nombre_quinceanera if evento else "") or "").strip() or NOMBRE_QUINCEANERA_DEFECTO
+        fecha = evento.fecha.isoformat() if evento and evento.fecha else None
+        return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes(),
+                         "nombre_quinceanera": nombre, "fecha_evento": fecha})
 
     def get(self, request):
         return self._respuesta(ConfiguracionPanel.actual())
