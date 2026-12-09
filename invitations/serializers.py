@@ -5,7 +5,7 @@ from rest_framework import serializers
 from api.models import (
     Evento, Invitado, Envio, Pase, MensajeChat,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
-    Tutor, ConfiguracionPanel, RespuestaInvitado,
+    Tutor, ConfiguracionPanel, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
     separar_nombre_completo, contacto_invitado,
 )
 from common.services.utilidades import normalizar_telefono_e164
@@ -226,6 +226,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
     respuesta_vigente_id = serializers.IntegerField(read_only=True)
     puede_revertir = serializers.SerializerMethodField(read_only=True)
     total_respuestas = serializers.SerializerMethodField(read_only=True)
+    # Inscripción (`respuestas_service`): tiene una confirmación con datos que vale hoy (se le puede marcar
+    # confirmado) y si `POST …/inscribir/` la aceptaría
+    inscripcion_registrada = serializers.SerializerMethodField(read_only=True)
+    puede_inscribir = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -260,6 +264,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'respuesta_vigente_id',
             'puede_revertir',
             'total_respuestas',
+            'inscripcion_registrada',
+            'puede_inscribir',
             'tutor',
             'activa',
             'vence',
@@ -308,6 +314,14 @@ class InvitadoSerializer(serializers.ModelSerializer):
 
     def get_total_respuestas(self, obj):
         return len(obj.respuestas.all())  # usa el prefetch de la lista
+
+    def get_inscripcion_registrada(self, obj):
+        from invitations.services.respuestas_service import inscripcion_registrada
+        return inscripcion_registrada(obj)  # usa el prefetch de la lista
+
+    def get_puede_inscribir(self, obj):
+        from invitations.services.respuestas_service import puede_inscribir
+        return puede_inscribir(obj)
 
     def get_ultima_respuesta(self, obj):
         """
@@ -434,15 +448,23 @@ class InvitadoSerializer(serializers.ModelSerializer):
 class RespuestaHistorialSerializer(serializers.ModelSerializer):
     """
     Una respuesta del historial del invitado (`GET /api/invitados/<id>/respuestas/`). `vigente`: es la que cuenta.
+    `verificado_por`: "whatsapp" | "correo" (el invitado, con su código) o "panel" (inscripción manual).
     Alergias / mensaje inactivos en Ajustes salen en null, como en el resto del panel.
     """
     vigente = serializers.SerializerMethodField()
+    # Quién la registró desde el panel (`verificado_por="panel"`): su nombre o, si no tiene, su usuario. Null en
+    # las respuestas del invitado
+    registrado_por = serializers.SerializerMethodField()
 
     class Meta:
         model = RespuestaInvitado
         fields = ['id', 'asistencia', 'edad', 'alergias', 'mensaje', 'consentimiento', 'tutor_parentesco',
-                  'tutor_nombre', 'tutor_dni', 'verificado_por', 'canal_confirmacion', 'confirmacion_enviada',
-                  'creado_en', 'vigente']
+                  'tutor_nombre', 'tutor_dni', 'verificado_por', 'registrado_por', 'canal_confirmacion',
+                  'confirmacion_enviada', 'creado_en', 'vigente']
+
+    def get_registrado_por(self, obj):
+        usuario = obj.registrado_por if obj.registrado_por_id else None
+        return (usuario.get_full_name() or usuario.username) if usuario else None
 
     def get_vigente(self, obj):
         return obj.id == self.context.get("vigente_id")
@@ -544,8 +566,15 @@ MENSAJES_FALTANTE = {"nombres": "Ingresa tus nombres.",
                      "telefono": "Ingresa tu celular."}
 
 
+# Textos de la inscripción manual (`InscripcionPanelSerializer`): los lee el anfitrión, no el invitado
+MENSAJES_FALTANTE_PANEL = {"nombres": "Ingresa los nombres.",
+                           "ap_paterno": "Ingresa el apellido paterno.", "ap_materno": "Ingresa el apellido materno.",
+                           "dni": "Ingresa el DNI.", "correo": "Ingresa el correo electrónico.",
+                           "telefono": "Ingresa el celular."}
+
+
 def validar_datos_faltantes(invitado, valores: dict, config: ConfiguracionPanel, exigir: bool,
-                            campos=ConfiguracionPanel.CAMPOS) -> tuple:
+                            campos=ConfiguracionPanel.CAMPOS, mensajes: dict = MENSAJES_FALTANTE) -> tuple:
     """
     Datos que el invitado completa desde la invitación pública, dentro de `campos`: los obligatorios vacíos
     (`config.datos_faltantes_si_asiste`, sin mirar si antes dijo que no: cuenta la respuesta que está enviando)
@@ -562,7 +591,7 @@ def validar_datos_faltantes(invitado, valores: dict, config: ConfiguracionPanel,
         valor = str(valores.get(campo) or "").strip()
         if not valor:
             if exigir and campo in obligatorios:
-                errores[campo] = MENSAJES_FALTANTE[campo]
+                errores[campo] = mensajes[campo]
             continue
         if campo == "dni":
             if not re.match(DNI_PERU, valor):
@@ -618,6 +647,12 @@ MENSAJES_RESPUESTA_OBLIGATORIA = {
     "alergias": "Indica tus alergias o restricciones alimentarias (si no tienes, escribe «Ninguna»).",
     "mensaje": "Escribe unas palabras para la quinceañera.",
 }
+MENSAJES_RESPUESTA_OBLIGATORIA_PANEL = {
+    "alergias": "Indica las alergias o restricciones alimentarias (si no tiene, escribe «Ninguna»).",
+    "mensaje": "Escribe unas palabras para la quinceañera.",
+}
+MENSAJE_MENOR_PANEL = (f"Los menores de {EDAD_CONSENTIMIENTO_PROPIO} años no se pueden inscribir desde el panel: deben "
+                       "confirmar desde su invitación, con la autorización de su madre, padre o tutor.")
 
 
 class RespuestaInvitacionSerializer(serializers.Serializer):
@@ -644,12 +679,22 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
     correo = _texto()
     telefono = _texto()
 
+    # Lo que cambia en la inscripción del panel (`InscripcionPanelSerializer`): los textos y dos reglas
+    mensajes_faltante = MENSAJES_FALTANTE
+    mensajes_respuesta = MENSAJES_RESPUESTA_OBLIGATORIA
+    mensaje_consentimiento = "Acepta el tratamiento de tus datos."
+    reutiliza_confirmacion = True  # un "sí" sin formulario copia la última confirmación
+
+    def validar_edad(self, edad: int) -> None:
+        """Regla extra sobre la edad ya validada (1 a 120): ninguna en la invitación pública."""
+
     def _completar(self, attrs, exigir: bool) -> dict:
         """
         {"completar": {campo: valor}} con los obligatorios y opcionales vacíos que llegaron (solo rellenan vacíos,
         con su formato); con `exigir`, 400 si falta un obligatorio.
         """
-        limpios, errores = validar_datos_faltantes(self.context["invitado"], attrs, config_de(self), exigir)
+        limpios, errores = validar_datos_faltantes(self.context["invitado"], attrs, config_de(self), exigir,
+                                                   mensajes=self.mensajes_faltante)
         if errores:
             raise serializers.ValidationError(errores)
         return {"completar": limpios} if limpios else {}
@@ -681,7 +726,7 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
                     **self._completar(attrs, exigir=False)}
 
         invitado = self.context["invitado"]
-        if not attrs["edad"] and not attrs["consentimiento"]:
+        if self.reutiliza_confirmacion and not attrs["edad"] and not attrs["consentimiento"]:
             # "Sí" sin formulario (p. ej. "¡Sí podré asistir!" tras un "no"): se reutilizan los datos de su última
             # confirmación. Sin confirmación anterior sigue la validación normal (400 por la edad).
             # La que define `datos_registrados`: el último "sí" con edad hasta la vigente (ninguna si se limpió).
@@ -703,11 +748,12 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
         if not edad.isdigit() or not 1 <= int(edad) <= 120:
             raise serializers.ValidationError({"edad": "Ingresa una edad entre 1 y 120."})
         datos["edad"] = int(edad)
+        self.validar_edad(datos["edad"])
 
         # Alergias / palabras para la quinceañera marcadas como obligatorias en el panel
         for campo in ConfiguracionPanel.CAMPOS_RESPUESTA:
             if config.respuesta_obligatorio(campo) and not attrs[campo]:
-                raise serializers.ValidationError({campo: MENSAJES_RESPUESTA_OBLIGATORIA[campo]})
+                raise serializers.ValidationError({campo: self.mensajes_respuesta[campo]})
 
         for campo, maximo in (("nombres", 60), ("ap_paterno", 40), ("ap_materno", 40)):
             # Nombres y apellido paterno: si ya están, se ignoran. El apellido materno lo puede corregir el
@@ -720,10 +766,10 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
             if attrs[campo]:
                 datos[campo] = _validar_nombre(attrs[campo], 2, maximo, campo)
 
-        esperado = "on" if datos["edad"] >= 14 else "tutor"
+        esperado = "on" if datos["edad"] >= EDAD_CONSENTIMIENTO_PROPIO else "tutor"
         if attrs["consentimiento"] != esperado:
             raise serializers.ValidationError({
-                "consentimiento": "Acepta el tratamiento de tus datos." if esperado == "on"
+                "consentimiento": self.mensaje_consentimiento if esperado == "on"
                 else "Para menores de 14 se necesita el consentimiento de madre, padre o tutor."
             })
         datos["consentimiento"] = esperado
@@ -740,3 +786,34 @@ class RespuestaInvitacionSerializer(serializers.Serializer):
                 tutor_parentesco=attrs["tutor_parentesco"], tutor_nombre=nombre, tutor_dni=attrs["tutor_dni"]
             )
         return datos
+
+
+class InscripcionPanelSerializer(RespuestaInvitacionSerializer):
+    """
+    Inscripción manual desde el panel (`POST /api/invitados/<id>/inscribir/`): el anfitrión llena el formulario del
+    "sí" por un invitado que no puede recibir el código. Mismas reglas que la invitación pública (es el mismo
+    `validate`), con tres diferencias: siempre es un "sí" con formulario (nunca reutiliza una confirmación anterior),
+    los textos son neutros y un menor de `EDAD_CONSENTIMIENTO_PROPIO` no se puede inscribir (pedido del dueño: el
+    consentimiento de su tutor no lo puede marcar el anfitrión), así que `consentimiento` solo puede ser "on" y los
+    datos del tutor no existen aquí. Requiere `context={"invitado": invitado}`.
+    """
+    codigo = None
+    asistencia = None
+    canal_confirmacion = None
+    tutor_parentesco = None
+    tutor_nombre = None
+    tutor_dni = None
+
+    mensajes_faltante = MENSAJES_FALTANTE_PANEL
+    mensajes_respuesta = MENSAJES_RESPUESTA_OBLIGATORIA_PANEL
+    mensaje_consentimiento = "Marca que el invitado acepta el tratamiento de sus datos personales."
+    reutiliza_confirmacion = False
+
+    def validar_edad(self, edad: int) -> None:
+        if edad < EDAD_CONSENTIMIENTO_PROPIO:
+            raise serializers.ValidationError({"edad": MENSAJE_MENOR_PANEL})
+
+    def validate(self, attrs):
+        attrs["asistencia"] = Asistencia.SI
+        return super().validate(attrs)
+

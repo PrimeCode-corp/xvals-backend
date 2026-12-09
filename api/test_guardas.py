@@ -1,11 +1,13 @@
 """
 Guardas permanentes del proyecto (no dependen de dónde vive el código):
 - los tests no salen a la red (runner `core.pruebas.RunnerSinRed`);
+- los tests corren con el mismo entorno en toda máquina, sin depender del `.env` (mismo runner);
 - los modelos y las migraciones no están desfasados (`makemigrations --check`);
 - cada plantilla `emails/…` existe en una sola app (con APP_DIRS ganaría en silencio la primera app instalada).
 """
 
 import io
+import logging
 import unittest
 import urllib.request
 from collections import defaultdict
@@ -14,11 +16,13 @@ from unittest.mock import patch
 
 import requests
 from django.apps import apps
+from django.conf import settings
 from django.core.management import call_command
 from django.template.loader import get_template
 from django.test import SimpleTestCase, TestCase
 
-from core.pruebas import LlamadaHttpEnTests, RunnerSinRed
+from common.throttling import ThrottlePorIp
+from core.pruebas import ENTORNO_FIJO, LIMITES_FIJOS, LlamadaHttpEnTests, RunnerSinRed
 
 
 class TestsSinRedTests(SimpleTestCase):
@@ -42,6 +46,38 @@ class TestsSinRedTests(SimpleTestCase):
             self.assertEqual(runner.suite_result(unittest.TestSuite(), resultado), 1)
         with patch("core.pruebas.INTENTOS", ["api/test_guardas.py:20 test_requests_bloqueado"]):
             self.assertEqual(runner.suite_result(unittest.TestSuite(), resultado), 0)
+
+
+class EntornoFijoTests(SimpleTestCase):
+    """El runner fija los ajustes de los que dependen los tests: no cambian con el `.env` de la máquina."""
+
+    def test_ajustes_fijos(self):
+        self.assertEqual({nombre: getattr(settings, nombre) for nombre in ENTORNO_FIJO}, ENTORNO_FIJO)
+        self.assertEqual(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"], LIMITES_FIJOS)
+
+    def test_los_limites_por_ip_que_aplican_las_vistas_son_los_fijos(self):
+        # DRF copia los límites al importar sus clases: se comprueba lo que de verdad usa un throttle
+        for scope, limite in LIMITES_FIJOS.items():
+            throttle = ThrottlePorIp()
+            throttle.scope = scope
+            self.assertEqual(throttle.get_rate(), limite)
+
+    def test_un_test_puede_fijar_otro_valor_y_al_salir_vuelve_el_fijo(self):
+        with self.settings(AUTH_2FA_ACTIVO=True, AUTH_BLOQUEO_INTENTOS=2):
+            self.assertTrue(settings.AUTH_2FA_ACTIVO)
+            self.assertEqual(settings.AUTH_BLOQUEO_INTENTOS, 2)
+        self.assertFalse(settings.AUTH_2FA_ACTIVO)
+        self.assertEqual(settings.AUTH_BLOQUEO_INTENTOS, 5)
+        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "2/min"}):
+            self.assertEqual(ThrottlePorIp.THROTTLE_RATES, {"login": "2/min"})
+        self.assertEqual(ThrottlePorIp.THROTTLE_RATES, LIMITES_FIJOS)
+
+    def test_la_consola_no_escribe_durante_los_tests(self):
+        consola = [h for nombre in ("", "django") for h in logging.getLogger(nombre).handlers
+                   if h.get_name() == "consola"]
+        self.assertEqual(len(consola), 2)  # el mismo handler, en el logger raíz y en `django`
+        for handler in consola:
+            self.assertGreater(handler.level, logging.CRITICAL)
 
 
 class MigracionesAlDiaTests(TestCase):

@@ -19,12 +19,14 @@ from rest_framework.views import APIView
 from api.models import (
     Rol, rol_usuario, ConfiguracionWABA, Evento, Invitado, Envio, EstadoInvitado, EstadoEnvio, ConfiguracionPanel,
 )
+from common.red import _ip_cliente
 from invitations.serializers import (
     InvitadoSerializer, ConfirmacionInvitadoSerializer, PaseSerializer, ConfiguracionPanelSerializer,
-    RespuestaHistorialSerializer,
+    RespuestaHistorialSerializer, InscripcionPanelSerializer,
 )
 from invitations.services import (
-    avisos_service, cancelacion_service, exportacion_service, importacion_service, respuestas_service,
+    avisos_service, cancelacion_service, exportacion_service, importacion_service, inscripcion_service,
+    respuestas_service,
 )
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
@@ -219,6 +221,10 @@ class InvitadoListCreateView(APIView):
     def post(self, request):
         serializer = InvitadoSerializer(data=request.data)
         if serializer.is_valid():
+            try:  # no se registra a nadie ya confirmado: la inscripción va después (409 `sin_inscripcion`)
+                respuestas_service.exigir_inscripcion(None, serializer.validated_data.get('estado'))
+            except respuestas_service.RespuestasError as e:
+                return Response(e.data, status=e.status)
             invitado = serializer.save(evento=importacion_service.evento_por_defecto())
 
             return Response(InvitadoSerializer(invitado).data, status=status.HTTP_201_CREATED)
@@ -238,6 +244,10 @@ class InvitadoDetailView(APIView):
         invitado = get_object_or_404(Invitado, pk=pk)
         serializer = InvitadoSerializer(invitado, data=request.data, partial=True)
         if serializer.is_valid():
+            try:  # "marcar como confirmado" exige la inscripción; el panel envía `estado` en cada edición
+                respuestas_service.exigir_inscripcion(invitado, serializer.validated_data.get('estado'))
+            except respuestas_service.RespuestasError as e:
+                return Response(e.data, status=e.status)
             serializer.save()
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -258,7 +268,7 @@ class RespuestasInvitadoView(APIView):
     def get(self, request, pk):
         invitado = get_object_or_404(Invitado, pk=pk)
         return Response(RespuestaHistorialSerializer(
-            respuestas_service.historial(invitado), many=True,
+            respuestas_service.historial(invitado, con_autor=True), many=True,
             context={"vigente_id": invitado.respuesta_vigente_id}).data)
 
 
@@ -318,6 +328,45 @@ class ReactivarInvitadoView(AccionRespuestaView):
     """`POST /api/invitados/<id>/reactivar/`: abre otra vez su enlace, con el estado que tenía."""
     def post(self, request, pk):
         return self.ejecutar(pk, cancelacion_service.reactivar)
+
+
+class InscripcionInvitadoView(APIView):
+    """
+    `GET /api/invitados/<id>/inscripcion/`: lo que necesita el formulario de inscripción manual, ya calculado
+    (`inscripcion_service.datos_formulario`). 200 siempre; los 409 los da `POST …/inscribir/`.
+    """
+    def get(self, request, pk):
+        return Response(inscripcion_service.datos_formulario(get_object_or_404(Invitado, pk=pk)))
+
+
+class InscribirInvitadoView(APIView):
+    """
+    `POST /api/invitados/<id>/inscribir/ {edad, nombres?, ap_paterno?, ap_materno?, dni?, alergias?, mensaje?,
+    consentimiento: "on", avisar?, canal?}`: el anfitrión registra el "sí" con los datos del invitado, sin código
+    (`inscripcion_service`). 200 `{invitado, confirmacion | null}`; 400 `{error, errores}`; 409 con `motivo` en
+    `cancelado|ya_inscrito`.
+    """
+    def post(self, request, pk):
+        invitado = get_object_or_404(Invitado, pk=pk)
+        errores = {}
+        try:
+            canal = avisos_service.validar_canal(request.data.get('canal'))
+        except avisos_service.AvisoError as e:
+            canal, errores = avisos_service.AUTO, {campo: [mensaje] for campo, mensaje in e.data.items()}
+        serializer = InscripcionPanelSerializer(data=request.data, context={"invitado": invitado})
+        if not serializer.is_valid() or errores:
+            return Response({"error": "Revisa los datos del formulario.", "errores": {**serializer.errors, **errores}},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # Evidencia del consentimiento: quién lo registró. Un cliente de la API no es un usuario
+        es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
+        try:
+            invitado, confirmacion = inscripcion_service.inscribir(
+                invitado, serializer.validated_data, usuario=request.user if es_usuario else None,
+                ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
+                avisar=_es_verdadero(request.data.get('avisar')), canal=canal)
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
+        return Response({"invitado": InvitadoSerializer(invitado).data, "confirmacion": confirmacion})
 
 
 class AvisarDatosView(APIView):

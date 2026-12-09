@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import Invitado, Envio, CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
-from invitations.pruebas import OTP_FIJO
+from invitations.pruebas import OTP_FIJO, con_inscripcion
 from security.services import auth_service
 
 
@@ -528,9 +528,9 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         # Sin DNI: le falta con la configuración por defecto. Pendiente: el panel no lo avisa (`Q_SIN_AVISO`),
-        # pero la invitación pública sí se lo pide
-        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
-                                           telefono="+51987654321")
+        # pero la invitación pública sí se lo pide. Con inscripción: el panel puede marcarlo confirmado
+        self.inv = con_inscripcion(Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com",
+                                                           telefono="+51987654321"))
         self.otro = Invitado.objects.create(nombres="Beto", ap_paterno="Paz", correo="beto@test.com",
                                             telefono="+51987654322", estado="confirmado")  # también sin DNI
 
@@ -750,7 +750,9 @@ class GarantiasFormularioPanelTests(TestCase):
                 self.assertEqual(self.patch({clave: ""}).status_code, 200)
 
     def test_lo_que_no_llega_no_se_exige(self):
-        # Cambio rápido de estado: solo estado y pases_confirmados, aunque le falten DNI y materno
+        # Cambio rápido de estado: solo estado y pases_confirmados, aunque le falten DNI y materno (confirmar
+        # solo exige que ya tenga su inscripción)
+        con_inscripcion(self.inv)
         res = self.patch({"estado": "confirmado", "pases_confirmados": 1})
         self.assertEqual(res.status_code, 200, res.data)
 

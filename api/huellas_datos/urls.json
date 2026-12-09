@@ -817,6 +817,44 @@
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
+  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitado-inscripcion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/inscripcion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InscripcionInvitadoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-inscribir",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/inscribir/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InscribirInvitadoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "lectura_cliente": true,
   "metodos": [
    "GET"

@@ -176,8 +176,48 @@ STORAGES = {
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Tests sin red: cualquier llamada HTTP real sin `patch` falla en vez de salir (core/pruebas.py)
+# Tests sin red y con el entorno fijo: cualquier llamada HTTP real sin `patch` falla en vez de salir, y los
+# ajustes de los que dependen los tests no cambian con el `.env` de cada máquina (core/pruebas.py)
 TEST_RUNNER = 'core.pruebas.RunnerSinRed'
+
+
+# Registro a consola (stderr), que es lo que recoge Railway. Sin esto, con DEBUG=False un error 500 no dejaba
+# traza en ningún sitio y los avisos del proyecto por debajo de WARNING se perdían.
+# - `django.request` escribe cada 5xx con su traza (ERROR) y cada 4xx en una línea (WARNING). Sin `mail_admins`.
+# - Los `logger` del proyecto (eventos de seguridad, inscripción manual, avisos) salen desde LOG_LEVEL (INFO).
+# - `core.registro.FormatoConsola` recorta de cada línea el token del invitado que va en la ruta, los valores
+#   que cita PostgreSQL en sus errores y los correos electrónicos.
+# - LOG_LEVEL=DEBUG solo abre el DEBUG del proyecto: Django y urllib3 se quedan en INFO / WARNING (su DEBUG
+#   escribe consultas SQL con sus valores y URL completas de los proveedores).
+_NIVELES_LOG = ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
+LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO').strip().upper() or 'INFO'
+if LOG_LEVEL not in _NIVELES_LOG:
+    warnings.warn(f'LOG_LEVEL={LOG_LEVEL!r} no es un nivel válido ({", ".join(_NIVELES_LOG)}): se usa INFO.')
+    LOG_LEVEL = 'INFO'
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'consola': {
+            'class': 'core.registro.FormatoConsola',
+            'format': '{asctime} {levelname} {name}: {message}',
+            'style': '{',
+        },
+    },
+    'handlers': {
+        'consola': {'class': 'logging.StreamHandler', 'formatter': 'consola'},
+    },
+    'root': {'handlers': ['consola'], 'level': LOG_LEVEL},
+    'loggers': {
+        # Sustituye los handlers por defecto de Django (consola solo con DEBUG=True y correo a los ADMINS)
+        'django': {
+            'handlers': ['consola'],
+            'level': 'INFO' if LOG_LEVEL == 'DEBUG' else LOG_LEVEL,
+            'propagate': False,
+        },
+        'urllib3': {'level': 'WARNING' if LOG_LEVEL in ('DEBUG', 'INFO') else LOG_LEVEL},
+    },
+}
 
 
 # Caché (hoy solo la usan los límites por IP de DRF).
