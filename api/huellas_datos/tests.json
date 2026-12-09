@@ -88,6 +88,8 @@
  "ConfiguracionCorreoTests.test_guardar_no_expone_token",
  "ConfiguracionCorreoTests.test_sandbox_requiere_inbox",
  "ConfiguracionCorreoTests.test_token_vacio_conserva_el_anterior",
+ "ConfiguracionNombreQuinceaneraTests.test_acceso_por_rol",
+ "ConfiguracionNombreQuinceaneraTests.test_nombre_del_evento_y_respaldo",
  "ConfirmacionInvitadoTests.test_confirmacion_guarda_datos_y_pases",
  "ConfirmacionInvitadoTests.test_confirmar_requiere_fecha_y_consentimiento_pero_no_dni",
  "ConfirmacionInvitadoTests.test_dni_enviado_no_reemplaza_el_del_anfitrion",

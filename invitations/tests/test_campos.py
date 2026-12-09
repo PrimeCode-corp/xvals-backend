@@ -1,6 +1,6 @@
 """Tests de los campos configurables (`ConfiguracionPanel`): obligatorios, activos, datos faltantes,
 "no asistirá", campos de respuesta e invitación bloqueada."""
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -1015,3 +1015,65 @@ class ReglaUnicaTests(TestCase):
         self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [otro.pk])
         self.assertEqual(res.data["omitidos_sin_responder"], 1)
         self.assertNotIn(sin_nombre.pk, [d["invitado_id"] for d in res.data["detalles"]])
+
+
+@override_settings(API_REQUIERE_TOKEN=True)
+class ConfiguracionNombreQuinceaneraTests(TestCase):
+    """`GET /api/configuracion/` trae `nombre_quinceanera` y `fecha_evento` (de `Evento`) para el panel."""
+
+    def setUp(self):
+        cache.clear()
+
+    def bearer_cliente_api(self, acceso):
+        _, auth, secret = auth_service.crear_cliente(f"front-{acceso}", acceso)
+        c = APIClient()
+        res = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}")
+        return c
+
+    def test_nombre_del_evento_y_respaldo(self):
+        from api.models import Evento
+        from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
+        from security.pruebas import _cliente_http, _usuario_con_rol
+        _usuario_con_rol("admin", "administrador")
+        c, _ = _cliente_http("admin")
+        # Sin evento: el mismo respaldo que los correos, nunca null ni vacío; la fecha no tiene respaldo
+        res = c.get("/api/configuracion/")
+        self.assertEqual(res.data["nombre_quinceanera"], NOMBRE_QUINCEANERA_DEFECTO)
+        self.assertIsNone(res.data["fecha_evento"])
+        evento = Evento.objects.create(slug="xv-panel", nombre_quinceanera="Amanda Claribel")
+        res = c.get("/api/configuracion/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["nombre_quinceanera"], "Amanda Claribel")
+        self.assertIsNone(res.data["fecha_evento"])  # evento sin fecha
+        Evento.objects.filter(pk=evento.pk).update(fecha=date(2026, 12, 21))
+        self.assertEqual(c.get("/api/configuracion/").data["fecha_evento"], "2026-12-21")
+        Evento.objects.filter(pk=evento.pk).update(nombre_quinceanera="  ")
+        self.assertEqual(c.get("/api/configuracion/").data["nombre_quinceanera"], NOMBRE_QUINCEANERA_DEFECTO)
+        # Solo lectura: el PATCH lo devuelve pero no lo cambia
+        Evento.objects.filter(pk=evento.pk).update(nombre_quinceanera="Amanda Claribel")
+        res = c.patch("/api/configuracion/", {"nombre_quinceanera": "Otra", "fecha_evento": "2030-01-01"},
+                      format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["nombre_quinceanera"], "Amanda Claribel")
+        self.assertEqual(res.data["fecha_evento"], "2026-12-21")
+        evento.refresh_from_db()
+        self.assertEqual((evento.nombre_quinceanera, evento.fecha), ("Amanda Claribel", date(2026, 12, 21)))
+
+    def test_acceso_por_rol(self):
+        from api.models import Evento
+        from security.pruebas import _cliente_http, _usuario_con_rol
+        Evento.objects.create(slug="xv-panel", nombre_quinceanera="Amanda Claribel", fecha=date(2026, 12, 21))
+        self.assertEqual(APIClient().get("/api/configuracion/").status_code, 401)
+        for username, rol in (("sa", "superadmin"), ("admin", "administrador"), ("lucia", "cliente")):
+            _usuario_con_rol(username, rol)
+            c, _ = _cliente_http(username)
+            res = c.get("/api/configuracion/")
+            self.assertEqual(res.status_code, 200, rol)
+            self.assertEqual(res.data["nombre_quinceanera"], "Amanda Claribel", rol)
+            self.assertEqual(res.data["fecha_evento"], "2026-12-21", rol)
+        res = self.bearer_cliente_api("panel").get("/api/configuracion/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["nombre_quinceanera"], "Amanda Claribel")
+        self.assertEqual(res.data["fecha_evento"], "2026-12-21")
+        self.assertEqual(self.bearer_cliente_api("invitacion").get("/api/configuracion/").status_code, 403)
