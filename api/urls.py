@@ -40,6 +40,8 @@ from invitations.views.panel import (
     InvitadoListCreateView,
     LimpiarRespuestaView,
     ReactivarInvitadoView,
+    InscripcionInvitadoView,
+    InscribirInvitadoView,
     RespuestasInvitadoView,
     RestaurarRespuestaView,
     RevertirRespuestaView,
@@ -128,6 +130,9 @@ urlpatterns = [
     # Historial de respuestas (fuente de verdad): ver, limpiar, revertir a la anterior y restaurar cualquiera
     path('invitados/<int:pk>/cancelar/', CancelarInvitadoView.as_view(), name='invitado-cancelar'),
     path('invitados/<int:pk>/reactivar/', ReactivarInvitadoView.as_view(), name='invitado-reactivar'),
+    # Inscripción manual: el anfitrión llena el formulario del "sí" por el invitado (sin código)
+    path('invitados/<int:pk>/inscripcion/', InscripcionInvitadoView.as_view(), name='invitado-inscripcion'),
+    path('invitados/<int:pk>/inscribir/', InscribirInvitadoView.as_view(), name='invitado-inscribir'),
     path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
     path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
          name='invitado-respuesta-restaurar'),

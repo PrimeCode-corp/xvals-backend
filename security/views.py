@@ -183,7 +183,7 @@ class CuentaView(CuentaBaseView):
         return Response(cuenta_service.datos_cuenta(request.user))
 
     def patch(self, request):
-        return Response(cuenta_service.actualizar_cuenta(request.user, request.data))
+        return Response(cuenta_service.actualizar_cuenta(request.user, request.data, ip=_ip_cliente(request)))
 
 
 class CuentaPasswordView(CuentaBaseView):
@@ -192,7 +192,7 @@ class CuentaPasswordView(CuentaBaseView):
     def post(self, request):
         return Response(cuenta_service.cambiar_password(
             request.user, self.sid(request), self.dato(request, "password_actual"),
-            self.dato(request, "password_nueva"),
+            self.dato(request, "password_nueva"), ip=_ip_cliente(request),
         ))
 
 
@@ -214,7 +214,9 @@ class CuentaDosPasosDesactivarView(CuentaBaseView):
     """`POST /api/cuenta/2fa/desactivar/` {password_actual} → la cuenta. 409 `obligatorio` si lo impone el entorno."""
 
     def post(self, request):
-        return Response(cuenta_service.desactivar_dos_pasos(request.user, self.dato(request, "password_actual")))
+        return Response(cuenta_service.desactivar_dos_pasos(
+            request.user, self.dato(request, "password_actual"), ip=_ip_cliente(request),
+        ))
 
 
 class CuentaSesionesView(CuentaBaseView):

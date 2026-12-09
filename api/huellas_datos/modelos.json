@@ -2701,6 +2701,22 @@
     "unique": false
    },
    {
+    "columna": "registrado_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "registrado_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
     "columna": "canal_confirmacion",
     "db_default": null,
     "db_index": false,

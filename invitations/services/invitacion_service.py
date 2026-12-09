@@ -17,6 +17,7 @@ import logging
 import math
 import secrets
 from datetime import datetime, time, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -464,46 +465,54 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         if faltantes:
             raise InvitacionError(409, error_bloqueo(faltantes))
 
-        respuesta = RespuestaInvitado.objects.create(
-            invitado=invitado,
-            asistencia=datos["asistencia"],
-            edad=datos.get("edad"),
-            alergias=datos.get("alergias", ""),
-            mensaje=datos.get("mensaje", ""),
-            consentimiento=datos.get("consentimiento", ""),
-            tutor_parentesco=datos.get("tutor_parentesco", ""),
-            tutor_nombre=datos.get("tutor_nombre", ""),
-            tutor_dni=datos.get("tutor_dni", ""),
-            verificado_por=canal,
-            ip=ip,
-            user_agent=(user_agent or "")[:500],
-            permiso_id=permiso_id,
-        )
-
-        # Datos del registro que completó (solo vacíos) y nombres del "sí": nunca los toca el historial
-        _aplicar_datos_faltantes(invitado, datos.get("completar") or {})
-        if asiste:
-            for campo in ("nombres", "ap_paterno", "ap_materno"):
-                if datos.get(campo):
-                    setattr(invitado, campo, datos[campo])
-        # La nueva respuesta pasa a ser la vigente: estado, edad, alergias, mensaje, Tutor (consentimiento,
-        # Ley 29733) y pase 1 se recalculan desde ella (nunca borra acompañantes). `canal_preferido`: el medio
-        # elegido manda; si no eligió, se conserva el anterior
-        canal_anterior = invitado.canal_preferido
-        invitado.respuesta_vigente = respuesta
-        respuestas_service.aplicar_respuesta_vigente(invitado, desde_panel=False)
-        canal_preferido = datos.get("canal_confirmacion") or canal_anterior
-        if canal_preferido != invitado.canal_preferido:
-            invitado.canal_preferido = canal_preferido
-            invitado.save(update_fields=["canal_preferido", "actualizado_en"])
+        respuesta = guardar_respuesta(invitado, datos, canal, ip=ip, user_agent=user_agent, permiso_id=permiso_id)
 
     # Ya confirmada la transacción: el resultado del envío va en la respuesta HTTP
     confirmacion = _notificar(invitado, respuesta, canal)
-    if confirmacion:
-        respuesta.canal_confirmacion = confirmacion["canal"]
-        respuesta.confirmacion_enviada = confirmacion["enviada"]
-        respuesta.save(update_fields=["canal_confirmacion", "confirmacion_enviada"])
     return respuesta, confirmacion
+
+
+def guardar_respuesta(invitado: Invitado, datos: dict, verificado_por: str, ip=None, user_agent: str = "",
+                      permiso_id: str = None, registrado_por=None) -> RespuestaInvitado:
+    """
+    Crea la fila del historial con `datos` (ya validados), la deja como `respuesta_vigente` y recalcula al invitado
+    desde ella. Dentro de una transacción y con el invitado ya bloqueado (`select_for_update`). La usan la respuesta
+    pública y la inscripción del panel (`inscripcion_service`, `verificado_por="panel"` + `registrado_por`).
+    """
+    respuesta = RespuestaInvitado.objects.create(
+        invitado=invitado,
+        asistencia=datos["asistencia"],
+        edad=datos.get("edad"),
+        alergias=datos.get("alergias", ""),
+        mensaje=datos.get("mensaje", ""),
+        consentimiento=datos.get("consentimiento", ""),
+        tutor_parentesco=datos.get("tutor_parentesco", ""),
+        tutor_nombre=datos.get("tutor_nombre", ""),
+        tutor_dni=datos.get("tutor_dni", ""),
+        verificado_por=verificado_por,
+        registrado_por=registrado_por,
+        ip=ip,
+        user_agent=(user_agent or "")[:500],
+        permiso_id=permiso_id,
+    )
+
+    # Datos del registro que completó (solo vacíos) y nombres del "sí": nunca los toca el historial
+    _aplicar_datos_faltantes(invitado, datos.get("completar") or {})
+    if datos["asistencia"] == Asistencia.SI:
+        for campo in ("nombres", "ap_paterno", "ap_materno"):
+            if datos.get(campo):
+                setattr(invitado, campo, datos[campo])
+    # La nueva respuesta pasa a ser la vigente: estado, edad, alergias, mensaje, Tutor (consentimiento,
+    # Ley 29733) y pase 1 se recalculan desde ella (nunca borra acompañantes). `canal_preferido`: el medio
+    # elegido manda; si no eligió, se conserva el anterior
+    canal_anterior = invitado.canal_preferido
+    invitado.respuesta_vigente = respuesta
+    respuestas_service.aplicar_respuesta_vigente(invitado, desde_panel=False)
+    canal_preferido = datos.get("canal_confirmacion") or canal_anterior
+    if canal_preferido != invitado.canal_preferido:
+        invitado.canal_preferido = canal_preferido
+        invitado.save(update_fields=["canal_preferido", "actualizado_en"])
+    return respuesta
 
 
 def _aplicar_datos_faltantes(invitado: Invitado, limpios: dict) -> list:
@@ -554,6 +563,8 @@ def canales_para_invitado(invitado: Invitado, elegido: str = None, verificado_po
     if not verificado_por:
         vigente = invitado.respuesta_vigente
         verificado_por = vigente.verificado_por if vigente else None
+    if verificado_por not in Canal.values:
+        verificado_por = None  # "panel" (inscripción manual) no es un medio de contacto
     primero = elegido or invitado.canal_preferido or verificado_por or Canal.WHATSAPP
     orden = [primero] + [c for c in (Canal.WHATSAPP, Canal.CORREO) if c != primero]
     return [c for c in orden if tiene_canal(invitado, c)]
@@ -565,11 +576,13 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
     en el formulario (o el preferido / el verificado) y, si falla, por el otro. Devuelve
     {"canal", "enviada"} con el canal por el que salió (o el último intentado), o None si no hubo canal.
     """
-    confirmacion = None
-    try:
-        confirmacion = _confirmar_al_invitado(invitado, respuesta, canal)
-    except Exception:
-        logger.exception("Falló la confirmación al invitado %s", invitado.pk)
+    confirmacion = _confirmar_al_invitado(invitado, respuesta, canal)
+    avisar_al_catering(invitado, respuesta)
+    return confirmacion
+
+
+def avisar_al_catering(invitado: Invitado, respuesta: RespuestaInvitado) -> None:
+    """Correo al catering con las alergias de un "sí" (si hay y están activas en Ajustes). Nunca lanza."""
     if (respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", "")
             and configuracion_panel().respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
         try:
@@ -582,7 +595,6 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
             )
         except Exception:
             logger.exception("Falló el aviso al catering (invitado %s)", invitado.pk)
-    return confirmacion
 
 
 SIN_DATO = "—"
@@ -671,14 +683,42 @@ def _enviar_por(invitado: Invitado, canal: str, resumen: dict) -> dict:
 
 
 def _confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
+    """Confirmación de la respuesta pública: `{"canal", "enviada"}` o None si no hubo canal."""
     # Si eligió medio en el formulario ya quedó como `canal_preferido`; si no, el preferido o el del permiso
-    canales = canales_para_invitado(invitado, verificado_por=canal)
+    confirmacion = confirmar_al_invitado(invitado, respuesta, canales_para_invitado(invitado, verificado_por=canal))
+    return confirmacion and {"canal": confirmacion["canal"], "enviada": confirmacion["enviada"]}
+
+
+ERROR_CONFIRMACION = "No se pudo enviar la confirmación."
+# gunicorn corta la petición a los 60 s y un intento puede tardar ~30 s (ver `avisos_service`): pasados estos
+# segundos no se empieza otro intento
+SEGUNDOS_PARA_INTENTAR = 25
+
+
+def confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, canales: list):
+    """
+    Envía la confirmación por el primero de `canales` que la acepte y lo anota en la respuesta (`canal_confirmacion`,
+    `confirmacion_enviada`). Devuelve `{"canal", "enviada", "error"}` (`error` None si salió; si falló, el primer
+    canal y el último error) o None sin canales (no se intentó nada). Nunca lanza. Llamar después del commit.
+    """
     if not canales:
         return None
-    resumen = resumen_respuesta(invitado, respuesta)
-    for medio in canales:
-        resultado = _enviar_por(invitado, medio, resumen)
-        if resultado.get("success"):
-            return {"canal": medio, "enviada": True}
-        logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, medio, resultado.get("error"))
-    return {"canal": canales[0], "enviada": False}
+    confirmacion = {"canal": canales[0], "enviada": False, "error": ERROR_CONFIRMACION}
+    limite = monotonic() + SEGUNDOS_PARA_INTENTAR
+    try:
+        resumen = resumen_respuesta(invitado, respuesta)
+        for medio in canales:
+            if medio != canales[0] and monotonic() > limite:
+                break
+            resultado = _enviar_por(invitado, medio, resumen)
+            if resultado.get("success"):
+                confirmacion = {"canal": medio, "enviada": True, "error": None}
+                break
+            confirmacion["error"] = str(resultado.get("error") or ERROR_CONFIRMACION)
+            logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, medio, resultado.get("error"))
+    except Exception:
+        logger.exception("Falló la confirmación al invitado %s", invitado.pk)
+    respuesta.canal_confirmacion = confirmacion["canal"]
+    respuesta.confirmacion_enviada = confirmacion["enviada"]
+    respuesta.save(update_fields=["canal_confirmacion", "confirmacion_enviada"])
+    return confirmacion

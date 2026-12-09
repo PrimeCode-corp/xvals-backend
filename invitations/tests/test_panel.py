@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
-from invitations.pruebas import OTP_FIJO
+from invitations.pruebas import OTP_FIJO, con_inscripcion
 from invitations.services import invitacion_service
 from invitations.services.confirmacion_service import calcular_edad
 from security.services import auth_service
@@ -21,9 +21,10 @@ class ConfirmacionInvitadoTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
-        self.invitado = Invitado.objects.create(
+        # Ya inscrito: confirmar desde aquí lo exige (409 `sin_inscripcion`, ver test_inscripcion)
+        self.invitado = con_inscripcion(Invitado.objects.create(
             evento=self.evento, nombre_completo="Juan Perez", pases_asignados=2, documento="12345678"
-        )  # 2 extra = 3 en total
+        ))  # 2 extra = 3 en total
         self.url = f"/api/invitados/token/{self.invitado.token}/"
 
     def payload(self, **extra):
@@ -102,7 +103,8 @@ class ConfirmacionInvitadoTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
 
     def test_sin_pases_extra_el_registro_ya_da_un_pase(self):
-        inv = Invitado.objects.create(evento=self.evento, nombre_completo="Solo Uno", documento="11112222")
+        inv = con_inscripcion(
+            Invitado.objects.create(evento=self.evento, nombre_completo="Solo Uno", documento="11112222"))
         self.assertEqual((inv.pases_asignados, inv.pases_totales), (0, 1))
         url = f"/api/invitados/token/{inv.token}/"
         sin_pases = self.payload(acompanantes=[])

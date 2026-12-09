@@ -344,7 +344,7 @@ class ConfirmacionWhatsAppTests(TestCase):
 class DisenoWhatsAppTests(TestCase):
     """Diseño actual: invitación `invitacion_xv_corona` y confirmación en dos plantillas hermanas."""
     RESUMEN_SI = {"asiste": True, "quinceanera": "Amanda Claribel", "saludo": "Raul Quispe",
-                  "nombre": "Raul Quispe Sánchez", "respuesta": "Asistiré", "edad": "23 años",
+                  "nombre": "Raul Quispe Sánchez", "respuesta": "Asistiré", "pases_extra": "0", "edad": "23 años",
                   "alergias": "Mariscos", "mensaje": "ggggg", "enlace": "https://www.xvals.net/i/tok"}
     RESUMEN_NO = {"asiste": False, "quinceanera": "Amanda Claribel", "saludo": "Jhosep Gómez",
                   "nombre": "Jhosep Marcelo Gómez", "respuesta": "No podré asistir", "edad": "—",
@@ -364,6 +364,7 @@ class DisenoWhatsAppTests(TestCase):
             "Tus datos registrados\n"
             "👤 Nombre: Raul Quispe Sánchez\n"
             "📝 Respuesta: Asistiré\n"
+            "🎟️ Pases extra: 0\n"
             "🎂 Edad: 23 años\n"
             "🍽️ Alergias o restricciones: Mariscos\n"
             "💌 Mensaje para la quinceañera: ggggg\n\n"
@@ -379,6 +380,7 @@ class DisenoWhatsAppTests(TestCase):
             "Tus datos registrados\n"
             "👤 Nombre: Jhosep Marcelo Gómez\n"
             "📝 Respuesta: No podré asistir\n"
+            "🎟️ Pases extra: —\n"
             "🎂 Edad: —\n"
             "🍽️ Alergias o restricciones: —\n"
             "💌 Mensaje para la quinceañera: :(\n\n"
@@ -525,6 +527,7 @@ class ConfirmacionNombresApellidosTests(TestCase):
             self.assertIn("Apellidos: {{5}}", cuerpo["text"])
 
 
+@override_settings(INVITACION_BASE_URL="https://www.xvals.net")  # el `.env` local puede traer otro dominio
 class ConfirmacionResumenTests(TestCase):
     """Diseño confirmacion_si_enlace_xv / confirmacion_no_enlace_xv: Nombre completo, Respuesta, Edad, Pases extra."""
 
