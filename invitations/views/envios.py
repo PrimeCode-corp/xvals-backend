@@ -10,7 +10,7 @@ from api.models import (
     Invitado, Envio, EstadoInvitado, EstadoEnvio, MensajeChat, RemitenteMensaje, Canal, ConfiguracionPanel,
 )
 from invitations.serializers import EnvioSerializer, MensajeChatSerializer
-from invitations.services import invitacion_service, pedir_datos_service
+from invitations.services import invitacion_service, pedir_datos_service, respuestas_service
 from invitations.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
 from invitations.services.mailtrap_service import enviar_invitacion_correo
 from invitations.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
@@ -208,7 +208,8 @@ class SimularRespuestaInvitadoView(APIView):
 
         # Si el mensaje contiene confirmación explícita, actualizar estado
         txt_lower = texto.lower()
-        if (invitado.estado != EstadoInvitado.CANCELADO
+        # Solo quien ya tiene su inscripción pasa a confirmado ("marcar como confirmado" la exige)
+        if (invitado.estado != EstadoInvitado.CANCELADO and respuestas_service.inscripcion_registrada(invitado)
                 and any(w in txt_lower for w in ["confirmo", "asistire", "asistiré", "si voy", "sí voy"])):
             invitado.estado = EstadoInvitado.CONFIRMADO
             if invitado.pases_confirmados == 0:

@@ -180,6 +180,12 @@
   "type": "index"
  },
  {
+  "name": "respuesta_invitado_registrado_por_id_c5778ab9",
+  "sql": "CREATE INDEX \"respuesta_invitado_registrado_por_id_c5778ab9\" ON \"respuesta_invitado\" (\"registrado_por_id\")",
+  "tabla": "respuesta_invitado",
+  "type": "index"
+ },
+ {
   "name": "sesion_panel_usuario_id_38f9f433",
   "sql": "CREATE INDEX \"sesion_panel_usuario_id_38f9f433\" ON \"sesion_panel\" (\"usuario_id\")",
   "tabla": "sesion_panel",
@@ -343,7 +349,7 @@
  },
  {
   "name": "respuesta_invitado",
-  "sql": "CREATE TABLE \"respuesta_invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"asistencia\" varchar(2) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"alergias\" varchar(120) NOT NULL, \"mensaje\" varchar(150) NOT NULL, \"consentimiento\" varchar(5) NOT NULL, \"tutor_parentesco\" varchar(12) NOT NULL, \"tutor_nombre\" varchar(80) NOT NULL, \"tutor_dni\" varchar(8) NOT NULL, \"verificado_por\" varchar(10) NOT NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"permiso_id\" varchar(32) NULL UNIQUE, \"canal_confirmacion\" varchar(10) NULL, \"confirmacion_enviada\" bool NULL)",
+  "sql": "CREATE TABLE \"respuesta_invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"asistencia\" varchar(2) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"alergias\" varchar(120) NOT NULL, \"mensaje\" varchar(150) NOT NULL, \"consentimiento\" varchar(5) NOT NULL, \"tutor_parentesco\" varchar(12) NOT NULL, \"tutor_nombre\" varchar(80) NOT NULL, \"tutor_dni\" varchar(8) NOT NULL, \"verificado_por\" varchar(10) NOT NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"permiso_id\" varchar(32) NULL UNIQUE, \"canal_confirmacion\" varchar(10) NULL, \"confirmacion_enviada\" bool NULL, \"registrado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "respuesta_invitado",
   "type": "table"
  },

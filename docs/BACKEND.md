@@ -3,6 +3,14 @@
 Guía del backend de XVals (Prime Code S.A.C.): qué hace, cómo está organizado y cómo se opera. Actualizado al
 30/11/2026.
 
+> **Estado del documento (08/12/2026).** Están al día con el código: la respuesta de `POST /api/respuestas/`, la
+> inscripción manual, "marcar como confirmado", cancelar / reactivar / avisos, `/api/salud/`, `LOG_LEVEL`,
+> "Operación" y "Documentos relacionados". El resto sigue como estaba el 30/11 y tiene partes viejas: el código ya
+> no vive todo en la app `api` (hay `common`, `messaging`, `security` e `invitations`), el código OTP de WhatsApp
+> sale por la plantilla de Meta y no por Prime Code, el panel tiene roles (superadmin, administrador, cliente),
+> dos pasos y recuperación de contraseña, y hay más endpoints (historial de respuestas, configuración de campos,
+> pedir datos). La referencia completa y vigente es `CLAUDE.md`.
+
 ## Qué hace
 
 XVals gestiona las invitaciones a los XV años de **Amanda Claribel**:
@@ -120,7 +128,7 @@ navegador es público.
 | `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min). Espera de 30 s **por canal** (cambiar de canal, p. ej. tras un 502 de WhatsApp, es inmediato) y tope de 5 por hora **por invitado, sumando ambos canales**. 429 `{motivo, reenviar_en, error}` con `motivo` `espera_reenvio` (solo ese canal) o `limite_envios` (los dos). Un código nuevo anula el anterior de cualquier canal. |
 | `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
-| `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}`. |
+| `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). |
 
 Flujo:
 
@@ -135,24 +143,244 @@ abrir enlace → GET invitacion → POST otp → POST otp/verificar → (permiso
 - **Canal de la confirmación:** `canal_confirmacion` del cuerpo → `canal_preferido` → canal del código. Si falla,
   se intenta el otro medio.
 
+#### Confirmación al invitado: qué significa `confirmacion` (cambio del 08/12/2026, afecta a `xvals-frontend`)
+
+`POST /api/respuestas/` responde 201 con la respuesta ya guardada y envía la confirmación después, en la misma
+petición. La clave `confirmacion` dice qué pasó con ese envío:
+
+| Valor | Significa |
+|---|---|
+| `{"canal": "whatsapp", "enviada": true}` | Salió por ese canal (puede ser el segundo que se intentó) |
+| `{"canal": "whatsapp", "enviada": false}` | Se intentó y no salió. `canal` es el primero que se intentó |
+| `null` | No se intentó: el invitado no tiene dato de ningún canal |
+
+Dos cosas cambiaron respecto a lo desplegado antes:
+
+1. **Un envío que falla con una excepción ya no devuelve `null`**: devuelve `{canal, enviada: false}`, igual que un
+   envío rechazado por el proveedor. Antes `null` mezclaba "no se intentó" con "falló de forma inesperada". Si el
+   frontend trataba `confirmacion == null` como "no pudimos enviarte la confirmación", ahora debe mirar
+   `enviada === false`; `null` queda solo para "no hay a dónde enviarla".
+2. **El segundo canal no se intenta si el primero tardó más de 25 s.** gunicorn corta la petición a los 60 s y un
+   intento puede tardar unos 30 s; un segundo intento podía dejar al invitado sin respuesta del servidor aunque su
+   asistencia ya estaba guardada. En ese caso la respuesta es `{canal: <el primero>, enviada: false}`.
+
+La respuesta del invitado **nunca** se pierde ni se revierte por un fallo de envío: el 201 llega igual. Las claves
+y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta pública no hay clave `error`.
+
 ### Panel
 
 | Método y ruta | Qué hace |
 |---|---|
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
-| `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2] }` |
+| `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"?, "canal"? }`; con `avisar` les avisa que su invitación se canceló |
 | `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
 | `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
 | `POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/` | Envío masivo |
 | `GET /api/envios/` | Historial de envíos |
 | `GET/POST /api/invitados/<id>/mensajes/` | Chat de WhatsApp con el invitado |
-| `GET/POST /api/invitados/token/<token>/` | Confirmación desde el panel |
+| `GET/POST /api/invitados/token/<token>/` | Confirmación desde el panel (409 `sin_inscripcion` si no tiene inscripción) |
+| `GET /api/invitados/<id>/inscripcion/` | Lo que debe pedir el formulario de inscripción manual |
+| `POST /api/invitados/<id>/inscribir/` | Inscripción manual: el anfitrión registra el "sí" por el invitado, sin código |
+| `POST /api/invitados/<id>/cancelar/` y `/reactivar/` | Cancela la invitación (cierra su enlace) o la abre otra vez |
+| `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales |
 | `GET/POST /api/waba/config/`, `POST /api/waba/test/` | Credenciales de Meta (solo usuarios) |
 | `GET/POST/DELETE /api/correo/config/`, `POST /api/correo/test/` | Credenciales de Mailtrap (solo usuarios) |
 | `GET /api/status/` | Estado del sistema y estadísticas |
-| `GET /api/salud/` | Healthcheck público |
+| `GET /api/salud/` | Healthcheck público: 503 si la base no responde o faltan migraciones (ver "Salud") |
+
+### Inscripción manual desde el panel
+
+Para el invitado que **no puede recibir el código** (no tiene su celular a mano, no usa correo): el anfitrión llena
+en el panel el mismo formulario del "sí" que el invitado vería en su invitación. No se pide OTP ni permiso.
+
+**Quién puede usarlo.** Superadmin, administrador y un cliente de la API con acceso `panel`. El rol `cliente` y un
+cliente de la API con acceso `invitacion` reciben 403; sin Bearer, 401. Vale para los dos endpoints.
+
+**`GET /api/invitados/<id>/inscripcion/`** → 200 siempre (los 409 los da el `POST`):
+
+```json
+{
+  "invitado": {"nombres": "Beto", "ap_paterno": "Ruiz", "ap_materno": null},
+  "campos": {"ap_paterno": true, "ap_materno": true, "alergias": true, "mensaje": false},
+  "campos_obligatorios": {"alergias": true, "mensaje": false},
+  "datos_faltantes_si_asiste": ["ap_materno"],
+  "datos_opcionales": ["dni"],
+  "edad_minima": 14,
+  "inscripcion_registrada": false,
+  "puede_inscribir": true
+}
+```
+
+Son las mismas listas que usa la invitación pública, calculadas con lo que hoy diga Ajustes: `campos` (qué campos
+están activos), `campos_obligatorios` (alergias y mensaje), `datos_faltantes_si_asiste` (vacíos y obligatorios: el
+formulario debe pedirlos) y `datos_opcionales` (vacíos y no obligatorios: se ofrecen). `puede_inscribir` es `false`
+si la invitación está cancelada o si ya está inscrito.
+
+**`POST /api/invitados/<id>/inscribir/`**. Todos los valores van como texto, y solo los que tienen valor:
+
+```json
+{
+  "edad": "34",
+  "consentimiento": "on",
+  "nombres": "María Elena",
+  "ap_paterno": "Quispe",
+  "ap_materno": "Rojas",
+  "dni": "45678912",
+  "alergias": "Mariscos",
+  "mensaje": "¡Felices XV!",
+  "avisar": true,
+  "canal": "auto"
+}
+```
+
+| Campo | Regla |
+|---|---|
+| `edad` | Obligatoria, de 14 a 120 |
+| `consentimiento` | Obligatorio y solo `"on"` (el invitado acepta el tratamiento de sus datos) |
+| `nombres`, `ap_paterno` | Se guardan solo si el invitado no los tiene; si ya los tiene, se ignoran |
+| `ap_materno` | Obligatorio u opcional según Ajustes. Se puede corregir; vacío conserva el guardado |
+| `dni` | Obligatorio u opcional según Ajustes. Solo se guarda si el invitado no tiene documento |
+| `alergias` (120), `mensaje` (150) | Según Ajustes: desactivado se ignora; activo y obligatorio se exige |
+| `avisar` | Opcional. Con `true` se envía al invitado la confirmación con sus datos |
+| `canal` | Opcional: `auto` (por defecto), `correo` o `whatsapp`. Solo cuenta con `avisar` |
+| `correo`, `telefono`, `tutor_*` | Se aceptan y se ignoran |
+
+Siempre es un "sí" con formulario: nunca reutiliza una confirmación anterior, aunque exista.
+
+**200**: `{"invitado": {…el invitado como en el detalle…}, "confirmacion": …}`. El invitado queda `confirmado` con
+su pase de titular; los pases de acompañantes no se tocan. `confirmacion`:
+
+| Valor | Significa |
+|---|---|
+| `null` | No se intentó enviar: no se pidió `avisar`, el invitado no tiene dato del canal pedido, o su invitación está anulada (el enlace no abriría) |
+| `{"canal": "whatsapp", "enviada": true, "error": null}` | Salió por ese canal |
+| `{"canal": "whatsapp", "enviada": false, "error": "Buzón lleno"}` | Se intentó y no salió: `canal` es el primero intentado y `error` el último motivo |
+
+Un fallo de envío no revierte la inscripción: sigue siendo 200. Con `canal: "auto"` se intenta el medio preferido
+del invitado (o WhatsApp si no tiene) y después el otro; un canal elegido va solo. Pasados 25 s no se empieza un
+segundo intento.
+
+**400** `{"error": "Revisa los datos del formulario.", "errores": {"<campo>": ["…"]}}`. Las claves de `errores`
+son los campos del formulario, y también `canal` si su valor no es válido. Nada se guarda.
+
+**409** `{"motivo", "error"}`:
+
+| `motivo` | Cuándo |
+|---|---|
+| `cancelado` | La invitación está cancelada: hay que reactivarla antes |
+| `ya_inscrito` | Ya está confirmado y su respuesta vigente es un "sí" con edad |
+
+Sí se puede inscribir a quien respondió "no", a quien fue marcado confirmado a mano sin inscripción y a quien tiene
+la invitación anulada.
+
+**Menores de 14 años: no se inscriben por esta vía.** Con `edad` menor de 14 la respuesta es 400 con
+`errores.edad`: "Los menores de 14 años no se pueden inscribir desde el panel: deben confirmar desde su invitación,
+con la autorización de su madre, padre o tutor." Es una decisión del dueño: la Ley 29733 exige el consentimiento
+del tutor de un menor de 14, y el anfitrión no puede marcarlo por él. Ese consentimiento solo se da en la
+invitación pública, donde el tutor pasa por el código y deja sus datos. La invitación pública no cambió: sigue
+aceptando menores con tutor.
+
+**Qué queda registrado.** Una fila en el historial de respuestas, que pasa a ser la vigente, con
+`verificado_por = "panel"` (las del invitado llevan `whatsapp` o `correo`), `registrado_por` (el usuario del panel
+que la hizo; vacío si llamó un cliente de la API), su IP y su navegador. Es la evidencia de quién registró el
+consentimiento. Además se anulan los códigos OTP y permisos pendientes del invitado.
+
+**Correo al catering.** Si hay alergias y `CATERING_CORREO` está definido, el aviso al catering sale siempre, con
+o sin `avisar`: no es un mensaje al invitado.
+
+### "Marcar como confirmado" exige la inscripción
+
+Pasar a `estado = "confirmado"` a un invitado que **no está confirmado** y no tiene inscripción responde:
+
+```json
+{"motivo": "sin_inscripcion",
+ "error": "Este invitado aún no tiene su inscripción: regístrala con «Inscribir» antes de marcarlo como confirmado."}
+```
+
+con estado **409**, y no guarda nada de lo enviado en esa petición. Aplica en tres sitios:
+
+- `PATCH /api/invitados/<id>/` con `estado: "confirmado"`;
+- `POST /api/invitados/token/<token>/` (confirmación desde el panel);
+- `POST /api/invitados/` creando un invitado ya confirmado (no se crea).
+
+"Tiene inscripción" significa que en su historial hay un "sí" con edad que todavía cuenta (del invitado o del
+panel). No es retroactivo: editar a quien **ya está** confirmado sigue respondiendo 200 aunque no tenga inscripción
+(el panel envía `estado` en cada edición). Si se limpia su respuesta, la exigencia vuelve. `simular-respuesta`
+guarda el mensaje, pero solo confirma al invitado si tiene inscripción.
+
+Claves nuevas, solo de lectura:
+
+| Dónde | Clave | Significa |
+|---|---|---|
+| `/api/invitados/` (lista y detalle) | `inscripcion_registrada` | Hay un "sí" con edad que cuenta: se le puede marcar confirmado |
+| `/api/invitados/` (lista y detalle) | `puede_inscribir` | No está cancelado ni inscrito: se puede mostrar "Inscribir" |
+| `GET /api/invitados/<id>/respuestas/` | `registrado_por` | Nombre (o usuario) de quien hizo la inscripción manual; `null` en las respuestas del invitado |
+
+En el historial, `verificado_por` puede valer ahora `panel`, además de `whatsapp` y `correo`.
+
+### Cancelar, reactivar y avisos al invitado
+
+**`POST /api/invitados/<id>/cancelar/ {avisar?, canal?}`** → 200 `{"invitado": {…}, "aviso": … | null}`. Pone
+`estado = "cancelado"` y cierra el enlace (la invitación pública responde 404). Conserva respuestas, pases y
+acompañantes, y anula los códigos y permisos pendientes. 409 `ya_cancelado` o `ingreso_registrado` (ya entró a la
+fiesta).
+
+**`POST /api/invitados/<id>/reactivar/`** → 200 con el invitado: abre el enlace y devuelve el estado que tenía
+antes de cancelar. No toca los pases. 409 `no_cancelado`.
+
+Mientras está cancelado:
+
+- un `PATCH` ignora `estado` y `activa` (solo `reactivar` lo trae de vuelta);
+- la confirmación por token, la inscripción manual y las acciones del historial responden 409 `cancelado`;
+- los envíos individuales responden 409 `{motivo: "cancelado"}`; los masivos, "pedir datos" y "avisar datos" lo
+  dejan fuera (con `invitado_ids` se cuenta en `omitidos_cancelados`);
+- una respuesta pública que llega con un permiso ya validado recibe 404.
+
+**Avisos.** `avisar: true` al cancelar o al eliminar varios (`POST /api/invitados/eliminar/`) envía "tu invitación
+fue cancelada"; `POST /api/invitados/avisar-datos/ {invitado_ids, canal?}` envía a cada uno sus datos actuales.
+`canal`: `auto` (el preferido del invitado o WhatsApp, y después el otro), `correo` o `whatsapp` (solo ese). 400
+`{canal}` o `{invitado_ids}` si el valor no es válido. El resultado tiene siempre estas claves:
+
+```json
+{"total_procesados": 1, "enviados_exitosos": 1, "fallidos": 0, "omitidos_sin_contacto": 0,
+ "omitidos_sin_invitacion": 0, "omitidos_cancelados": 0, "canal": "auto", "detalles": [ … ]}
+```
+
+- Salen después de guardar: un envío que falla cuenta en `fallidos` y no revierte la cancelación.
+- No crean filas de envío (`Envio`).
+- El aviso de cancelación solo va a quien recibió la invitación o respondió (el resto: `omitidos_sin_invitacion`),
+  nunca dos veces al mismo, y no lleva enlace.
+- El aviso de datos enlaza a `/confirmar`, o a `/datos` si la invitación está bloqueada por datos incompletos; el
+  documento va enmascarado.
+
+**"Faltan datos" y conteos.** Un invitado cancelado no tiene aviso de "Faltan datos": `datos_faltantes: []` e
+`invitacion_bloqueada: false`, y queda fuera de `?incompletos=1` (lista y exportación) y de los conteos `faltantes`
+de la configuración. Lo mismo vale para quien está pendiente (se le pide todo al confirmar) y para quien dijo que
+no asistirá; solo un invitado **confirmado** puede tener el aviso. Al reactivar, la regla vuelve a aplicarse. Una
+invitación anulada (`activa = false`) con otro estado conserva su aviso. En `/api/status/` y en los totales del
+chat, `total_invitados` no cuenta a los cancelados; la lista `/api/invitados/` y la exportación sin filtro sí los
+incluyen.
+
+### Salud (`GET /api/salud/`)
+
+Público, sin Bearer. Es el healthcheck de Railway.
+
+| Estado | Cuerpo | Cuándo |
+|---|---|---|
+| 200 | `{"ok": true}` | La base responde y todas las migraciones de este código están aplicadas |
+| 503 | `{"ok": false, "motivo": "migraciones_pendientes", "error": "Hay migraciones de la base de datos sin aplicar.", "pendientes": 2}` | Este código trae migraciones que la base no tiene |
+| 503 | `{"ok": false, "motivo": "base_no_disponible", "error": "La base de datos no responde."}` | No se pudo conectar o consultar |
+
+`pendientes` es un número; los nombres de las migraciones van solo al registro del servidor.
+
+**Qué significa para un deploy.** Railway arranca el contenedor nuevo y le manda tráfico cuando su healthcheck
+responde 200; mientras tanto sirve el anterior. Con migraciones sin aplicar el contenedor nuevo responde 503, el
+deploy **falla** y el anterior sigue sirviendo, en vez de quedar en línea un código que da 500 en cada consulta a
+una columna que no existe. Esto solo protege si el healthcheck `/api/salud/` está configurado en el servicio. Si
+alguien migra a mano, el contenedor se recupera solo en unos segundos. Lo contrario no es un error: un código
+anterior sobre una base con migraciones más nuevas (un rollback) responde 200.
 
 ### Importación desde Excel
 
@@ -220,6 +448,7 @@ Variables principales (todas en `.env.example`):
 | `MAILTRAP_*` | Correo (si el panel no tiene credenciales) |
 | `CATERING_CORREO` | Recibe las alergias de quienes confirman |
 | `CORS_*`, `THROTTLE_*` | Orígenes permitidos y límites por IP |
+| `LOG_LEVEL` | Nivel del registro a consola: `DEBUG`, `INFO` (por defecto), `WARNING`, `ERROR`, `CRITICAL` |
 
 ## Entornos
 
@@ -243,20 +472,59 @@ que se agregue `--prod`. `showmigrations`, `check`, `makemigrations` y `sqlmigra
 ```powershell
 .\venv\Scripts\Activate.ps1
 python manage.py runserver
-$env:USE_SQLITE='True'; python manage.py test api            # tests
+$env:USE_SQLITE='True'; python manage.py test api common messaging security invitations   # tests (las 5 apps)
 python manage.py makemigrations api -n <nombre>
 $env:DATABASE_URL='postgresql://…qa…'; python manage.py migrate   # migrar QA desde local
 python manage.py cliente_api crear <nombre> --acceso invitacion
 ```
 
-**Despliegue en Railway** (`railway.json`): `collectstatic` al construir, `migrate` antes de arrancar, gunicorn y
-healthcheck en `/api/salud/`. Si un deploy no corre las migraciones, los endpoints que tocan columnas nuevas
-responden 500 (pasó en QA con la migración 0012): revisar con `showmigrations` y migrar con la `DATABASE_URL` de ese entorno.
+**Despliegue en Railway.** Al construir, `collectstatic`; antes de arrancar, `migrate` (pre-deploy); después
+gunicorn, con healthcheck en `/api/salud/`. Esos cuatro valores se configuran **en la interfaz de Railway, por
+servicio**: build command, pre-deploy `/app/.venv/bin/python manage.py migrate --noinput`, start command y
+healthcheck `/api/salud/` (60 s). `railway.json` sigue en el repositorio, pero Railway lo declaró obsoleto (deja de
+funcionar el 01/01/2027) y no hay que dar por hecho que es lo que manda.
+
+- El 08/12/2026 producción desplegó el código de la migración 0030 sin que corriera `migrate`: la invitación
+  pública respondió 500 hasta que se aplicó a mano. La causa no se encontró. (Ya había pasado en QA con la 0012.)
+- Medido ese día en QA (commit `65f6efc`, con los cuatro valores en la interfaz): Railway sí lee `railway.json`
+  (el plan del build mostró su start command), pero el proceso que corrió fue el de la interfaz. El pre-deploy
+  corrió (`Applying api.0031_inscripcion_panel... OK`) y el healthcheck pasó; no se sabe si el `migrate` lo lanzó
+  el campo de la interfaz o el archivo.
+- Si un deploy no migra, `/api/salud/` responde 503 y el deploy falla (ver "Salud"). Para migrar a mano: revisar
+  con `showmigrations` y correr `migrate` con la `DATABASE_URL` de ese entorno.
+- El start command no lleva `--access-logfile -` (se quitó de `railway.json` el 08/12/2026): el registro de accesos
+  de gunicorn escribe la ruta de cada petición, con el token del invitado.
+
+**Registro (logs).** Todo sale por consola (stderr), que es lo que recoge Railway, con fecha, nivel y origen:
+`2026-12-08 20:49:41,898 ERROR django.request: Internal Server Error: /api/…`. Un error 500 sale con su traza;
+antes del 08/12/2026 no dejaba rastro. Los avisos del proyecto (bloqueos de login, inscripción manual, envíos
+fallidos) salen desde el nivel de `LOG_LEVEL`. Antes de escribir cada línea se recorta lo que no debe quedar en
+un log:
+
+| Qué | Cómo queda |
+|---|---|
+| Token del invitado o enlace de un solo uso en una ruta | `/api/invitacion/AbCd***/` (los 4 primeros caracteres) |
+| Valores que cita PostgreSQL en un error | `Key (documento)=(***)`, `Failing row contains (***)` |
+| Correos electrónicos | `ma*********@correo.com` |
+| Lo que alguien tecleó en el login sin tener cuenta | No se escribe: sale una huella corta (`huella 1a2b3c4d`) |
+
+Los números sueltos (ids de invitado, de proveedor) no se tocan: hacen falta para depurar.
+
+**Tests.** Corren en SQLite (`USE_SQLITE=True`); sin esa variable crearían una base de pruebas en el servidor del
+`.env`. Ninguno sale a la red: una llamada real a Meta o Mailtrap hace fallar la corrida. Desde el 08/12/2026 el
+resultado no depende del `.env` de cada máquina: el runner fija los ajustes que los tests dan por hechos (dos pasos
+apagado, límites por IP, minutos del permiso…). Antes, con `AUTH_2FA_ACTIVO=True` en el `.env` fallaban más de
+cien.
+
+El detalle de estos tres puntos está en `CLAUDE.md`.
 
 ## Documentos relacionados
 
-- `../.agents/skills/cambios-backend/RESPUESTA-BACKEND.md`: contrato de la invitación pública.
-- `../.agents/skills/cambios-backend/RESPUESTA-PEDIDOS-INVITACION.md`: datos registrados, canal de confirmación y
-  canal preferido.
-- `../.agents/skills/cambios-backend/CAMBIOS-IMPLEMENTADOS.md`: autenticación y clientes de la API.
-- `CLAUDE.md`: guía corta para trabajar en el código.
+Los contratos escritos para los frontends están en el repositorio `xvals-frontend`, carpeta `docs/` (la carpeta
+`.agents/skills/cambios-backend/` que nombraba este documento no existe):
+
+- `xvals-frontend/docs/RESPUESTA-BACKEND.md`: contrato de la invitación pública.
+- `xvals-frontend/docs/RESPUESTA-PEDIDOS-INVITACION.md`: datos registrados, canal de confirmación y canal preferido.
+- `xvals-frontend/docs/CAMBIOS-IMPLEMENTADOS.md`: autenticación y clientes de la API.
+- `docs/SOLICITUD-PANEL-ENVIO-MASIVO-FILTROS.md` (este repositorio): filtros del envío masivo.
+- `CLAUDE.md` (este repositorio): referencia completa y vigente para trabajar en el código.

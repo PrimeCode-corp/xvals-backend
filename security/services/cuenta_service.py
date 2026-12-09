@@ -102,8 +102,9 @@ def _limite_superado(hasta) -> CuentaError:
                              "reintentar_en": max(1, math.ceil((hasta - timezone.now()).total_seconds()))})
 
 
-def comprobar_password_actual(user, password: str) -> None:
-    """400 `errores.password_actual` {intentos_restantes} si no coincide; 429 tras demasiados fallos."""
+def comprobar_password_actual(user, password: str, ip=None) -> None:
+    """400 `errores.password_actual` {intentos_restantes} si no coincide; 429 tras demasiados fallos. `ip` solo
+    va al registro del bloqueo."""
     clave = str(user.pk)
     hasta = login_service._bloqueo_vigente(clave, TipoBloqueo.CUENTA)
     if hasta:
@@ -111,7 +112,7 @@ def comprobar_password_actual(user, password: str) -> None:
     if password and user.check_password(password):
         login_service.limpiar_bloqueo(clave, TipoBloqueo.CUENTA)
         return
-    bloqueada, hasta, restantes = login_service._sumar_fallo(clave, TipoBloqueo.CUENTA)
+    bloqueada, hasta, restantes = login_service._sumar_fallo(clave, TipoBloqueo.CUENTA, ip=ip)
     if bloqueada:
         raise _limite_superado(hasta)
     raise CuentaError(400, {"error": MENSAJE_PASSWORD_ACTUAL, "errores": {"password_actual": [MENSAJE_PASSWORD_ACTUAL]},
@@ -124,7 +125,7 @@ def _error_campo(campo: str, mensaje: str) -> CuentaError:
 
 # --------------------------------------------------------------------------- Editar datos
 
-def actualizar_cuenta(user, datos: dict) -> dict:
+def actualizar_cuenta(user, datos: dict, ip=None) -> dict:
     """
     PATCH: `nombres`, `apellidos` y `email` (este último exige `password_actual`). El email es único entre
     usuarios sin distinguir mayúsculas. Con la verificación en dos pasos activa (del usuario o del entorno) el
@@ -168,7 +169,7 @@ def actualizar_cuenta(user, datos: dict) -> dict:
         raise CuentaError(400, {"error": primero, "errores": errores})
 
     if email_cambia:
-        comprobar_password_actual(user, str(datos.get("password_actual") or ""))
+        comprobar_password_actual(user, str(datos.get("password_actual") or ""), ip=ip)
         user.email = email
         campos.append("email")
 
@@ -184,9 +185,9 @@ def actualizar_cuenta(user, datos: dict) -> dict:
 
 # --------------------------------------------------------------------------- Cambiar contraseña
 
-def cambiar_password(user, sid, password_actual: str, password_nueva: str) -> dict:
+def cambiar_password(user, sid, password_actual: str, password_nueva: str, ip=None) -> dict:
     """Cambia la contraseña y cierra las DEMÁS sesiones (la actual sigue). 400 por campo; 429 por el límite."""
-    comprobar_password_actual(user, password_actual)
+    comprobar_password_actual(user, password_actual, ip=ip)
     password_nueva = password_nueva or ""
     if user.check_password(password_nueva):
         raise _error_campo("password_nueva", "La contraseña nueva debe ser distinta de la actual.")
@@ -311,12 +312,12 @@ def confirmar_activacion(user, codigo: str) -> dict:
     return datos_cuenta(user)
 
 
-def desactivar_dos_pasos(user, password_actual: str) -> dict:
+def desactivar_dos_pasos(user, password_actual: str, ip=None) -> dict:
     """Exige la contraseña actual. 409 `obligatorio` si el entorno lo impone a todos."""
     if _cfg("AUTH_2FA_ACTIVO", False):
         raise CuentaError(409, {"error": "La verificación en dos pasos es obligatoria en este panel.",
                                 "motivo": "obligatorio"})
-    comprobar_password_actual(user, password_actual)
+    comprobar_password_actual(user, password_actual, ip=ip)
     perfil = perfil_seguridad_de(user)
     if perfil.dos_pasos_activo:
         perfil.dos_pasos_activo = False

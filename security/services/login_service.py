@@ -95,8 +95,25 @@ def _bloqueo_con_lock(clave: str, tipo: str) -> BloqueoLogin:
     return BloqueoLogin.objects.select_for_update().get(tipo=tipo, clave=clave)
 
 
-def _sumar_fallo(clave: str, tipo: str = TipoBloqueo.LOGIN) -> tuple:
-    """Suma un fallo a la clave. Devuelve (bloqueada, hasta, intentos_restantes)."""
+def _sujeto_del_bloqueo(clave: str, tipo: str) -> str:
+    """Cómo nombrar en el registro a quien quedó bloqueado, sin escribir nunca la clave: en el login es lo que
+    alguien tecleó en el campo usuario (puede ser una contraseña puesta en el campo equivocado). Con cuenta:
+    "usuario <id>". Sin cuenta: una huella corta de la clave (HMAC con `JWT_SECRET`), estable para poder contar
+    los bloqueos de una misma clave y sin vuelta atrás.
+
+    La consulta y el HMAC se hacen siempre, haya cuenta o no: el camino del bloqueo cuesta lo mismo en los dos
+    casos y el tiempo de respuesta no dice si la cuenta existe."""
+    if tipo == TipoBloqueo.CUENTA:  # la clave ya es el id del usuario autenticado
+        return f"usuario {clave}"
+    huella = _hmac("bloqueo", clave)[:8]
+    usuario_id = get_user_model().objects.filter(username__iexact=clave).values_list("pk", flat=True).first()
+    if usuario_id is not None:
+        return f"usuario {usuario_id}"
+    return f"clave sin cuenta (huella {huella})"
+
+
+def _sumar_fallo(clave: str, tipo: str = TipoBloqueo.LOGIN, ip=None) -> tuple:
+    """Suma un fallo a la clave. Devuelve (bloqueada, hasta, intentos_restantes). `ip` solo va al registro."""
     maximo = _cfg("AUTH_BLOQUEO_INTENTOS", 5)
     duracion = timedelta(minutes=_cfg("AUTH_BLOQUEO_MINUTOS", 15))
     ahora = timezone.now()
@@ -117,13 +134,13 @@ def _sumar_fallo(clave: str, tipo: str = TipoBloqueo.LOGIN) -> tuple:
             fila.bloqueado_hasta = ahora + duracion
         fila.save(update_fields=["fallos", "ultimo_fallo", "bloqueado_hasta"])
     if bloqueada:
-        logger.warning("Bloqueo temporal (%s) para la clave %r.", tipo, clave)
+        logger.warning("Bloqueo temporal (%s): %s, ip %s.", tipo, _sujeto_del_bloqueo(clave, tipo), ip or "-")
     return bloqueada, fila.bloqueado_hasta, restantes
 
 
-def _registrar_fallo(clave: str) -> None:
+def _registrar_fallo(clave: str, ip=None) -> None:
     """Contraseña incorrecta: 401 con `intentos_restantes` o, al llegar al máximo, 429 `cuenta_bloqueada`."""
-    bloqueada, hasta, restantes = _sumar_fallo(clave)
+    bloqueada, hasta, restantes = _sumar_fallo(clave, ip=ip)
     if bloqueada:
         raise _error_bloqueo(hasta)
     raise LoginError(401, {"error": MENSAJE_CREDENCIALES, "intentos_restantes": restantes})
@@ -162,7 +179,7 @@ def iniciar_sesion(username: str, password: str, ip=None, user_agent: str = "") 
     user = authenticate(username=username, password=password) if username and password else None
     if not user or not user.is_active:
         if clave:
-            _registrar_fallo(clave)
+            _registrar_fallo(clave, ip=ip)
         raise LoginError(401, {"error": MENSAJE_CREDENCIALES,
                                "intentos_restantes": _cfg("AUTH_BLOQUEO_INTENTOS", 5)})
     if requiere_dos_pasos(user):
@@ -275,7 +292,7 @@ def verificar_2fa(token: str, codigo: str, ip=None, user_agent: str = "") -> dic
             restantes = max(0, maximo - desafio.intentos)
             desafio.usado = restantes == 0
             desafio.save(update_fields=["intentos", "usado"])
-            bloqueada, hasta, restantes_cuenta = _sumar_fallo(_clave_desafio(desafio))
+            bloqueada, hasta, restantes_cuenta = _sumar_fallo(_clave_desafio(desafio), ip=ip)
             if bloqueada:
                 DesafioLogin.objects.filter(usuario_id=desafio.usuario_id, usado=False).update(usado=True)
                 error = _error_bloqueo(hasta)

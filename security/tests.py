@@ -187,6 +187,53 @@ class BloqueoLoginTests(TestCase):
     def login(self, username="admin", password="clave-segura-123"):
         return self.client.post("/api/auth/login", {"username": username, "password": password}, format="json")
 
+    def bloquear(self, username):
+        """Agota los intentos de esa clave y devuelve la línea que quedó en el registro."""
+        with self.assertLogs("security.services.login_service", level="WARNING") as registro:
+            for _ in range(3):
+                res = self.client.post("/api/auth/login", {"username": username, "password": "mala"},
+                                       format="json", HTTP_X_REAL_IP="190.235.10.7")
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(len(registro.output), 1)
+        return registro.output[0]
+
+    def test_el_bloqueo_de_un_usuario_real_registra_su_id_y_no_lo_tecleado(self):
+        from django.contrib.auth.models import User
+        linea = self.bloquear("  ADMIN ")
+        self.assertIn(f"Bloqueo temporal (login): usuario {User.objects.get(username='admin').pk}, "
+                      f"ip 190.235.10.7.", linea)
+        self.assertNotIn("admin", linea.lower())
+
+    def test_el_bloqueo_de_una_clave_sin_cuenta_registra_una_huella_estable(self):
+        from api.models import BloqueoLogin
+        tecleado = "MiContraseña-Secreta#2026"  # alguien escribe su contraseña en el campo usuario
+        linea = self.bloquear(tecleado)
+        self.assertRegex(linea, r"Bloqueo temporal \(login\): clave sin cuenta \(huella [0-9a-f]{8}\), "
+                                r"ip 190\.235\.10\.7\.$")
+        huella = linea.split("huella ")[1][:8]
+        for trozo in (tecleado, tecleado.lower(), "micontra", "secreta", "2026"):
+            self.assertNotIn(trozo, linea.lower())
+        # La misma clave da la misma huella (se puede contar "bloqueada N veces"); otra clave, otra huella
+        BloqueoLogin.objects.all().delete()
+        self.assertIn(f"huella {huella}", self.bloquear(tecleado))
+        otra = self.bloquear("otra-clave-distinta")
+        self.assertNotIn(huella, otra)
+        self.assertNotIn("otra-clave", otra)
+
+    def test_el_bloqueo_cuesta_las_mismas_consultas_exista_o_no_la_cuenta(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def consultas_del_bloqueo(username):
+            for _ in range(2):
+                self.login(username=username, password="mala")
+            with CaptureQueriesContext(connection) as consultas, \
+                    self.assertLogs("security.services.login_service", level="WARNING"):
+                self.assertEqual(self.login(username=username, password="mala").status_code, 429)
+            return len(consultas)
+
+        self.assertEqual(consultas_del_bloqueo("admin"), consultas_del_bloqueo("nadie-con-ese-nombre"))
+
     def test_intentos_restantes_y_bloqueo_aun_con_clave_correcta(self):
         res = self.login(password="mala")
         self.assertEqual(res.status_code, 401)
@@ -619,6 +666,26 @@ class CuentaDatosTests(CuentaBase):
         res = self.client.patch("/api/cuenta/", {"email": "nueva@correo.com", "password_actual": self.password},
                                 format="json")
         self.assertEqual((res.status_code, res.data["email"]), (200, "nueva@correo.com"))
+
+    def test_el_bloqueo_de_mi_cuenta_registra_el_id_y_la_ip_desde_cualquiera_de_sus_tres_entradas(self):
+        from api.models import BloqueoLogin
+        ip = {"HTTP_X_REAL_IP": "190.235.10.7"}
+        entradas = (
+            lambda: self.client.patch("/api/cuenta/", {"email": "otra@correo.com", "password_actual": "mala"},
+                                      format="json", **ip),
+            lambda: self.client.post("/api/cuenta/password/", {"password_actual": "mala", "password_nueva": "x"},
+                                     format="json", **ip),
+            lambda: self.client.post("/api/cuenta/2fa/desactivar/", {"password_actual": "mala"}, format="json", **ip),
+        )
+        for entrada in entradas:  # el fallo que bloquea llega por cada una de las tres
+            BloqueoLogin.objects.all().delete()
+            with self.assertLogs("security.services.login_service", level="WARNING") as registro:
+                for _ in range(3):
+                    res = entrada()
+            self.assertEqual(res.status_code, 429)
+            self.assertEqual(registro.output, [
+                f"WARNING:security.services.login_service:Bloqueo temporal (cuenta): usuario {self.user.pk}, "
+                f"ip 190.235.10.7."])
 
     def test_limite_password_actual_propio_de_la_cuenta(self):
         for restantes in (2, 1):

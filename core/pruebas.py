@@ -8,15 +8,28 @@ Prime Code…), la llamada lanza `LlamadaHttpEnTests` en vez de llegar al provee
 - `http.client.HTTPConnection.connect` (cubre también HTTPSConnection).
 Los `patch` de los tests sobre `requests.post` interceptan antes de llegar al adaptador, así que no les afecta.
 No se bloquean sockets: la base de datos de tests (PostgreSQL) los usa.
+
+Entorno fijo: los ajustes de `ENTORNO_FIJO` y los límites por IP de `LIMITES_FIJOS` valen lo mismo en toda
+máquina, diga lo que diga su `.env` (con `AUTH_2FA_ACTIVO=True` o un límite bajo fallaban más de cien tests que
+no fijaban el valor). Un test que necesita otro valor lo sigue fijando con `override_settings` / `self.settings`
+o con un `patch` de `ScopedRateThrottle.THROTTLE_RATES`, y al salir vuelve al valor de aquí.
+
+Registro: el handler de consola de `LOGGING` se calla durante los tests (ningún nivel sale por stderr), para que
+la salida sea solo la del runner. `assertLogs` / `assertNoLogs` no dependen de ese handler y siguen funcionando;
+un error 500 inesperado no se pierde, porque el cliente de tests relanza la excepción de la vista.
 """
 
 import http.client
+import logging
 import sys
 import traceback
 import urllib.request
 
 import requests.adapters
+from django.conf import settings
 from django.test.runner import DiscoverRunner
+from django.test.utils import override_settings
+from rest_framework.throttling import SimpleRateThrottle
 
 
 class LlamadaHttpEnTests(RuntimeError):
@@ -41,14 +54,35 @@ _PUNTOS = (
 )
 
 
+# Ajustes que los tests dan por hechos (son los valores por defecto del código)
+ENTORNO_FIJO = {
+    "AUTH_2FA_ACTIVO": False,
+    "AUTH_BLOQUEO_INTENTOS": 5,
+    "PERMISO_INVITACION_SEGUNDOS": 30 * 60,
+    "MAILTRAP_REPLY_TO": "",
+    "WABA_OTP_IDIOMA": "es_PE",
+}
+LIMITES_FIJOS = {"invitacion": "30/min", "login": "10/min", "recuperacion": "10/min"}
+HANDLER_CONSOLA = "consola"  # nombre del handler en `LOGGING`
+SIN_SALIDA = logging.CRITICAL + 1
+
+
 class RunnerSinRed(DiscoverRunner):
     def setup_test_environment(self, **kwargs):
         super().setup_test_environment(**kwargs)
         self._originales = [(objeto, nombre, getattr(objeto, nombre)) for objeto, nombre in _PUNTOS]
         for objeto, nombre in _PUNTOS:
             setattr(objeto, nombre, _bloqueada)
+        self._fijar_entorno()
+        self._callar_consola()
 
     def teardown_test_environment(self, **kwargs):
+        for handler, nivel in getattr(self, "_niveles_consola", []):
+            handler.setLevel(nivel)
+        if getattr(self, "_entorno", None):
+            SimpleRateThrottle.THROTTLE_RATES = self._limites_originales
+            self._entorno.disable()
+            self._entorno = None
         for objeto, nombre, original in getattr(self, "_originales", []):
             setattr(objeto, nombre, original)
         reales = intentos_reales()
@@ -57,6 +91,22 @@ class RunnerSinRed(DiscoverRunner):
             for intento in reales:
                 sys.stderr.write(f"  - {intento}\n")
         super().teardown_test_environment(**kwargs)
+
+    def _fijar_entorno(self):
+        rest_framework = {**settings.REST_FRAMEWORK, "DEFAULT_THROTTLE_RATES": dict(LIMITES_FIJOS)}
+        self._entorno = override_settings(**ENTORNO_FIJO, REST_FRAMEWORK=rest_framework)
+        self._entorno.enable()
+        # DRF copia los límites al importar `rest_framework.throttling`: cambiar el ajuste no basta, hay que
+        # cambiar el atributo que leen las clases (`ThrottlePorIp` lo hereda)
+        self._limites_originales = SimpleRateThrottle.THROTTLE_RATES
+        SimpleRateThrottle.THROTTLE_RATES = dict(LIMITES_FIJOS)
+
+    def _callar_consola(self):
+        handlers = {id(h): h for nombre in ("", "django") for h in logging.getLogger(nombre).handlers
+                    if h.get_name() == HANDLER_CONSOLA}
+        self._niveles_consola = [(h, h.level) for h in handlers.values()]
+        for handler in handlers.values():
+            handler.setLevel(SIN_SALIDA)
 
     def suite_result(self, suite, result, **kwargs):
         # Una llamada bloqueada cuenta como fallo aunque el código la haya atrapado (p. ej. `except Exception`)

@@ -1,12 +1,10 @@
 """Vistas transversales: healthcheck de Railway y diagnóstico de red (solo superadmin)."""
 
-from django.db import connection
-from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.services import diagnostico_service
+from common.services import diagnostico_service, salud_service
 
 
 class DiagnosticoRedView(APIView):
@@ -26,13 +24,17 @@ class DiagnosticoRedView(APIView):
 
 
 class SaludView(APIView):
-    """`GET /api/salud/`: público y sin datos, para el healthcheck de Railway."""
+    """`GET /api/salud/`: público y sin datos, para el healthcheck de Railway. 200 `{ok: true}`; 503
+    `{ok: false, motivo: "base_no_disponible" | "migraciones_pendientes", error, pendientes?}` cuando la base no
+    responde o este código tiene migraciones sin aplicar (`salud_service`): el deploy falla y sigue el anterior."""
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    def handle_exception(self, exc):
+        if isinstance(exc, salud_service.SaludError):
+            return Response(exc.data, status=exc.status)
+        return super().handle_exception(exc)
+
     def get(self, request):
-        try:
-            connection.ensure_connection()
-        except Exception:
-            return Response({"ok": False}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        salud_service.comprobar()
         return Response({"ok": True})

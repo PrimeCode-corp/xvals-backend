@@ -41,6 +41,11 @@ class ParentescoTutor(models.TextChoices):
     TUTOR_LEGAL = "Tutor legal", "Tutor legal"
 
 
+# Desde esta edad el invitado consiente por sí mismo el tratamiento de sus datos; antes lo hace su madre, padre o
+# tutor (Ley 29733). El panel no inscribe a menores de esta edad (`inscripcion_service`)
+EDAD_CONSENTIMIENTO_PROPIO = 14
+
+
 class RegaloModo(models.TextChoices):
     NINGUNO = "ninguno", "Sin regalo"
     OPCIONAL = "opcional", "Opcional"
@@ -62,6 +67,16 @@ class OrigenInvitado(models.TextChoices):
 class Canal(models.TextChoices):
     WHATSAPP = "whatsapp", "WhatsApp"
     CORREO = "correo", "Correo"
+
+
+class VerificadoPor(models.TextChoices):
+    """
+    Cómo se comprobó quién registró una respuesta (`RespuestaInvitado.verificado_por`): el canal del OTP del invitado
+    o el panel (inscripción manual del anfitrión, sin OTP). "panel" no es un canal de contacto: no va en `Canal`.
+    """
+    WHATSAPP = "whatsapp", "WhatsApp"
+    CORREO = "correo", "Correo"
+    PANEL = "panel", "Panel (inscripción manual)"
 
 
 class TipoLote(models.TextChoices):
@@ -690,7 +705,8 @@ class RespuestaInvitado(models.Model):
     para restaurarla (el "sí" sin formulario copia los datos que reutiliza). La que cuenta es la que apunta
     `Invitado.respuesta_vigente` (`respuestas_service`), no necesariamente la más reciente: el panel puede
     limpiarla, revertirla a la anterior o restaurar cualquiera.
-    Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha.
+    Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha. La inscripción manual
+    del panel (`inscripcion_service`) queda con `verificado_por="panel"`, `registrado_por` y la IP de ese usuario.
     """
     invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="respuestas")
     asistencia = models.CharField(max_length=2, choices=Asistencia.choices)
@@ -701,7 +717,11 @@ class RespuestaInvitado(models.Model):
     tutor_parentesco = models.CharField(max_length=12, choices=ParentescoTutor.choices, blank=True)
     tutor_nombre = models.CharField(max_length=80, blank=True)
     tutor_dni = models.CharField(max_length=8, blank=True)
-    verificado_por = models.CharField(max_length=10, choices=Canal.choices)
+    verificado_por = models.CharField(max_length=10, choices=VerificadoPor.choices)
+    # Usuario del panel que la registró (inscripción manual). Vacío en las respuestas del invitado y si la registró
+    # un cliente de la API
+    registrado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="+")
     # Canal por el que se intentó enviar la confirmación y si el proveedor la aceptó (None = no se intentó)
     canal_confirmacion = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
     confirmacion_enviada = models.BooleanField(null=True, blank=True)
