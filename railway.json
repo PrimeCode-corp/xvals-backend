@@ -6,7 +6,7 @@
   },
   "deploy": {
     "preDeployCommand": ["python manage.py migrate --noinput"],
-    "startCommand": "gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 60 --access-logfile -",
+    "startCommand": "gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 60",
     "healthcheckPath": "/api/salud/",
     "healthcheckTimeout": 60,
     "restartPolicyType": "ON_FAILURE",
