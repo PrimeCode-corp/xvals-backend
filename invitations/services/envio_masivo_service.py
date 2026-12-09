@@ -3,7 +3,8 @@ Selección de destinatarios del envío masivo (WhatsApp y correo).
 
 Parámetros del cuerpo (`POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/`):
 
-- `invitado_ids`: lista explícita. Si viene, se envía solo a esos y se ignoran los filtros.
+- `invitado_ids`: lista explícita. Si viene, se envía solo a esos y se ignoran los filtros. Los cancelados o anulados
+  se omiten (`filtros.omitidos_cancelados`; 0 sin `invitado_ids`).
 - `destinatarios`: `todos` (defecto) o `pendientes` (solo `estado=pendiente`: aún no aceptan ni rechazan).
   Nunca incluye invitaciones anuladas (`activa=False`) ni invitados cancelados.
 - `omitir_enviados`: `true` (defecto) salta a quien ya tiene un envío exitoso por ese canal;
@@ -12,13 +13,17 @@ Parámetros del cuerpo (`POST /api/invitados/enviar-masivo-waba/` y `/enviar-mas
 Correo y celular pueden ser opcionales (`ConfiguracionPanel`): quien no tiene el dato del canal se omite en
 silencio, también con `invitado_ids`, sin crear un `Envio` fallido (`filtros.omitidos_sin_dato`).
 """
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Q
 
 from api.models import Canal, ConfiguracionPanel, Envio, EstadoEnvio, EstadoInvitado, Invitado
 
 DESTINATARIOS_TODOS = "todos"
 DESTINATARIOS_PENDIENTES = "pendientes"
 DESTINATARIOS_VALIDOS = (DESTINATARIOS_TODOS, DESTINATARIOS_PENDIENTES)
+
+
+# Invitación cancelada o anulada: su enlace no abre, así que no se le envía nada
+Q_CANCELADOS = Q(activa=False) | Q(estado=EstadoInvitado.CANCELADO)
 
 
 class EnvioMasivoError(Exception):
@@ -50,12 +55,13 @@ def invitados_para_envio_masivo(canal: str, datos) -> tuple:
     bloqueados = ConfiguracionPanel.actual().filtro_incompletos()
     ids = datos.get("invitado_ids") or []
     if ids:
-        elegidos = Invitado.objects.filter(id__in=ids)
+        pedidos = Invitado.objects.filter(id__in=ids)
+        elegidos = pedidos.exclude(Q_CANCELADOS)
         con_dato = elegidos.exclude(**{campo: ""})
         incompletos = con_dato.filter(bloqueados).count()
         return con_dato.exclude(bloqueados).order_by("id"), {
             "invitado_ids": list(ids), "omitidos_sin_dato": elegidos.count() - con_dato.count(),
-            "omitidos_datos_incompletos": incompletos,
+            "omitidos_datos_incompletos": incompletos, "omitidos_cancelados": pedidos.filter(Q_CANCELADOS).count(),
         }
 
     destinatarios = str(datos.get("destinatarios") or DESTINATARIOS_TODOS).strip().lower()
@@ -65,7 +71,7 @@ def invitados_para_envio_masivo(canal: str, datos) -> tuple:
         })
     omitir_enviados = _a_bool(datos.get("omitir_enviados"), True)
 
-    invitados = Invitado.objects.filter(activa=True).exclude(estado=EstadoInvitado.CANCELADO)
+    invitados = Invitado.objects.exclude(Q_CANCELADOS)
     if destinatarios == DESTINATARIOS_PENDIENTES:
         invitados = invitados.filter(estado=EstadoInvitado.PENDIENTE)
     if omitir_enviados:
@@ -77,5 +83,5 @@ def invitados_para_envio_masivo(canal: str, datos) -> tuple:
     incompletos = invitados.filter(bloqueados).count()
     invitados = invitados.exclude(bloqueados)
     filtros = {"destinatarios": destinatarios, "omitir_enviados": omitir_enviados, "omitidos_sin_dato": sin_dato,
-               "omitidos_datos_incompletos": incompletos}
+               "omitidos_datos_incompletos": incompletos, "omitidos_cancelados": 0}
     return invitados.order_by("id"), filtros

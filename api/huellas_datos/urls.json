@@ -739,6 +739,25 @@
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-avisar-datos",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/avisar-datos/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "AvisarDatosView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "lectura_cliente": true,
   "metodos": [
    "DELETE",
@@ -755,6 +774,44 @@
   "throttle_scope": null,
   "throttles": [],
   "vista": "InvitadoDetailView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-cancelar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/cancelar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CancelarInvitadoView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitado-reactivar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/reactivar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ReactivarInvitadoView"
  },
  {
   "autenticacion": [

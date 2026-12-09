@@ -448,6 +448,8 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
 
     with transaction.atomic():
         invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+        if not invitado.activa:  # la cancelaron desde el panel después de validar el permiso
+            raise InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
         # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
