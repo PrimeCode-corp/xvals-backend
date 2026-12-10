@@ -9,7 +9,6 @@ from django.db.models import Value, Q
 from django.db.models.functions import Concat
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -162,22 +161,45 @@ class ConfiguracionPanelView(APIView):
     post = patch  # el panel guarda las demás configuraciones con POST
 
 
+def _parametro(request, nombre: str):
+    """Valor de un parámetro de la URL; None si no vino. Repetido, se junta con comas: no se descarta ninguno."""
+    return ','.join(request.query_params.getlist(nombre)) if nombre in request.query_params else None
+
+
+class ColumnasExportacionView(APIView):
+    """`GET /api/invitados/exportar/columnas/`: las columnas que quien llama puede elegir al exportar, en su orden."""
+
+    def get(self, request):
+        return Response({"columnas": exportacion_service.catalogo_publico(
+            rol_usuario(request.user), ConfiguracionPanel.actual())})
+
+
 class ExportarInvitadosExcelView(APIView):
     """
-    `GET /api/invitados/exportar/[?search=&incompletos=1]`: participantes en .xlsx (mismos filtros que la lista).
-    Con `incompletos=1` sirve para llenar los datos faltantes y subirlo con `modo=completar`.
+    `GET /api/invitados/exportar/[?search=&incompletos=1&estado=confirmado&columnas=dni,nombres]`: participantes
+    en .xlsx (mismos filtros que la lista; `incompletos=1`: solo los que tienen el aviso "Faltan datos").
+    `estado`: solo los de ese `Invitado.estado` (el nombre del archivo lo dice); sin el parámetro, todos. Vacío o
+    desconocido → 400 `estado_invalido`.
+    `columnas`: claves de `exportar/columnas/`; sin el parámetro salen todas las de quien llama (el superadmin,
+    también las informativas; el administrador, solo las del formato de importación). Una que no puede exportar, o
+    ninguna → 400 `columnas_invalidas`.
     """
 
     def get(self, request):
         search = request.query_params.get('search', '').strip()
         config = ConfiguracionPanel.actual()
+        estado = _parametro(request, 'estado')
+        try:
+            columnas = exportacion_service.elegir_columnas(rol_usuario(request.user), config,
+                                                           _parametro(request, 'columnas'))
+            invitados = exportacion_service.filtrar_por_estado(Invitado.objects.all(), estado)
+        except exportacion_service.ExportacionError as e:
+            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
         queryset = _filtrar_invitados(
-            Invitado.objects.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
+            invitados.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
             incompletos=_es_verdadero(request.query_params.get('incompletos')))
-        columnas = [exportacion_service.COLUMNAS[importacion_service.CAMPOS.index(c)]
-                    for c in importacion_service.campos_activos(config)]
-        contenido = exportacion_service.excel_invitados(queryset, columnas)
-        nombre = f"participantes_{timezone.localdate():%Y-%m-%d}.xlsx"
+        contenido = exportacion_service.excel_invitados(queryset, columnas, config)
+        nombre = exportacion_service.nombre_archivo(estado)
         respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
         respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
         respuesta['Access-Control-Expose-Headers'] = 'Content-Disposition'

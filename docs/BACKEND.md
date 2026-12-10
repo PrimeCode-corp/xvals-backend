@@ -174,7 +174,8 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"?, "canal"? }`; con `avisar` les avisa que su invitación se canceló |
-| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA |
+| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado (ver "Exportación a Excel") |
+| `GET /api/invitados/exportar/columnas/` | Columnas que quien llama puede elegir al exportar (ver "Exportación a Excel") |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
 | `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
 | `POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/` | Envío masivo |
@@ -392,6 +393,59 @@ deploy **falla** y el anterior sigue sirviendo, en vez de quedar en línea un c�
 una columna que no existe. Esto solo protege si el healthcheck `/api/salud/` está configurado en el servicio. Si
 alguien migra a mano, el contenedor se recupera solo en unos segundos. Lo contrario no es un error: un código
 anterior sobre una base con migraciones más nuevas (un rollback) responde 200.
+
+### Exportación a Excel
+
+Quien puede exportar (superadmin, administrador y un cliente de la API con acceso `panel`) puede elegir qué columnas
+salen. El rol `cliente` y un cliente de la API con acceso `invitacion` reciben 403; sin Bearer, 401. Vale para los
+dos endpoints.
+
+**`GET /api/invitados/exportar/columnas/`** → 200 con las columnas que **ese** llamador puede exportar hoy, en el
+orden en que salen en el Excel (sin las de campos inactivos en Ajustes):
+
+```json
+{"columnas": [
+  {"clave": "dni", "etiqueta": "DNI", "titulo": "DNI", "grupo": "Datos del participante", "preseleccionada": true},
+  {"clave": "estado", "etiqueta": "Estado", "titulo": "ESTADO", "grupo": "Respuesta", "preseleccionada": true}
+]}
+```
+
+- `clave`: identificador estable, el que se envía en `columnas`. `titulo`: encabezado en el Excel. `etiqueta`: texto
+  del check. `preseleccionada`: si el check empieza marcado. Hoy: las del formato de importación y, de las
+  informativas, `estado`, `acompanantes`, `edad`, `mensaje`, `consentimiento`, `tutor_nombre`, `tutor_parentesco` y
+  `tutor_dni`. Solo marca los checks: sin `columnas`, el Excel sigue trayendo todas.
+- `grupo`: sección del check ("Datos del participante", "Respuesta", "Tutor y consentimiento", "Envíos", "Otros").
+  Las columnas de un grupo **no siempre van seguidas**: hay que agrupar por el nombre, no por cambios consecutivos.
+- Solo el superadmin recibe las informativas (`exportacion_service.ROLES_INFORMATIVAS`); los demás, las del formato
+  de importación.
+
+**`GET /api/invitados/exportar/?columnas=dni,nombres,estado`** (junto a `search`, `incompletos` y `estado`): el Excel trae solo
+esas, en el orden del catálogo y no en el del parámetro. Sin `columnas`, todas las de quien llama. Si llega vacío o con
+una clave desconocida, de un campo inactivo o que ese llamador no puede exportar, no hay archivo:
+
+```json
+{"error": "No se pudo exportar con las columnas elegidas. Vuelve a elegirlas e inténtalo de nuevo.",
+ "motivo": "columnas_invalidas", "errores": {"columnas": ["La columna «estado» no está disponible."]}}
+```
+
+**`GET /api/invitados/exportar/?estado=confirmado`** (se combina con `search`, `incompletos` y `columnas`): solo los
+invitados con ese `estado`. Sin el parámetro salen todos, cancelados incluidos. El nombre del archivo lo indica:
+
+| `estado` | Archivo |
+|---|---|
+| (sin el parámetro) | `participantes_<fecha>.xlsx` |
+| `pendiente` | `participantes_pendientes_<fecha>.xlsx` |
+| `confirmado` | `participantes_confirmados_<fecha>.xlsx` |
+| `rechazado` | `participantes_no_asistiran_<fecha>.xlsx` |
+| `cancelado` | `participantes_cancelados_<fecha>.xlsx` |
+
+Solo los confirmados pueden tener el aviso "Faltan datos", así que `incompletos=1` con otro estado da un Excel sin
+filas. Un solo estado por pedido; vacío, repetido o desconocido → 400:
+
+```json
+{"error": "No se pudo exportar: el estado elegido no es válido.",
+ "motivo": "estado_invalido", "errores": {"estado": ["El estado «otro» no existe."]}}
+```
 
 ### Importación desde Excel
 

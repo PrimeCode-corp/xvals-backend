@@ -9,10 +9,13 @@ from django.utils import timezone
 
 from rest_framework.test import APIClient
 
-from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
+from api.models import (
+    Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Envio, Pase, RespuestaInvitado, Tutor,
+)
 from invitations.pruebas import OTP_FIJO, con_inscripcion
-from invitations.services import invitacion_service
+from invitations.services import exportacion_service, importacion_service, invitacion_service
 from invitations.services.confirmacion_service import calcular_edad
+from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
 
 
@@ -168,6 +171,282 @@ class ExportarExcelTests(TestCase):
     @override_settings(API_REQUIERE_TOKEN=True)
     def test_requiere_bearer(self):
         self.assertEqual(APIClient().get("/api/invitados/exportar/").status_code, 401)
+
+    BASE = ["DNI", "NOMBRE", "APELLIDO PATERNO", "APELLIDO MATERNO", "CORREO", "TELEFONO", "PASES EXTRA"]
+
+    INFORMATIVAS = [c.titulo for c in exportacion_service.CATALOGO if c.informativa]
+
+    def exportar(self, superusuario=True, **params):
+        """(encabezado, filas como {título: celda}, contenido) del Excel que recibe ese rol."""
+        from io import BytesIO
+        from django.contrib.auth import get_user_model
+        from openpyxl import load_workbook
+        User = get_user_model()
+        user = User.objects.filter(username="u").first() or User.objects.create_user("u", "u@test.com", "x")
+        user.is_superuser = superusuario
+        user.save()
+        c = APIClient()
+        c.force_authenticate(user)
+        res = c.get("/api/invitados/exportar/", params)
+        self.assertEqual(res.status_code, 200)
+        filas = list(load_workbook(BytesIO(res.content)).active.iter_rows())
+        encabezado = [celda.value for celda in filas[0]]
+        return encabezado, [dict(zip(encabezado, f)) for f in filas[1:]], res.content
+
+    def invitado_completo(self):
+        ana = Invitado.objects.create(
+            nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="ana@test.com", telefono="+51987654321",
+            pases_asignados=1, pases_confirmados=2, estado=EstadoInvitado.CONFIRMADO, edad=13,
+            restricciones_alimentarias="Maní", mensaje_para_quinceanera="=1+1", notas_internas="Mesa\x07 4",
+            respondido_en=timezone.now())
+        Tutor.objects.create(invitado=ana, consentimiento=True, consentimiento_en=timezone.now(), dni="00000012",
+                             nombre="Rosa Paz", parentesco="Madre")
+        ana.respuesta_vigente = RespuestaInvitado.objects.create(invitado=ana, asistencia="si",
+                                                                 verificado_por="whatsapp")
+        ana.save()
+        Pase.objects.create(invitado=ana, numero=1, es_titular=True, nombre_completo="Ana Ruiz")
+        Pase.objects.create(invitado=ana, numero=2, nombre_completo="Luis Soto")
+        Envio.objects.create(invitado=ana, canal="whatsapp", destino="+51987654321", estado="fallido")
+        Envio.objects.create(invitado=ana, canal="whatsapp", destino="+51987654321", estado="leido",
+                             enviado_en=timezone.now())
+        return ana
+
+    def test_superadmin_recibe_todas_las_columnas_informativas(self):
+        ana = self.invitado_completo()
+        encabezado, filas, _ = self.exportar()
+        self.assertEqual(encabezado, self.BASE + self.INFORMATIVAS)
+        fila = {titulo: celda.value for titulo, celda in filas[0].items()}
+        esperado = {
+            "DNI": "01234567", "ESTADO": "Confirmado", "PASES TOTALES": 2, "PASES CONFIRMADOS": 2,
+            "ACOMPAÑANTES": "Luis Soto", "EDAD": 13, "ALERGIAS O RESTRICCIONES": "Maní",
+            "RESPUESTA VERIFICADA POR": "WhatsApp", "CONSENTIMIENTO": "Sí", "NOMBRE DEL TUTOR": "Rosa Paz",
+            "PARENTESCO DEL TUTOR": "Madre", "DNI DEL TUTOR": "00000012", "INVITACION BLOQUEADA": "No",
+            "ULTIMO ENVIO WHATSAPP": "Leído", "ULTIMO ENVIO CORREO": None, "ORIGEN": "Manual",
+            "NOTAS INTERNAS": "Mesa 4",  # sin el carácter de control, que Excel no admite
+        }
+        self.assertEqual({c: fila[c] for c in esperado}, esperado)
+        self.assertIn(ana.token, fila["ENLACE DE INVITACION"])
+        local = timezone.localtime(ana.respondido_en).replace(tzinfo=None)
+        self.assertLess(abs(fila["RESPONDIDO EN"] - local), timedelta(seconds=1))
+        # Lo que escribe el invitado nunca se evalúa como fórmula
+        mensaje = filas[0]["PALABRAS PARA LA QUINCEAÑERA"]
+        self.assertEqual((mensaje.value, mensaje.data_type), ("=1+1", "s"))
+
+    def test_invitado_sin_responder_no_falla(self):
+        Invitado.objects.create(correo="solo@test.com")
+        _, filas, _ = self.exportar()
+        self.assertEqual((filas[0]["ESTADO"].value, filas[0]["CONSENTIMIENTO"].value), ("Pendiente", "No"))
+        self.assertIsNone(filas[0]["RESPONDIDO EN"].value)
+
+    def test_administrador_no_recibe_las_informativas(self):
+        self.invitado_completo()
+        self.assertEqual(self.exportar(superusuario=False)[0], self.BASE)
+
+    def test_informativas_de_campos_inactivos_no_salen(self):
+        ConfiguracionPanel.objects.create(pk=1, dni_activo=False, alergias_activo=False, mensaje_activo=False)
+        encabezado = self.exportar()[0]
+        for titulo in ("DNI", "TIPO DE DOCUMENTO", "ALERGIAS O RESTRICCIONES", "PALABRAS PARA LA QUINCEAÑERA"):
+            self.assertNotIn(titulo, encabezado)
+
+    def test_el_excel_completo_se_puede_volver_a_importar(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.assertFalse({importacion_service._normalizar_encabezado(c) for c in self.INFORMATIVAS}
+                         & importacion_service.ENCABEZADOS.keys())
+        ana = self.invitado_completo()
+        contenido = self.exportar()[2]
+        ana.eliminar()
+        res = APIClient().post("/api/invitados/importar/", {"archivo": SimpleUploadedFile("e.xlsx", contenido)},
+                               format="multipart")
+        self.assertEqual((res.data["importados"], res.data["errores"]), (1, []), res.data)
+        nueva = Invitado.objects.get(documento="01234567")
+        self.assertEqual((nueva.nombres, nueva.pases_asignados, nueva.estado), ("Ana", 1, "pendiente"))
+
+    def test_informativas_sin_consultas_por_invitado(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.exportar()  # crea el usuario
+        self.invitado_completo()
+        with CaptureQueriesContext(connection) as una:
+            self.exportar()
+        for n in range(3):
+            otro = Invitado.objects.create(nombres=f"N{n}", correo=f"n{n}@test.com")
+            Envio.objects.create(invitado=otro, canal="correo", destino=otro.correo)
+        with CaptureQueriesContext(connection) as varias:
+            self.exportar()
+        self.assertEqual(len(varias), len(una))
+
+
+@override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False)
+class ColumnasExportacionTests(TestCase):
+    """Elegir las columnas del Excel: catálogo por llamador y `?columnas=`."""
+    URL = "/api/invitados/exportar/"
+    URL_COLUMNAS = "/api/invitados/exportar/columnas/"
+    INFORMATIVAS = [c.clave for c in exportacion_service.CATALOGO if c.informativa]
+
+    def setUp(self):
+        cache.clear()
+        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="ana@test.com",
+                                telefono="+51987654321", pases_asignados=1)
+
+    def usuario(self, rol):
+        _usuario_con_rol(rol, rol)
+        return _cliente_http(rol)[0]
+
+    def cliente_api(self, acceso):
+        _, auth, secret = auth_service.crear_cliente(f"front-{acceso}", acceso)
+        c = APIClient()
+        bearer = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json").data
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer['access_token']}")
+        return c
+
+    def claves(self, c):
+        res = c.get(self.URL_COLUMNAS)
+        self.assertEqual(res.status_code, 200)
+        return [col["clave"] for col in res.data["columnas"]]
+
+    def filas(self, res):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        self.assertEqual(res.status_code, 200)
+        return list(load_workbook(BytesIO(res.content)).active.iter_rows())
+
+    def assert_invalidas(self, res, *claves):
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual((set(res.data), res.data["motivo"]), ({"error", "motivo", "errores"}, "columnas_invalidas"))
+        self.assertEqual(len(res.data["errores"]["columnas"]), max(len(claves), 1))
+        for clave, detalle in zip(claves, res.data["errores"]["columnas"]):
+            self.assertIn(clave, detalle)
+
+    def test_catalogo_coherente(self):
+        catalogo = exportacion_service.CATALOGO
+        self.assertEqual([c.clave for c in catalogo if not c.informativa], importacion_service.CAMPOS)
+        for campo in ("clave", "titulo", "etiqueta"):
+            valores = [getattr(c, campo) for c in catalogo]
+            self.assertEqual(len(valores), len(set(valores)), campo)
+        for clave in (c.clave for c in catalogo):
+            self.assertRegex(clave, r"^[a-z]+(_[a-z]+)*$")
+
+    def test_superadmin_elige_tambien_informativas(self):
+        c = self.usuario("superadmin")
+        columnas = c.get(self.URL_COLUMNAS).data["columnas"]
+        self.assertEqual(columnas[0], {"clave": "dni", "etiqueta": "DNI", "titulo": "DNI",
+                                       "grupo": "Datos del participante", "preseleccionada": True})
+        self.assertEqual([col["clave"] for col in columnas], importacion_service.CAMPOS + self.INFORMATIVAS)
+        # Los checks que el dueño pidió marcados por defecto
+        self.assertEqual([col["clave"] for col in columnas if col["preseleccionada"]], importacion_service.CAMPOS + [
+            "estado", "acompanantes", "edad", "mensaje", "consentimiento", "tutor_nombre", "tutor_parentesco",
+            "tutor_dni"])
+        # Sin el parámetro: todas, en el mismo orden que el catálogo
+        self.assertEqual([x.value for x in self.filas(c.get(self.URL))[0]], [col["titulo"] for col in columnas])
+        # Con el parámetro: en el orden del catálogo, no en el pedido, y con el formato de siempre
+        filas = self.filas(c.get(self.URL, {"columnas": "estado, telefono,dni,dni"}))
+        self.assertEqual([[x.value for x in f] for f in filas],
+                         [["DNI", "TELEFONO", "ESTADO"], ["01234567", "+51987654321", "Pendiente"]])
+        self.assertEqual([x.number_format for x in filas[1]], ["@", "@", "General"])
+
+    def test_administrador_y_cliente_api_panel_solo_las_de_importacion(self):
+        for c in (self.usuario("administrador"), self.cliente_api("panel")):
+            self.assertEqual(self.claves(c), importacion_service.CAMPOS)
+            filas = self.filas(c.get(self.URL, {"columnas": "nombres,dni"}))
+            self.assertEqual([[x.value for x in f] for f in filas], [["DNI", "NOMBRE"], ["01234567", "Ana"]])
+            self.assertEqual(len(self.filas(c.get(self.URL))[0]), len(importacion_service.CAMPOS))
+            for clave in self.INFORMATIVAS:
+                self.assert_invalidas(c.get(self.URL, {"columnas": f"dni,{clave}"}), clave)
+
+    def test_sin_permiso(self):
+        for c, codigo in ((self.usuario("cliente"), 403), (self.cliente_api("invitacion"), 403), (APIClient(), 401)):
+            for url in (self.URL_COLUMNAS, self.URL, f"{self.URL}?columnas=dni"):
+                self.assertEqual(c.get(url).status_code, codigo, url)
+
+    def test_seleccion_no_valida(self):
+        c = self.usuario("superadmin")
+        for vacia in ("", " ", ","):
+            self.assert_invalidas(c.get(self.URL, {"columnas": vacia}))
+        self.assert_invalidas(c.get(self.URL, {"columnas": "dni,inventada,DNI"}), "inventada", "DNI")
+
+    def test_parametro_repetido_no_pierde_claves(self):
+        c = self.usuario("superadmin")
+        filas = self.filas(c.get(f"{self.URL}?columnas=estado&columnas=dni"))
+        self.assertEqual([x.value for x in filas[0]], ["DNI", "ESTADO"])
+        self.assert_invalidas(c.get(f"{self.URL}?columnas=inventada&columnas=dni"), "inventada")
+
+    def test_campos_inactivos_no_se_ofrecen_ni_se_exportan(self):
+        ConfiguracionPanel.objects.create(pk=1, dni_activo=False, ap_materno_activo=False, alergias_activo=False,
+                                          mensaje_activo=False)
+        c = self.usuario("superadmin")
+        claves = self.claves(c)
+        for clave in ("dni", "ap_materno", "tipo_documento", "alergias", "mensaje"):
+            self.assertNotIn(clave, claves)
+            self.assert_invalidas(c.get(self.URL, {"columnas": f"nombres,{clave}"}), clave)
+
+    def test_respeta_los_filtros(self):
+        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", correo="l@test.com", estado="confirmado")
+        c = self.usuario("administrador")
+        for filtro in ({"search": "soto"}, {"incompletos": "1"}):
+            filas = self.filas(c.get(self.URL, {**filtro, "columnas": "nombres"}))
+            self.assertEqual([[x.value for x in f] for f in filas], [["NOMBRE"], ["Luis"]], filtro)
+
+    def test_precarga_solo_con_informativas(self):
+        c = self.usuario("superadmin")
+        with patch.object(exportacion_service, "con_datos_informativos", side_effect=lambda q: q) as precarga:
+            self.filas(c.get(self.URL, {"columnas": "dni,nombres"}))
+            precarga.assert_not_called()
+            self.filas(c.get(self.URL, {"columnas": "dni,estado"}))
+            precarga.assert_called_once()
+
+
+@override_settings(API_REQUIERE_TOKEN=False)
+class ExportarPorEstadoTests(TestCase):
+    """`?estado=` en la exportación (la pestaña activa del panel)."""
+    URL = "/api/invitados/exportar/"
+
+    def setUp(self):
+        # Todos sin DNI: solo el confirmado tiene el aviso "Faltan datos"
+        for estado in EstadoInvitado.values:
+            Invitado.objects.create(nombres=estado, ap_paterno="Ruiz", correo=f"{estado}@test.com", estado=estado)
+        Invitado.objects.create(nombres="completo", ap_paterno="Soto", documento="01234567", correo="c@test.com",
+                                estado="confirmado")
+
+    def exportar(self, **params):
+        """(filas sin encabezado, nombre del archivo)"""
+        from io import BytesIO
+        from openpyxl import load_workbook
+        res = APIClient().get(self.URL, {"columnas": "nombres", **params})
+        self.assertEqual(res.status_code, 200)
+        filas = list(load_workbook(BytesIO(res.content)).active.iter_rows(values_only=True))
+        self.assertEqual(filas[0], ("NOMBRE",))  # `columnas` se respeta junto a `estado`
+        return [f[0] for f in filas[1:]], res["Content-Disposition"].split('"')[1]
+
+    def test_cada_estado_trae_solo_los_suyos_y_nombra_el_archivo(self):
+        hoy = f"{timezone.localdate():%Y-%m-%d}"
+        casos = {
+            "pendiente": (["pendiente"], "pendientes"),
+            "confirmado": (["confirmado", "completo"], "confirmados"),
+            "rechazado": (["rechazado"], "no_asistiran"),
+            "cancelado": (["cancelado"], "cancelados"),
+        }
+        self.assertEqual(set(casos), set(EstadoInvitado.values))
+        for estado, (nombres, archivo) in casos.items():
+            self.assertEqual(self.exportar(estado=estado), (nombres, f"participantes_{archivo}_{hoy}.xlsx"))
+        nombres, archivo = self.exportar()
+        self.assertEqual((set(nombres), len(nombres)), ({*EstadoInvitado.values, "completo"}, 5))
+        self.assertEqual(archivo, f"participantes_{hoy}.xlsx")
+
+    def test_se_combina_con_los_demas_filtros(self):
+        self.assertEqual(self.exportar(estado="confirmado", incompletos="1")[0], ["confirmado"])
+        self.assertEqual(self.exportar(estado="pendiente", incompletos="1")[0], [])
+        self.assertEqual(self.exportar(estado="confirmado", search="soto")[0], ["completo"])
+        self.assertEqual(self.exportar(estado="pendiente", search="soto")[0], [])
+
+    def test_estado_no_valido(self):
+        for valor in ("", " ", "todos", "Confirmado", "confirmado,pendiente", ["confirmado", "pendiente"]):
+            res = APIClient().get(self.URL, {"estado": valor})
+            self.assertEqual(res.status_code, 400, valor)
+            self.assertEqual((set(res.data), res.data["motivo"]), ({"error", "motivo", "errores"}, "estado_invalido"))
+            self.assertEqual(len(res.data["errores"]["estado"]), 1)
+
+    def test_la_lista_no_cambia(self):
+        self.assertEqual(len(APIClient().get("/api/invitados/", {"estado": "confirmado"}).data), 5)
 
 
 @override_settings(API_REQUIERE_TOKEN=False)

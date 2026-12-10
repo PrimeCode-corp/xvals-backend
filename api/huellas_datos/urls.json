@@ -684,6 +684,25 @@
   ],
   "lectura_cliente": false,
   "metodos": [
+   "GET"
+  ],
+  "name": "invitados-exportar-columnas",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/exportar/columnas/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ColumnasExportacionView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
    "POST"
   ],
   "name": "invitados-importar",
