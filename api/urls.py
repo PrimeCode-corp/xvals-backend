@@ -33,6 +33,7 @@ from invitations.views.panel import (
     ChatAssistantView,
     ConfiguracionPanelView,
     EliminarInvitadosView,
+    ColumnasExportacionView,
     ExportarInvitadosExcelView,
     ImportarInvitadosExcelView,
     InvitadoByTokenView,
@@ -122,6 +123,7 @@ urlpatterns = [
     # Gestión de Participantes / Invitados
     path('invitados/',InvitadoListCreateView.as_view(), name='invitados-list-create'),
     path('invitados/exportar/', ExportarInvitadosExcelView.as_view(), name='invitados-exportar'),
+    path('invitados/exportar/columnas/', ColumnasExportacionView.as_view(), name='invitados-exportar-columnas'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
     path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
