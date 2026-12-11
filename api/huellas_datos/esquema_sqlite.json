@@ -259,7 +259,7 @@
  },
  {
   "name": "configuracion_panel",
-  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL)",
+  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL, \"fecha_limite_respuesta\" datetime NULL)",
   "tabla": "configuracion_panel",
   "type": "table"
  },

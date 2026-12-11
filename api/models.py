@@ -202,6 +202,9 @@ class ConfiguracionPanel(models.Model):
     alergias_obligatorio = models.BooleanField(default=False)
     mensaje_activo = models.BooleanField(default=True, help_text="Palabras para la quinceañera")
     mensaje_obligatorio = models.BooleanField(default=False)
+    # Fecha y hora límite para responder la invitación pública (una para todo el evento; null = sin límite).
+    # Pasada, la invitación pública no acepta respuestas; el panel sí (`invitations.services.plazo_service`)
+    fecha_limite_respuesta = models.DateTimeField(null=True, blank=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
     class Meta:

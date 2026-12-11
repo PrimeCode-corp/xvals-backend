@@ -124,11 +124,11 @@ navegador es público.
 
 | Método y ruta | Qué hace |
 |---|---|
-| `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_preferido`. 404 si no existe, está anulada o eliminada; 410 si venció. |
-| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min). Espera de 30 s **por canal** (cambiar de canal, p. ej. tras un 502 de WhatsApp, es inmediato) y tope de 5 por hora **por invitado, sumando ambos canales**. 429 `{motivo, reenviar_en, error}` con `motivo` `espera_reenvio` (solo ese canal) o `limite_envios` (los dos). Un código nuevo anula el anterior de cualquier canal. |
+| `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_preferido`, `fecha_limite_respuesta` y `respuestas_cerradas`. 404 si no existe, está anulada o eliminada; 410 si venció. Pasada la fecha límite sigue en 200 (ver "Fecha límite para responder la invitación") |
+| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min). Espera de 30 s **por canal** (cambiar de canal, p. ej. tras un 502 de WhatsApp, es inmediato) y tope de 5 por hora **por invitado, sumando ambos canales**. 429 `{motivo, reenviar_en, error}` con `motivo` `espera_reenvio` (solo ese canal) o `limite_envios` (los dos). Un código nuevo anula el anterior de cualquier canal. 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
 | `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
-| `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). |
+| `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). 410 `plazo_vencido` pasada la fecha límite. |
 
 Flujo:
 
@@ -201,6 +201,59 @@ ignoran. Las lee quien puede leer el endpoint: superadmin, administrador, el rol
 |---|---|---|
 | `nombre_quinceanera` | string, nunca null ni vacío | `Evento.nombre_quinceanera` tal como está guardado (nombre completo, p. ej. "Amanda Claribel"; no hay campo corto). Sin evento o con el nombre en blanco: "Amanda Claribel" (`NOMBRE_QUINCEANERA_DEFECTO`, el respaldo de los correos) |
 | `fecha_evento` | string `YYYY-MM-DD` o null | `Evento.fecha` (la misma columna que `evento.fecha` en `/api/invitados/token/<token>/`). null sin evento o sin fecha; no hay fecha de respaldo |
+| `zona_horaria` | string (IANA) | `Evento.zona_horaria` (p. ej. "America/Lima"; sin evento o inválida, "America/Lima"). Es la zona en la que van `fecha_limite_respuesta` y la hora del texto del 410 |
+
+### Fecha límite para responder la invitación (11/12/2026)
+
+Una sola fecha y hora para todo el evento (`ConfiguracionPanel.fecha_limite_respuesta`, migración 0032; definición
+única en `invitations/services/plazo_service.py`). Vacía = sin límite. Pasada esa hora se cierra toda respuesta
+**pública** ("sí" y "no"); el panel no se cierra.
+
+**A) Panel, `GET/PATCH/POST /api/configuracion/`.** Clave `fecha_limite_respuesta`: `null` o ISO 8601 siempre con el
+desfase de la zona del evento, p. ej. `"2026-12-20T18:00:00-05:00"` (sin microsegundos), más `zona_horaria`
+(arriba). El `PATCH` acepta `null`, un ISO con desfase (cualquiera: se guarda el instante y sale en la zona del
+evento) o sin desfase (`"2026-12-20T18:00"`, que se interpreta en la zona del evento). Una fecha pasada se acepta (es
+la forma de cerrar ya) y no se compara con la fecha del evento. Sin hora (`"2026-12-20"`), texto vacío, un número o
+un formato inválido → 400:
+
+```json
+{"error": "Revisa la configuración.",
+ "errores": {"fecha_limite_respuesta": ["Fecha y hora no válidas. Usa el formato AAAA-MM-DDTHH:MM, por ejemplo 2026-12-20T18:00."]},
+ "fecha_limite_respuesta": ["…el mismo mensaje…"]}
+```
+
+Todo 400 de este endpoint trae ahora `error` y `errores`; los errores por campo siguen también en la raíz, como
+antes. Permisos: los de siempre (escriben superadmin, administrador y `ClienteApi` `panel`; el rol cliente solo lee).
+
+**B) Invitación pública.** `GET /api/invitacion/<token>/` y `datos_completos` (`otp/verificar/`, `…/datos/`) traen
+`fecha_limite_respuesta` (mismo formato, o `null`) y `respuestas_cerradas` (bool: hay fecha y ya pasó, con la hora
+del servidor). El GET sigue respondiendo 200 después de la fecha, para todos. El 410 de antes no cambia: `vence` del
+invitado o el fin del día del evento cierran el enlace entero (`{"error": "La invitación ya venció."}`, sin
+`motivo`).
+
+**C) `POST /api/respuestas/` con la fecha vencida** → 410, sea cual sea la respuesta ("sí" con formulario, "sí"
+reutilizado, "no") o el estado del invitado. No guarda nada, no consume el permiso y no envía confirmación:
+
+```json
+{"motivo": "plazo_vencido",
+ "error": "El plazo para responder esta invitación venció el domingo 20 de diciembre de 2026 a las 6:00 p. m.",
+ "fecha_limite_respuesta": "2026-12-20T18:00:00-05:00"}
+```
+
+Orden de las comprobaciones: (1) permiso (401 `permiso_*`, sin cambios); (2) plazo (410), antes de revisar el
+formulario, para no devolver un 400 a quien igual no puede responder; (3) formulario (400); y dentro del bloqueo de
+la fila: (4) invitación cancelada (404), (5) permiso usado (401), (6) **plazo otra vez**, con la hora del momento de
+escribir (un formulario que pasó el paso 2 justo antes de la hora no se guarda después), (7) "ya confirmada" (409) y
+(8) datos incompletos (409 `datos_incompletos`). Así un confirmado que reenvía "sí" pasada la hora recibe el 410,
+no el 409.
+
+**D) `POST /api/invitacion/<token>/otp/`** con la fecha vencida y el invitado **sin respuesta vigente** (nunca
+respondió o el panel la limpió) → el mismo 410, sin crear ni enviar código. Con respuesta vigente funciona como
+siempre (ver su confirmación, completar datos). `otp/verificar/`, `permiso/` y `…/datos/` no cambian.
+
+**E) El panel no se cierra.** Inscripción manual, `PATCH` de estado, confirmación por token, limpiar / revertir /
+restaurar respuesta, `simular-respuesta`, cancelar / reactivar y todos los envíos funcionan igual después de la
+fecha.
 
 ### Inscripción manual desde el panel
 

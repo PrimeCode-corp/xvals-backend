@@ -25,7 +25,7 @@ from invitations.serializers import (
 )
 from invitations.services import (
     avisos_service, cancelacion_service, exportacion_service, importacion_service, inscripcion_service,
-    respuestas_service,
+    plazo_service, respuestas_service,
 )
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
@@ -146,8 +146,10 @@ class ConfiguracionPanelView(APIView):
         # `fecha_evento` (solo lectura): `Evento.fecha` en ISO `YYYY-MM-DD`; null sin evento o sin fecha (sin respaldo).
         nombre = ((evento.nombre_quinceanera if evento else "") or "").strip() or NOMBRE_QUINCEANERA_DEFECTO
         fecha = evento.fecha.isoformat() if evento and evento.fecha else None
+        # `zona_horaria` (solo lectura): zona IANA del evento, en la que van `fecha_limite_respuesta` y su hora
         return Response({**ConfiguracionPanelSerializer(config).data, "faltantes": config.conteo_faltantes(),
-                         "nombre_quinceanera": nombre, "fecha_evento": fecha})
+                         "nombre_quinceanera": nombre, "fecha_evento": fecha,
+                         "zona_horaria": plazo_service.nombre_zona(evento)})
 
     def get(self, request):
         return self._respuesta(ConfiguracionPanel.actual())
@@ -155,7 +157,9 @@ class ConfiguracionPanelView(APIView):
     def patch(self, request):
         serializer = ConfiguracionPanelSerializer(ConfiguracionPanel.actual(), data=request.data, partial=True)
         if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            # Los errores por campo siguen en la raíz (como siempre) y también en `errores`, con `error`
+            return Response({"error": "Revisa la configuración.", "errores": serializer.errors, **serializer.errors},
+                            status=status.HTTP_400_BAD_REQUEST)
         return self._respuesta(serializer.save())
 
     post = patch  # el panel guarda las demás configuraciones con POST

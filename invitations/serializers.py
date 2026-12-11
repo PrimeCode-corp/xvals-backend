@@ -10,6 +10,7 @@ from api.models import (
 )
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services.confirmacion_service import calcular_edad
+from invitations.services import plazo_service
 from invitations.services.enlaces import enlace_invitacion
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
@@ -141,6 +142,25 @@ class ConfirmacionInvitadoSerializer(serializers.Serializer):
         attrs["pases_confirmados"] = pases
         return attrs
 
+class FechaHoraEvento(serializers.DateTimeField):
+    """
+    Fecha y hora ISO 8601: sale siempre con el desfase de la zona del evento (`2026-12-20T18:00:00-05:00`) y, si
+    llega sin desfase, se interpreta en esa zona. Exige la hora: una fecha sola sería medianoche sin que nadie la
+    eligiera.
+    """
+    default_error_messages = {
+        'invalid': 'Fecha y hora no válidas. Usa el formato AAAA-MM-DDTHH:MM, por ejemplo 2026-12-20T18:00.',
+    }
+
+    def to_internal_value(self, value):
+        if not isinstance(value, str) or 'T' not in value.upper():
+            self.fail('invalid')
+        return super().to_internal_value(value)
+
+    def to_representation(self, value):
+        return plazo_service.iso(value, self.timezone) if value else None
+
+
 class ConfiguracionPanelSerializer(serializers.ModelSerializer):
     """`GET/PATCH /api/configuracion/`: opciones del registro de participantes."""
 
@@ -156,12 +176,20 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
             # Campos de la respuesta del invitado (formulario de confirmación)
             'alergias_activo', 'alergias_obligatorio',
             'mensaje_activo', 'mensaje_obligatorio',
+            # Fecha límite para responder la invitación pública (null = sin límite)
+            'fecha_limite_respuesta',
             'solicitar_dni', 'actualizado_en',
         ]
         read_only_fields = ['actualizado_en']
 
     # Compatibilidad: el primer interruptor (`solicitar_dni`) equivale a `dni_activo`
     solicitar_dni = serializers.BooleanField(required=False, write_only=False)
+    fecha_limite_respuesta = FechaHoraEvento(required=False, allow_null=True)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Se lee y se escribe en la hora del evento: sin desfase, se interpreta en su zona
+        self.fields['fecha_limite_respuesta'].timezone = plazo_service.zona_de()
 
     def validate(self, attrs):
         if 'solicitar_dni' in attrs:

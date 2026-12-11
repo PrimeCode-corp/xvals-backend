@@ -18,7 +18,6 @@ import math
 import secrets
 from datetime import datetime, time, timedelta
 from time import monotonic
-from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core import signing
@@ -30,7 +29,7 @@ from api.models import (
     Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
-from invitations.services import respuestas_service
+from invitations.services import plazo_service, respuestas_service
 from common.services.utilidades import enmascarar_correo, enmascarar_telefono
 from invitations.services.enlaces import enlace_confirmar, enlace_invitacion
 from messaging.services.correo_transporte import enviar_correo_simple
@@ -61,11 +60,7 @@ def vencimiento(invitado: Invitado):
         return invitado.vence
     evento = invitado.evento
     if evento and evento.fecha:
-        try:
-            zona = ZoneInfo(evento.zona_horaria or "America/Lima")
-        except Exception:
-            zona = ZoneInfo("America/Lima")
-        return datetime.combine(evento.fecha, time.max, tzinfo=zona)
+        return datetime.combine(evento.fecha, time.max, tzinfo=plazo_service.zona_de(evento))
     return None
 
 
@@ -131,6 +126,8 @@ def datos_publicos(invitado: Invitado) -> dict:
         # los datos si ve `true`. Se puede quitar cuando el frontend nuevo esté en producción.
         "modo_formulario": True,
         **estado_bloqueo(invitado, config),
+        # Fecha límite para responder (ISO con el desfase del evento, o null) y si ya pasó: el GET sigue en 200
+        **plazo_service.estado_plazo(config, invitado.evento),
         "respuesta": {"asistencia": asistencia, "registrada": invitado.respondido_en} if asistencia else None,
         # Confirmó con sus datos (un "sí" con edad, hasta la respuesta vigente incluida): un "si" posterior puede
         # llegar sin formulario y se reutilizan. False sin vigente (p. ej. limpiada en el panel)
@@ -204,6 +201,7 @@ def datos_completos(invitado: Invitado) -> dict:
         "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
         "datos_opcionales": config.datos_opcionales(invitado),
         **estado_bloqueo(invitado, config),  # tras completar en /datos/, la invitación sabe que ya se desbloqueó
+        **plazo_service.estado_plazo(config, invitado.evento),
         "respuesta": respuesta,
         # Solo tras verificar (nunca en `datos_publicos`): `pases_asignados` tal cual, ya son los extra
         "pases_extra": pases_extra(invitado),
@@ -252,6 +250,10 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
     """
     if not _destino(invitado, canal):
         raise InvitacionError(400, {"error": "La invitación no tiene ese medio de contacto."})
+    # Plazo vencido y sin respuesta vigente: el código no le serviría para nada (y cuesta un mensaje). Con
+    # respuesta vigente sí: ver su confirmación y completar datos
+    if invitado.respuesta_vigente_id is None:
+        exigir_plazo(invitado)
 
     ahora = timezone.now()
     espera_min = _cfg("OTP_REENVIO_SEGUNDOS", 30)
@@ -417,6 +419,18 @@ def estado_permiso(permiso: str, codigo: str) -> dict:
 
 # --------------------------------------------------------------------------- Respuesta
 
+def exigir_plazo(invitado: Invitado) -> None:
+    """
+    410 `plazo_vencido` si pasó la fecha límite para responder (`plazo_service.plazo_vencido`). Lo usan la respuesta
+    pública (en la vista, antes de revisar el formulario, y otra vez al guardar) y el pedido de código de quien no
+    respondió. El panel nunca la llama.
+    """
+    try:
+        plazo_service.exigir_plazo(configuracion_panel(), invitado.evento)
+    except plazo_service.PlazoVencido as e:
+        raise InvitacionError(410, e.data)
+
+
 def faltantes_tras_responder(invitado: Invitado, datos: dict) -> list:
     """
     El aviso "Faltan datos" que tendría el invitado si se guardara esta respuesta (vacío = no queda bloqueado):
@@ -454,6 +468,8 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
+        # Con la hora del momento de escribir: un formulario abierto antes del límite y enviado después no pasa
+        exigir_plazo(invitado)
         if asiste and invitado.estado == EstadoInvitado.CONFIRMADO:
             # Con lo que quedó registrado (p. ej. confirmó desde otro dispositivo); el permiso ya se validó
             raise InvitacionError(409, {"error": "Tu asistencia ya está confirmada.",
