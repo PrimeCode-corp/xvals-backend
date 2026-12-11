@@ -449,6 +449,118 @@ class ExportarPorEstadoTests(TestCase):
         self.assertEqual(len(APIClient().get("/api/invitados/", {"estado": "confirmado"}).data), 5)
 
 
+@override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False)
+class BalanceExportacionTests(TestCase):
+    """Hoja "Balance" del Excel: sale solo si se exporta la columna `pases_asignados`."""
+    URL = "/api/invitados/exportar/"
+    ENCABEZADO = ("ESTADO", "INVITADOS", "PASES EXTRA", "PASES TOTALES")
+    COMPLETO = [
+        ENCABEZADO,
+        ("Confirmados", 2, 4, 6),
+        ("Pendientes", 3, 3, 6),
+        ("No asistirán", 1, 0, 1),
+        ("Total", 6, 7, 13),
+        ("Cancelados (no suman en el total)", 1, 5, 6),
+    ]
+
+    def setUp(self):
+        cache.clear()
+        # Solo "c0" (confirmado sin DNI) tiene el aviso "Faltan datos"
+        for nombre, estado, extra, documento in (
+            ("c0", "confirmado", 0, ""), ("c4", "confirmado", 4, "01234567"), ("p0", "pendiente", 0, ""),
+            ("p1", "pendiente", 1, ""), ("p2", "pendiente", 2, ""), ("r0", "rechazado", 0, ""),
+            ("x5", "cancelado", 5, ""),
+        ):
+            Invitado.objects.create(nombres=nombre, ap_paterno="Ruiz", correo=f"{nombre}@test.com", estado=estado,
+                                    pases_asignados=extra, documento=documento)
+        _usuario_con_rol("administrador", "administrador")
+        self.admin = _cliente_http("administrador")[0]
+
+    def contenido(self, c=None, **params):
+        res = (c or self.admin).get(self.URL, params)
+        self.assertEqual(res.status_code, 200)
+        return res.content
+
+    def libro(self, c=None, **params):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        return load_workbook(BytesIO(self.contenido(c, **params)))
+
+    def balance(self, c=None, **params):
+        return list(self.libro(c, **params)["Balance"].iter_rows(values_only=True))
+
+    def test_balance_por_estado_y_total_sin_cancelados(self):
+        self.assertEqual(self.balance(), self.COMPLETO)  # sin `columnas` la columna sale por defecto
+        self.assertEqual(self.balance(columnas="nombres,pases_asignados"), self.COMPLETO)
+
+    def test_estado_sin_invitados_sale_en_cero(self):
+        Invitado.objects.filter(estado="rechazado").delete()
+        self.assertEqual(self.balance()[3], ("No asistirán", 0, 0, 0))
+
+    def test_sin_la_columna_no_hay_balance(self):
+        self.assertEqual(self.libro(columnas="dni,nombres").sheetnames, ["Participantes"])
+        # `pases_totales` (informativa) no es la columna que lo pide
+        _usuario_con_rol("superadmin", "superadmin")
+        c = _cliente_http("superadmin")[0]
+        self.assertEqual(self.libro(c, columnas="nombres,pases_totales").sheetnames, ["Participantes"])
+
+    def test_filtrado_por_estado_solo_esa_fila(self):
+        for estado, fila in (("confirmado", self.COMPLETO[1]), ("pendiente", self.COMPLETO[2]),
+                             ("rechazado", self.COMPLETO[3]), ("cancelado", ("Cancelados", 1, 5, 6))):
+            self.assertEqual(self.balance(estado=estado), [self.ENCABEZADO, fila], estado)
+
+    def test_incompletos_avisa_que_es_parcial(self):
+        filas = self.balance(incompletos="1")
+        self.assertEqual(filas[0][0], "Balance parcial: solo participantes con datos faltantes.")
+        self.assertEqual(filas[1:], [
+            self.ENCABEZADO, ("Confirmados", 1, 0, 1), ("Pendientes", 0, 0, 0), ("No asistirán", 0, 0, 0),
+            ("Total", 1, 0, 1), ("Cancelados (no suman en el total)", 0, 0, 0)])
+
+    def test_busqueda_avisa_que_es_parcial_con_el_texto_limpio(self):
+        filas = self.balance(search="c4", estado="confirmado")
+        self.assertEqual([filas[0][0], *filas[1:]], [
+            "Balance parcial: filtrado por búsqueda «c4».", self.ENCABEZADO, ("Confirmados", 1, 4, 5)])
+        celda = self.libro(search="=1+1\x07", incompletos="1")["Balance"]["A1"]
+        self.assertEqual((celda.value, celda.data_type), (
+            "Balance parcial: solo participantes con datos faltantes; filtrado por búsqueda «=1+1».", "s"))
+
+    def test_participantes_sigue_igual_y_activa(self):
+        libro = self.libro()
+        self.assertEqual((libro.sheetnames, libro.active.title), (["Participantes", "Balance"], "Participantes"))
+        hoja = libro.active
+        self.assertEqual((hoja.max_row, hoja.auto_filter.ref), (8, "A1:G8"))  # encabezado + 7, sin fila de totales
+        self.assertEqual({c.font.b for c in libro["Balance"][1]}, {True})
+        self.assertEqual(libro["Balance"]["A1"].fill.fgColor.rgb, hoja["A1"].fill.fgColor.rgb)
+
+    def test_reimportar_el_archivo_con_balance(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        contenido = self.contenido()
+
+        def importar():
+            return self.admin.post("/api/invitados/importar/", {"archivo": SimpleUploadedFile("e.xlsx", contenido)},
+                                   format="multipart").data
+        res = importar()
+        self.assertEqual((res["total"], res["importados"], len(res["omitidos"]), res["errores"]), (7, 0, 7, []))
+        Invitado.objects.all().delete()
+        res = importar()
+        self.assertEqual((res["total"], res["importados"], res["errores"]), (7, 7, []))
+        self.assertEqual(sum(Invitado.objects.values_list("pases_asignados", flat=True)), 12)
+
+    def test_superadmin_tambien_recibe_el_balance(self):
+        _usuario_con_rol("superadmin", "superadmin")
+        c = _cliente_http("superadmin")[0]
+        self.assertEqual(self.balance(c), self.COMPLETO)
+        self.assertEqual(self.balance(c, columnas="pases_asignados,estado"), self.COMPLETO)
+
+    def test_el_balance_no_agrega_consultas(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as sin_balance:
+            self.contenido(columnas="nombres")
+        with self.assertNumQueries(len(sin_balance)):
+            self.contenido(columnas="nombres,pases_asignados")
+
+
 @override_settings(API_REQUIERE_TOKEN=False)
 class ImportarExcelTests(TestCase):
     URL = "/api/invitados/importar/"

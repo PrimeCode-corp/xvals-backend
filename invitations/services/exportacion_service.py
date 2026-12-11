@@ -3,7 +3,7 @@ Exportación de participantes a Excel (.xlsx) para el panel.
 Columnas: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. El superadmin
 (Prime Code) recibe además, a continuación, las informativas (`CATALOGO`): la importación las ignora, así que el
 archivo completo también se puede volver a subir. Quien exporta puede elegir solo algunas de las suyas
-(`elegir_columnas`).
+(`elegir_columnas`). Si entre ellas está PASES EXTRA, el libro trae una segunda hoja, "Balance" (`_hoja_balance`).
 """
 from collections.abc import Callable
 from datetime import date, datetime
@@ -27,6 +27,14 @@ ARCHIVO_POR_ESTADO = {
     EstadoInvitado.RECHAZADO: "no_asistiran",
     EstadoInvitado.CANCELADO: "cancelados",
 }
+# Hoja "Balance": cada estado como lo rotula el panel, en el orden en que sale. Los cancelados no suman en el total
+ETIQUETAS_BALANCE = {
+    EstadoInvitado.CONFIRMADO: "Confirmados",
+    EstadoInvitado.PENDIENTE: "Pendientes",
+    EstadoInvitado.RECHAZADO: "No asistirán",
+    EstadoInvitado.CANCELADO: "Cancelados",
+}
+ENCABEZADO_BALANCE = ["ESTADO", "INVITADOS", "PASES EXTRA", "PASES TOTALES"]
 ROLES_INFORMATIVAS = (Rol.SUPERADMIN,)  # quién puede exportar las columnas informativas (única definición)
 NOMBRES_CAMPO = {"nombres": "Nombres", "ap_paterno": "Apellido paterno", "ap_materno": "Apellido materno",
                  "dni": "DNI", "correo": "Correo", "telefono": "Celular"}
@@ -248,10 +256,60 @@ def _valor_celda(valor):
     return valor
 
 
-def excel_invitados(invitados, columnas: list, config: ConfiguracionPanel) -> bytes:
+def _estilo_encabezado(fila) -> None:
+    for celda in fila:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill("solid", fgColor="4A1D3F")
+        celda.alignment = Alignment(horizontal="center", vertical="center")
+
+
+def _aviso_parcial(incompletos: bool, search: str) -> str:
+    """Qué filtros dejaron gente fuera del archivo ("" = ninguno): un balance parcial no es el del evento."""
+    partes = []
+    if incompletos:
+        partes.append("solo participantes con datos faltantes")
+    if search:
+        partes.append(f"filtrado por búsqueda «{' '.join(_valor_celda(search).split())[:50]}»")
+    return f"Balance parcial: {'; '.join(partes)}." if partes else ""
+
+
+def _hoja_balance(libro, conteo: dict, estado: str, aviso: str) -> None:
+    """
+    Agrega la hoja "Balance" con `conteo` ({estado: [invitados, pases extra]}). Va aparte, y no como filas de total
+    en "Participantes", porque la importación leería esas filas como invitados. Filtrado por `estado` sale solo su
+    fila: las demás en 0 parecerían estados sin gente.
+    """
+    def fila(etiqueta, invitados, extra):
+        return [etiqueta, invitados, extra, invitados + extra]
+
+    hoja = libro.create_sheet("Balance")
+    if aviso:
+        hoja.append([aviso])
+        hoja["A1"].font = Font(italic=True)
+    hoja.append(ENCABEZADO_BALANCE)
+    _estilo_encabezado(hoja[hoja.max_row])
+    if estado:
+        hoja.append(fila(ETIQUETAS_BALANCE[estado], *conteo[estado]))
+    else:
+        suman = [e for e in ETIQUETAS_BALANCE if e != EstadoInvitado.CANCELADO]
+        for e in suman:
+            hoja.append(fila(ETIQUETAS_BALANCE[e], *conteo[e]))
+        hoja.append(fila("Total", *(sum(conteo[e][i] for e in suman) for i in (0, 1))))
+        for celda in hoja[hoja.max_row]:
+            celda.font = Font(bold=True)
+        hoja.append(fila(f"{ETIQUETAS_BALANCE[EstadoInvitado.CANCELADO]} (no suman en el total)",
+                         *conteo[EstadoInvitado.CANCELADO]))
+    for letra, ancho in zip("ABCD", (36, 14, 14, 16)):
+        hoja.column_dimensions[letra].width = ancho
+
+
+def excel_invitados(invitados, columnas: list, config: ConfiguracionPanel, estado: str = None,
+                    incompletos: bool = False, search: str = "") -> bytes:
     """
     Devuelve el .xlsx con esas columnas (`elegir_columnas`) de los invitados del queryset. DNI y teléfono van como
-    texto para no perder ceros ni el '+'; los pases extra, como número.
+    texto para no perder ceros ni el '+'; los pases extra, como número. `estado`, `incompletos` y `search` son los
+    filtros que el queryset ya trae aplicados: aquí solo los rotula la hoja "Balance", que sale si se exporta la
+    columna `pases_asignados`.
     """
     if any(c.informativa for c in columnas):
         invitados = con_datos_informativos(invitados)
@@ -260,12 +318,12 @@ def excel_invitados(invitados, columnas: list, config: ConfiguracionPanel) -> by
     hoja.title = "Participantes"
 
     hoja.append([c.titulo for c in columnas])
-    for celda in hoja[1]:
-        celda.font = Font(bold=True, color="FFFFFF")
-        celda.fill = PatternFill("solid", fgColor="4A1D3F")
-        celda.alignment = Alignment(horizontal="center", vertical="center")
+    _estilo_encabezado(hoja[1])
 
+    conteo = {e: [0, 0] for e in ETIQUETAS_BALANCE}  # {estado: [invitados, pases extra]}
     for invitado in invitados:
+        conteo[invitado.estado][0] += 1
+        conteo[invitado.estado][1] += invitado.pases_asignados or 0
         hoja.append([_valor_celda(c.valor(invitado, config)) for c in columnas])
 
     texto = [indice for indice, c in enumerate(columnas) if c.texto]
@@ -287,6 +345,9 @@ def excel_invitados(invitados, columnas: list, config: ConfiguracionPanel) -> by
 
     hoja.freeze_panes = "A2"
     hoja.auto_filter.ref = hoja.dimensions
+
+    if any(c.clave == "pases_asignados" for c in columnas):
+        _hoja_balance(libro, conteo, estado, _aviso_parcial(incompletos, search))
 
     salida = BytesIO()
     libro.save(salida)

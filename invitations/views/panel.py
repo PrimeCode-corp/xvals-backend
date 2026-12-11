@@ -182,7 +182,7 @@ class ExportarInvitadosExcelView(APIView):
     desconocido → 400 `estado_invalido`.
     `columnas`: claves de `exportar/columnas/`; sin el parámetro salen todas las de quien llama (el superadmin,
     también las informativas; el administrador, solo las del formato de importación). Una que no puede exportar, o
-    ninguna → 400 `columnas_invalidas`.
+    ninguna → 400 `columnas_invalidas`. Con `pases_asignados` entre ellas, el libro trae además la hoja "Balance".
     """
 
     def get(self, request):
@@ -195,10 +195,11 @@ class ExportarInvitadosExcelView(APIView):
             invitados = exportacion_service.filtrar_por_estado(Invitado.objects.all(), estado)
         except exportacion_service.ExportacionError as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+        incompletos = _es_verdadero(request.query_params.get('incompletos'))
         queryset = _filtrar_invitados(
-            invitados.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config,
-            incompletos=_es_verdadero(request.query_params.get('incompletos')))
-        contenido = exportacion_service.excel_invitados(queryset, columnas, config)
+            invitados.order_by('ap_paterno', 'ap_materno', 'nombres'), search, config, incompletos=incompletos)
+        contenido = exportacion_service.excel_invitados(queryset, columnas, config, estado=estado,
+                                                        incompletos=incompletos, search=search)
         nombre = exportacion_service.nombre_archivo(estado)
         respuesta = HttpResponse(contenido, content_type=exportacion_service.CONTENT_TYPE)
         respuesta['Content-Disposition'] = f'attachment; filename="{nombre}"'
