@@ -131,6 +131,8 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
         invitado, canal, _, permiso_id = invitacion_service.validar_permiso(
             _permiso_de(request), str(request.data.get("codigo", "")),
         )
+        # Pasada la fecha límite: 410 `plazo_vencido` antes de revisar el formulario (se vuelve a revisar al guardar)
+        invitacion_service.exigir_plazo(invitado)
 
         serializer = RespuestaInvitacionSerializer(data=request.data, context={"invitado": invitado})
         if not serializer.is_valid():
