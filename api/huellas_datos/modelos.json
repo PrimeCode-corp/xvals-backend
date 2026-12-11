@@ -754,6 +754,20 @@
     "unique": false
    },
    {
+    "auto_now": false,
+    "auto_now_add": false,
+    "columna": "fecha_limite_respuesta",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "fecha_limite_respuesta",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
     "auto_now": true,
     "auto_now_add": false,
     "columna": "actualizado_en",
