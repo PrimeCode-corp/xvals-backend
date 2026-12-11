@@ -174,7 +174,7 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"?, "canal"? }`; con `avisar` les avisa que su invitación se canceló |
-| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado (ver "Exportación a Excel") |
+| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado. Si sale PASES EXTRA, trae además la hoja "Balance" (ver "Exportación a Excel") |
 | `GET /api/invitados/exportar/columnas/` | Columnas que quien llama puede elegir al exportar (ver "Exportación a Excel") |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
 | `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
@@ -446,6 +446,27 @@ filas. Un solo estado por pedido; vacío, repetido o desconocido → 400:
 {"error": "No se pudo exportar: el estado elegido no es válido.",
  "motivo": "estado_invalido", "errores": {"estado": ["El estado «otro» no existe."]}}
 ```
+
+**Hoja "Balance".** Si entre las columnas exportadas está `pases_asignados` (PASES EXTRA), elegida o por defecto al no
+mandar `columnas`, el libro trae una segunda hoja con el balance de pases. Sin esa columna, el archivo tiene solo la
+hoja "Participantes". La API no cambia: misma URL, parámetros, tipo y nombre de archivo.
+
+| ESTADO | INVITADOS | PASES EXTRA | PASES TOTALES |
+|---|---|---|---|
+| Confirmados | 2 | 4 | 6 |
+| Pendientes | 3 | 3 | 6 |
+| No asistirán | 1 | 0 | 1 |
+| Total | 6 | 7 | 13 |
+| Cancelados (no suman en el total) | 1 | 5 | 6 |
+
+- Cuenta las mismas filas que salen en "Participantes", con sus filtros. PASES EXTRA es la suma de `pases_asignados` y
+  PASES TOTALES, invitados + pases extra. Son números fijos, no fórmulas.
+- Sin `estado` salen siempre las cinco filas, con ceros donde no hay nadie. Con `estado`, solo la fila de ese estado
+  (sin "Total"; la de cancelados se llama "Cancelados").
+- Con `incompletos=1` o `search`, la primera línea de la hoja avisa que es parcial y el encabezado pasa a la segunda:
+  "Balance parcial: solo participantes con datos faltantes; filtrado por búsqueda «soto»."
+- "Participantes" no cambia y sigue siendo la primera hoja y la activa: el archivo se puede volver a importar (la
+  importación lee solo la hoja activa).
 
 ### Importación desde Excel
 
