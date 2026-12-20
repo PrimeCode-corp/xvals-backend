@@ -3,7 +3,7 @@ from datetime import date
 
 from rest_framework import serializers
 from api.models import (
-    Evento, Invitado, Envio, Pase, MensajeChat,
+    Evento, Invitado, Envio, Pase, MensajeChat, Mesa,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
     Tutor, ConfiguracionPanel, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
     separar_nombre_completo, contacto_invitado,
@@ -264,6 +264,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
     # confirmado) y si `POST …/inscribir/` la aceptaría
     inscripcion_registrada = serializers.SerializerMethodField(read_only=True)
     puede_inscribir = serializers.SerializerMethodField(read_only=True)
+    # Mesa donde se sienta: `{id, numero, nombre}` o null. Solo lectura: la cambia `POST /api/mesas/asignar/`
+    mesa = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Invitado
@@ -305,6 +307,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'activa',
             'vence',
             'pases',
+            'mesa',
             'origen',
             'notas_internas',
             'enlace_invitacion',
@@ -379,6 +382,12 @@ class InvitadoSerializer(serializers.ModelSerializer):
             "confirmacion_enviada": r.confirmacion_enviada,
             "creado_en": r.creado_en,
         }
+
+    def get_mesa(self, obj):
+        if not obj.mesa_id:
+            return None
+        mesa = obj.mesa  # la lista la trae con `select_related`
+        return {"id": mesa.id, "numero": mesa.numero, "nombre": mesa.nombre}
 
     def get_tutor(self, obj):
         tutor = obj.tutor_o_none
@@ -486,6 +495,38 @@ class InvitadoSerializer(serializers.ModelSerializer):
                 "enviado_en": envio.enviado_en,
             }
         return None
+
+
+MENSAJE_NUMERO_MESA = 'Indica un número de mesa entre 1 y 9999.'
+MENSAJE_CAPACIDAD_MESA = 'Indica una capacidad entre 1 y 500.'
+
+
+class MesaSerializer(serializers.ModelSerializer):
+    """
+    Mesa del evento (`/api/mesas/`). `ocupados`: invitados sentados (cada uno un asiento; los pases extra no
+    cuentan); `disponibles`: asientos libres; `confirmados`: cuántos de los sentados asistirán. Al crear, `numero`
+    es opcional (sale el siguiente). Las reglas entre mesas e invitados están en `mesas_service`.
+    """
+    numero = serializers.IntegerField(required=False, min_value=1, max_value=9999, error_messages={
+        clave: MENSAJE_NUMERO_MESA for clave in ('invalid', 'min_value', 'max_value', 'null', 'max_string_length')})
+    nombre = serializers.CharField(required=False, allow_blank=True, max_length=60, error_messages={
+        'max_length': 'El nombre de la mesa admite hasta 60 caracteres.'})
+    capacidad = serializers.IntegerField(required=False, min_value=1, max_value=500, error_messages={
+        clave: MENSAJE_CAPACIDAD_MESA for clave in ('invalid', 'min_value', 'max_value', 'null', 'max_string_length')})
+    ocupados = serializers.IntegerField(read_only=True)
+    confirmados = serializers.IntegerField(read_only=True)
+    disponibles = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = Mesa
+        fields = ['id', 'numero', 'nombre', 'capacidad', 'ocupados', 'disponibles', 'confirmados', 'creado_en']
+        read_only_fields = ['creado_en']
+
+    def get_disponibles(self, obj):
+        return max(obj.capacidad - obj.ocupados, 0)
+
+    def validate_nombre(self, value):
+        return ' '.join(value.split())
 
 
 class RespuestaHistorialSerializer(serializers.ModelSerializer):

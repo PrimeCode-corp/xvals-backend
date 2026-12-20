@@ -248,7 +248,8 @@ class InvitadoListCreateView(APIView):
         search = request.query_params.get('search', '').strip()
         config = ConfiguracionPanel.actual()
         queryset = _filtrar_invitados(
-            Invitado.objects.select_related('tutor').prefetch_related('pases', 'respuestas').order_by('-creado_en'),
+            Invitado.objects.select_related('tutor', 'mesa').prefetch_related('pases', 'respuestas')
+            .order_by('-creado_en'),
             search, config, incompletos=_es_verdadero(request.query_params.get('incompletos')))
         serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
         return Response(serializer.data)

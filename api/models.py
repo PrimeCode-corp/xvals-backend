@@ -391,6 +391,31 @@ class Evento(models.Model):
         return f"XV {self.nombre_quinceanera}"
 
 
+CAPACIDAD_MESA_DEFECTO = 10
+
+
+class Mesa(models.Model):
+    """
+    Mesa del evento (`mesas_service`). Una mesa tiene varios invitados y cada invitado está en una sola
+    (`Invitado.mesa`). Cada invitado ocupa un asiento: sus pases extra no cuentan para la capacidad.
+    """
+    evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="mesas")
+    numero = models.PositiveSmallIntegerField()
+    nombre = models.CharField(max_length=60, blank=True, help_text='Opcional, p. ej. "Familia"')
+    capacidad = models.PositiveSmallIntegerField(default=CAPACIDAD_MESA_DEFECTO, db_default=CAPACIDAD_MESA_DEFECTO,
+                                                 help_text="Asientos: invitados que caben (sin pases extra)")
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "mesa"
+        ordering = ["numero"]
+        constraints = [models.UniqueConstraint(fields=["evento", "numero"], name="mesa_numero_unico_por_evento")]
+
+    def __str__(self):
+        return f"Mesa {self.numero}" + (f" ({self.nombre})" if self.nombre else "")
+
+
 class InvitadoActivoManager(models.Manager):
     """Invitados no eliminados desde el panel (`registro_activo=True`)."""
 
@@ -398,9 +423,13 @@ class InvitadoActivoManager(models.Manager):
         return super().get_queryset().filter(registro_activo=True)
 
     def eliminar(self, ids) -> int:
-        """Borrado lógico de varios invitados. Devuelve cuántos se eliminaron (los ya eliminados no cuentan)."""
+        """
+        Borrado lógico de varios invitados (dejan libre su asiento en la mesa). Devuelve cuántos se eliminaron
+        (los ya eliminados no cuentan).
+        """
         ahora = timezone.now()
-        return self.filter(pk__in=ids).update(registro_activo=False, eliminado_en=ahora, actualizado_en=ahora)
+        return self.filter(pk__in=ids).update(registro_activo=False, eliminado_en=ahora, actualizado_en=ahora,
+                                              mesa=None)
 
 
 class Invitado(models.Model):
@@ -449,6 +478,10 @@ class Invitado(models.Model):
         null=True, blank=True, help_text="Vencida → el enlace responde 410. Vacío = fin del día del evento."
     )
 
+    # Mesa donde se sienta (una sola; vacío = sin mesa). Solo la cambia `mesas_service.asignar`, que respeta la
+    # capacidad. Cuenta el invitado, no sus pases extra.
+    mesa = models.ForeignKey(Mesa, on_delete=models.SET_NULL, null=True, blank=True, related_name="invitados")
+
     origen = models.CharField(max_length=12, choices=OrigenInvitado.choices, default=OrigenInvitado.MANUAL)
     notas_internas = models.TextField(blank=True)
     # Borrado lógico desde el panel (distinto de `activa`, que solo anula el enlace de la invitación).
@@ -469,10 +502,11 @@ class Invitado(models.Model):
         base_manager_name = "todos"  # relaciones (respuesta.invitado, envio.invitado) siguen funcionando
 
     def eliminar(self):
-        """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan."""
+        """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan. Deja libre su asiento."""
         self.registro_activo = False
         self.eliminado_en = timezone.now()
-        self.save(update_fields=["registro_activo", "eliminado_en", "actualizado_en"])
+        self.mesa = None
+        self.save(update_fields=["registro_activo", "eliminado_en", "mesa", "actualizado_en"])
 
     def __str__(self):
         return f"{self.nombre_completo} ({self.telefono or 'Sin teléfono'})"
