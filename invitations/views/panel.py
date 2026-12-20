@@ -279,12 +279,20 @@ class InvitadoDetailView(APIView):
         invitado = get_object_or_404(Invitado, pk=pk)
         serializer = InvitadoSerializer(invitado, data=request.data, partial=True)
         if serializer.is_valid():
+            # Solo llega aquí una edad distinta de la guardada: se corrige en su respuesta vigente
+            edad = serializer.validated_data.pop('edad', None)
             try:  # "marcar como confirmado" exige la inscripción; el panel envía `estado` en cada edición
                 respuestas_service.exigir_inscripcion(invitado, serializer.validated_data.get('estado'))
+                if edad is None:
+                    serializer.save()
+                    return Response(serializer.data)
+                # 409 `edad_no_editable` | 400 `{edad}`: no se guarda nada de esta edición
+                es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
+                invitado = inscripcion_service.editar_con_edad(
+                    serializer, edad, usuario=request.user if es_usuario else None, ip=_ip_cliente(request))
             except respuestas_service.RespuestasError as e:
                 return Response(e.data, status=e.status)
-            serializer.save()
-            return Response(serializer.data)
+            return Response(InvitadoSerializer(invitado).data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def delete(self, request, pk):

@@ -11,6 +11,9 @@ no puede recibir el código de verificación (p. ej. no tiene acceso a su celula
 Los datos llegan ya validados por `InscripcionPanelSerializer` (las reglas del "sí" público; los menores de 14 no se
 inscriben aquí). Como toda acción del panel sobre la respuesta vigente, invalida los OTP y permisos pendientes.
 "Marcar como confirmado" a mano exige esta inscripción: `respuestas_service.exigir_inscripcion`.
+
+- `corregir_edad` / `editar_con_edad` (`PATCH /api/invitados/<id>/ {edad}`): el anfitrión corrige la edad de quien ya
+  está confirmado con su inscripción, sobre su respuesta vigente (no agrega una entrada al historial).
 """
 import logging
 
@@ -18,7 +21,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from api.models import (
-    EDAD_CONSENTIMIENTO_PROPIO, CodigoVerificacion, EstadoInvitado, Invitado, VerificadoPor, configuracion_panel,
+    EDAD_CONSENTIMIENTO_PROPIO, CodigoVerificacion, EstadoInvitado, Invitado, Pase, VerificadoPor,
+    configuracion_panel,
 )
 from invitations.services import avisos_service, invitacion_service, respuestas_service
 from invitations.services.respuestas_service import (
@@ -74,3 +78,51 @@ def inscribir(invitado: Invitado, datos: dict, usuario=None, ip=None, user_agent
             invitado, respuesta, avisos_service.canales_aviso(invitado, canal))
     invitacion_service.avisar_al_catering(invitado, respuesta)  # no es un aviso al invitado: sale siempre
     return Invitado.objects.get(pk=invitado.pk), confirmacion  # sin el `tutor` en caché
+
+
+def mensaje_edad_sin_tutor() -> str:
+    return (f"No se puede dejar en menos de {EDAD_CONSENTIMIENTO_PROPIO} años: su confirmación no tiene la "
+            "autorización de su madre, padre o tutor. Limpia su respuesta para que confirme de nuevo desde su "
+            "invitación.")
+
+
+def corregir_edad(invitado: Invitado, edad: int, usuario=None, ip=None) -> Invitado:
+    """
+    Corrige la edad de un invitado confirmado (pedido del dueño: desde "Editar participante", sin dejar una entrada
+    en el historial). Es la única escritura sobre una respuesta ya registrada: cambia la `edad` de la respuesta
+    vigente (así la conservan "Revertir", "Restaurar" y el "sí" sin formulario) y la de lo que se deriva de ella
+    (`Invitado.edad` y el pase 1). No crea una fila, no cambia `respondido_en` ni el consentimiento, no anula
+    códigos ni permisos y no envía nada. Quién la corrigió queda solo en el log.
+    Dentro de una transacción (`editar_con_edad`). Devuelve el invitado bloqueado.
+    409 `edad_no_editable`: no está confirmado con un "sí" con edad vigente (`respuestas_service.puede_editar_edad`).
+    400 `{edad}`: menos de 14 años cuando la confirmación no la autorizó un tutor (no hay a quién atribuírsela).
+    """
+    invitado = _bloquear(invitado)
+    if not respuestas_service.puede_editar_edad(invitado):
+        raise RespuestasError(409, {"motivo": "edad_no_editable",
+                                    "error": respuestas_service.MENSAJE_EDAD_NO_EDITABLE})
+    vigente = invitado.respuesta_vigente
+    if edad < EDAD_CONSENTIMIENTO_PROPIO and vigente.consentimiento != "tutor":
+        raise RespuestasError(400, {"edad": [mensaje_edad_sin_tutor()]})
+    anterior = vigente.edad
+    vigente.edad = edad
+    vigente.save(update_fields=["edad"])
+    invitado.edad = edad
+    invitado.save(update_fields=["edad", "actualizado_en"])
+    Pase.objects.filter(invitado=invitado, numero=1).update(edad=edad)
+    logger.info("Corrección de la edad del invitado %s (respuesta %s: %s → %s) por el usuario %s desde %s",
+                invitado.pk, vigente.pk, anterior, edad, getattr(usuario, "pk", None), ip)
+    return invitado
+
+
+def editar_con_edad(serializer, edad: int, usuario=None, ip=None) -> Invitado:
+    """
+    Edición del panel (`PATCH /api/invitados/<id>/`) que trae una edad nueva: la corrige (`corregir_edad`) y guarda
+    el resto de lo validado por `serializer` sobre la misma fila bloqueada, todo o nada. La corrección se decide con
+    el estado que el invitado tiene guardado, antes de aplicar lo demás (un `estado` que llegue en la misma edición
+    es el cambio manual de siempre y queda encima).
+    """
+    with transaction.atomic():
+        serializer.instance = corregir_edad(serializer.instance, edad, usuario=usuario, ip=ip)
+        serializer.save()
+    return Invitado.objects.get(pk=serializer.instance.pk)  # sin el `tutor` en caché

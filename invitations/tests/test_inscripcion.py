@@ -514,6 +514,150 @@ class MarcarComoConfirmadoTests(BaseInscripcion):
         self.assertEqual((res.status_code, res.data["estado"]), (200, "confirmado"))
 
 
+class CorregirEdadTests(BaseInscripcion):
+    """`PATCH /api/invitados/<id>/ {edad}`: el panel corrige la edad de un confirmado (`inscripcion_service.corregir_edad`)."""
+
+    def patch_(self, inv=None, cliente=None, **datos):
+        return (cliente or self.c).patch(f"/api/invitados/{(inv or self.inv).pk}/", datos, format="json",
+                                         HTTP_USER_AGENT="Navegador del panel")
+
+    def assert_no_editable(self, res):
+        self.assertEqual((res.status_code, set(res.data), res.data["motivo"]),
+                         (409, {"motivo", "error"}, "edad_no_editable"), res.data)
+
+    def test_corrige_la_edad_en_la_respuesta_vigente_sin_agregar_otra_al_historial(self):
+        fila = self.responder(self.inv, Asistencia.SI, alergias="Maní", mensaje="¡Felices XV!", consentimiento="on",
+                              ip="10.0.0.7", user_agent="Celular del invitado")
+        Invitado.objects.filter(pk=self.inv.pk).update(edad=25, respondido_en=fila.creado_en)
+        Pase.objects.create(invitado=self.inv, numero=1, es_titular=True, edad=25)
+        antes = Invitado.objects.get(pk=self.inv.pk)
+        res = self.patch_(edad=31)
+        self.assertEqual((res.status_code, res.data["edad"], res.data["estado"], res.data["puede_editar_edad"],
+                          res.data["total_respuestas"], res.data["puede_revertir"], res.data["respuesta_vigente_id"]),
+                         (200, 31, "confirmado", True, 1, False, fila.id), res.data)
+        self.assertEqual(res.data["ultima_respuesta"]["verificado_por"], "whatsapp")
+        fila = self.filas().get()  # la misma fila: solo cambió la edad
+        self.assertEqual((fila.edad, fila.alergias, fila.mensaje, fila.consentimiento, fila.verificado_por,
+                          fila.registrado_por, fila.ip, fila.user_agent),
+                         (31, "Maní", "¡Felices XV!", "on", "whatsapp", None, "10.0.0.7", "Celular del invitado"))
+        self.inv.refresh_from_db()
+        self.assertEqual((self.inv.edad, self.inv.pases.get(numero=1).edad, self.inv.respondido_en,
+                          self.inv.respuesta_cambiada_en), (31, 31, antes.respondido_en, antes.respuesta_cambiada_en))
+        historial = self.c.get(f"/api/invitados/{self.inv.pk}/respuestas/").data
+        self.assertEqual([(h["edad"], h["vigente"]) for h in historial], [(31, True)])
+        self.m_waba.assert_not_called()
+        self.m_correo.assert_not_called()
+
+    def test_la_edad_corregida_sobrevive_a_las_acciones_del_historial(self):
+        self.inscribir(**SI)
+        si = self.filas().get()
+        self.assertEqual(self.patch_(edad=31).data["edad"], 31)
+        self.assertEqual(self.c.post(f"/api/invitados/{self.inv.pk}/limpiar-respuesta/").data["edad"], None)
+        res = self.c.post(f"/api/invitados/{self.inv.pk}/respuestas/{si.pk}/restaurar/")
+        self.assertEqual((res.status_code, res.data["edad"], res.data["estado"]), (200, 31, "confirmado"))
+        self.assertEqual(Pase.objects.get(invitado=self.inv, numero=1).edad, 31)
+
+    def test_guarda_el_resto_de_la_edicion_en_la_misma_peticion(self):
+        self.inscribir(**SI)
+        res = self.patch_(edad=40, telefono="+51911111111", estado="confirmado", pases_confirmados=1, notas_internas="x")
+        self.assertEqual((res.status_code, res.data["edad"], res.data["telefono"], res.data["notas_internas"],
+                          res.data["pases_confirmados"]), (200, 40, "+51911111111", "x", 1), res.data)
+        # Un cambio manual de estado en la misma edición queda encima; la edad se corrigió igual
+        res = self.patch_(edad=41, estado="pendiente")
+        self.assertEqual((res.status_code, res.data["estado"], res.data["edad"], res.data["puede_editar_edad"]),
+                         (200, "pendiente", 41, False), res.data)
+        self.assertEqual(self.filas().get().edad, 41)
+
+    def test_la_misma_edad_o_null_no_cambia_nada(self):
+        self.inscribir(**SI)
+        with self.assertNoLogs("invitations.services.inscripcion_service", level="INFO"):
+            for cuerpo in ({"edad": 25}, {"edad": "25"}, {"edad": None}, {"notas_internas": "x"}):
+                res = self.patch_(**cuerpo)
+                self.assertEqual((res.status_code, res.data["edad"]), (200, 25), cuerpo)
+        self.assertEqual(self.filas().get().edad, 25)
+        with self.assertLogs("invitations.services.inscripcion_service", level="INFO") as registro:
+            self.patch_(edad=26)
+        self.assertIn(f"25 → 26) por el usuario {self.usuario.pk}", registro.output[0])  # quién la corrigió
+
+    def test_solo_a_un_confirmado_con_inscripcion_409_y_no_guarda_nada(self):
+        a_mano, si_luego_no, cancelado = self.crear("Beto", estado="confirmado"), self.crear("Dina"), self.crear("Gina")
+        self.responder(si_luego_no, Asistencia.SI)
+        self.responder(si_luego_no, Asistencia.NO)
+        self.responder(cancelado, Asistencia.SI)
+        Invitado.objects.filter(pk=cancelado.pk).update(estado="cancelado", activa=False)
+        for inv in (self.inv, a_mano, si_luego_no, cancelado):
+            filas = self.filas(inv).count()
+            self.assert_no_editable(self.patch_(inv, edad=30, telefono="+51911111111"))
+            inv.refresh_from_db()
+            self.assertEqual((inv.edad, inv.telefono, self.filas(inv).count()), (None, "+51987654321", filas), inv.nombres)
+        # Marcarlo confirmado y darle la edad en la misma edición tampoco: la edad la da la inscripción
+        self.assert_no_editable(self.patch_(si_luego_no, edad=30, estado="confirmado"))
+        self.assertEqual(Invitado.objects.get(pk=si_luego_no.pk).estado, "rechazado")
+
+    def test_menor_de_14_solo_si_la_confirmacion_la_autorizo_un_tutor(self):
+        self.inscribir(**SI)
+        res = self.patch_(edad=13, notas_internas="x")
+        self.assertEqual((res.status_code, list(res.data)), (400, ["edad"]), res.data)
+        self.assertIn("autorización de su madre, padre o tutor", str(res.data["edad"][0]))
+        self.inv.refresh_from_db()
+        self.assertEqual((self.inv.edad, self.inv.notas_internas, self.filas().count()), (25, "", 1))
+        self.assertEqual(self.patch_(edad=14).data["edad"], 14)
+        menor = self.crear("Hugo")
+        self.responder(menor, Asistencia.SI, edad=12, consentimiento="tutor", tutor_parentesco="Madre",
+                       tutor_nombre="Rosa Ruiz", tutor_dni="40404040")
+        res = self.patch_(menor, edad=13)
+        self.assertEqual((res.status_code, res.data["edad"]), (200, 13), res.data)
+        fila = self.filas(menor).get()  # conserva a quien autorizó
+        self.assertEqual((fila.edad, fila.consentimiento, fila.tutor_parentesco, fila.tutor_nombre, fila.tutor_dni),
+                         (13, "tutor", "Madre", "Rosa Ruiz", "40404040"))
+        self.assertEqual(self.patch_(menor, edad=15).data["edad"], 15)
+
+    def test_formato(self):
+        self.inscribir(**SI)
+        for edad in (0, 121, "abc", -3, 99999):
+            res = self.patch_(edad=edad)
+            self.assertEqual((res.status_code, list(res.data), str(res.data["edad"][0])),
+                             (400, ["edad"], "Ingresa una edad entre 1 y 120."), edad)
+        self.assertEqual(self.filas().get().edad, 25)
+
+    def test_no_anula_codigos_ni_permisos_pendientes(self):
+        # La respuesta vigente sigue siendo la misma: no hay nada que invalidar
+        self.inscribir(**SI)
+        Invitado.objects.filter(pk=self.inv.pk).update(respuesta_cambiada_en=None)
+        codigo = CodigoVerificacion.objects.create(invitado=self.inv, canal=Canal.WHATSAPP, hash="x",
+                                                   expira=timezone.now() + timedelta(minutes=5))
+        self.assertEqual(self.patch_(edad=30).status_code, 200)
+        codigo.refresh_from_db()
+        self.inv.refresh_from_db()
+        self.assertFalse(codigo.usado)
+        self.assertIsNone(self.inv.respuesta_cambiada_en)
+
+    def test_al_crear_la_edad_se_ignora(self):
+        res = self.c.post("/api/invitados/", {"nombres": "Nuevo", "telefono": "+51922222222", "edad": 30}, format="json")
+        self.assertEqual((res.status_code, res.data["edad"], res.data["puede_editar_edad"]), (201, None, False), res.data)
+
+    def test_puede_editar_edad_en_lista_y_detalle(self):
+        confirmado, a_mano = self.crear("Carla"), self.crear("Beto", estado="confirmado")
+        self.responder(confirmado, Asistencia.SI)
+        esperado = {self.inv.pk: False, a_mano.pk: False, confirmado.pk: True}
+        self.assertEqual({d["id"]: d["puede_editar_edad"] for d in self.c.get("/api/invitados/").data}, esperado)
+        for pk, valor in esperado.items():
+            self.assertEqual(self.c.get(f"/api/invitados/{pk}/").data["puede_editar_edad"], valor)
+
+    def test_quien_puede_corregirla(self):
+        _usuario_con_rol("lucia", "cliente")
+        self.inscribir(**SI)
+        self.assertEqual(self.patch_(cliente=_cliente_http("lucia")[0], edad=30).status_code, 403)
+        self.assertEqual(self.patch_(cliente=APIClient(), edad=30).status_code, 401)
+        self.assertEqual(self.filas().get().edad, 25)
+        _, auth, secret = auth_service.crear_cliente("integracion", "panel")
+        c = APIClient()
+        bearer = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json").data
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer['access_token']}")
+        self.assertEqual(self.patch_(cliente=c, edad=30).data["edad"], 30)
+        self.assertEqual(self.filas().get().edad, 30)
+
+
 class PermisosInscripcionTests(BaseInscripcion):
     def _llamantes(self):
         _usuario_con_rol("prime", "superadmin")

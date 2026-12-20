@@ -225,6 +225,7 @@ class TutorSerializer(serializers.ModelSerializer):
 # Lo único que el panel exige (crear, editar, importar): correo o celular. El resto de "obligatorios" de
 # Ajustes rige solo el formulario público.
 MENSAJE_CONTACTO = 'Ingresa el correo o el celular (al menos uno).'
+MENSAJE_EDAD = 'Ingresa una edad entre 1 y 120.'
 
 
 class InvitadoSerializer(serializers.ModelSerializer):
@@ -239,6 +240,11 @@ class InvitadoSerializer(serializers.ModelSerializer):
     """
     nombre_completo = serializers.CharField(max_length=150, required=False)
     dni = serializers.CharField(max_length=8, required=False, allow_blank=True)
+    # Sale de la respuesta vigente. Al editar, una edad distinta la corrige `inscripcion_service.editar_con_edad`
+    # (solo a un confirmado con inscripción: `puede_editar_edad`), en la respuesta y en lo que se deriva de ella
+    edad = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=120, error_messages={
+        clave: MENSAJE_EDAD for clave in ('invalid', 'min_value', 'max_value', 'max_string_length')})
+    puede_editar_edad = serializers.SerializerMethodField(read_only=True)
     tutor = serializers.SerializerMethodField(read_only=True)
     consentimiento = serializers.SerializerMethodField(read_only=True)
     consentimiento_en = serializers.SerializerMethodField(read_only=True)
@@ -294,6 +300,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'total_respuestas',
             'inscripcion_registrada',
             'puede_inscribir',
+            'puede_editar_edad',
             'tutor',
             'activa',
             'vence',
@@ -351,6 +358,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
         from invitations.services.respuestas_service import puede_inscribir
         return puede_inscribir(obj)
 
+    def get_puede_editar_edad(self, obj):
+        from invitations.services.respuestas_service import puede_editar_edad
+        return puede_editar_edad(obj)  # usa el prefetch de la lista
+
     def get_ultima_respuesta(self, obj):
         """
         Respuesta VIGENTE desde la invitación pública (`respuesta_vigente`, no necesariamente la más reciente):
@@ -390,6 +401,10 @@ class InvitadoSerializer(serializers.ModelSerializer):
         if self.instance is not None and self.instance.estado == EstadoInvitado.CANCELADO:
             attrs.pop('estado', None)
             attrs.pop('activa', None)
+        # La edad no es un dato del registro: al crear se ignora, y al editar solo cuenta una distinta de la
+        # guardada (la vista la saca de aquí y la corrige en la respuesta vigente: `inscripcion_service.editar_con_edad`)
+        if attrs.get('edad') is None or self.instance is None or attrs['edad'] == self.instance.edad:
+            attrs.pop('edad', None)
         # Compatibilidad: nombre_completo → partes; dni → documento
         completo = attrs.pop('nombre_completo', None)
         if completo is not None and not attrs.get('nombres'):

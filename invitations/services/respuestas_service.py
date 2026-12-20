@@ -108,6 +108,19 @@ def puede_inscribir(invitado: Invitado) -> bool:
     return invitado.estado != EstadoInvitado.CANCELADO and not ya_inscrito(invitado)
 
 
+MENSAJE_EDAD_NO_EDITABLE = ("La edad solo se puede corregir a un invitado confirmado con su inscripción registrada: "
+                            "regístrala con «Inscribir».")
+
+
+def puede_editar_edad(invitado: Invitado) -> bool:
+    """
+    El panel puede corregirle la edad (`PATCH /api/invitados/<id>/ {edad}`, `inscripcion_service.corregir_edad`):
+    solo a quien está confirmado y su respuesta vigente es un "sí" con edad. A los demás la edad se la da la
+    inscripción o su propia respuesta.
+    """
+    return ya_inscrito(invitado)
+
+
 def exigir_inscripcion(invitado, estado_nuevo) -> None:
     """
     "Marcar como confirmado" a mano exige la inscripción (pedido del dueño): 409 `sin_inscripcion` si el cambio

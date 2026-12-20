@@ -385,6 +385,31 @@ Claves nuevas, solo de lectura:
 
 En el historial, `verificado_por` puede valer ahora `panel`, además de `whatsapp` y `correo`.
 
+### Corregir la edad de un confirmado
+
+**`PATCH /api/invitados/<id>/` con `edad`** (entero de 1 a 120; junto con cualquier otro campo de la edición) → 200
+con el invitado. Solo para quien está confirmado y su respuesta vigente es un "sí" con edad: lo dice la clave nueva
+de solo lectura **`puede_editar_edad`** de `/api/invitados/` (lista y detalle). El panel muestra el campo "Edad" en
+"Editar participante" solo con esa clave en `true`.
+
+- No agrega una entrada al historial (pedido del dueño): cambia la `edad` de la respuesta vigente, la del invitado y
+  la de su pase 1. Es la única escritura sobre una respuesta ya registrada; el valor anterior y quién la corrigió
+  quedan solo en el log del servidor. "Revertir" o "Restaurar" esa respuesta devuelven la edad corregida.
+- `respondido_en`, el consentimiento, `total_respuestas` y `puede_revertir` no cambian; no anula códigos ni permisos
+  pendientes y no envía nada al invitado ni al catering.
+- La misma edad que ya tiene, `edad: null` o no enviarla no hacen nada. Al crear (`POST /api/invitados/`) se ignora.
+- Se decide con el estado guardado del invitado; un `estado` que llegue en la misma edición se aplica después, como
+  el cambio manual de siempre.
+
+| Status | Cuerpo | Cuándo |
+|---|---|---|
+| 400 | `{"edad": ["Ingresa una edad entre 1 y 120."]}` | Formato o rango |
+| 400 | `{"edad": ["No se puede dejar en menos de 14 años: …"]}` | Menos de 14 y su confirmación no la autorizó un tutor (hay que limpiar su respuesta para que confirme de nuevo desde su invitación) |
+| 409 | `{"motivo": "edad_no_editable", "error": …}` | No está confirmado con inscripción (pendiente, "no asistirá", cancelado, o confirmado a mano sin inscripción: se usa "Inscribir") |
+
+Con un 400 o un 409 no se guarda nada de esa edición. Antes de este cambio un `PATCH` con `edad` la escribía
+directo en el invitado y se perdía en la siguiente acción sobre el historial.
+
 ### Cancelar, reactivar y avisos al invitado
 
 **`POST /api/invitados/<id>/cancelar/ {avisar?, canal?}`** → 200 `{"invitado": {…}, "aviso": … | null}`. Pone
