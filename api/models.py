@@ -707,7 +707,8 @@ class RespuestaInvitado(models.Model):
     Historial de respuestas desde la invitación pública: nada se borra ni se sobrescribe, y cada fila basta sola
     para restaurarla (el "sí" sin formulario copia los datos que reutiliza). La que cuenta es la que apunta
     `Invitado.respuesta_vigente` (`respuestas_service`), no necesariamente la más reciente: el panel puede
-    limpiarla, revertirla a la anterior o restaurar cualquiera.
+    limpiarla, revertirla a la anterior o restaurar cualquiera. Única excepción (pedido del dueño): el panel puede
+    corregir la `edad` de la vigente de un confirmado (`inscripcion_service.corregir_edad`).
     Guarda la evidencia del consentimiento (Ley 29733): canal verificado, IP, user agent y fecha. La inscripción manual
     del panel (`inscripcion_service`) queda con `verificado_por="panel"`, `registrado_por` y la IP de ese usuario.
     """
