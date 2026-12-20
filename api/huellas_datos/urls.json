@@ -1008,6 +1008,66 @@
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
+  "lectura_cliente": true,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "mesas-list-create",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/mesas/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "MesaListCreateView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": false,
+  "metodos": [
+   "POST"
+  ],
+  "name": "mesas-asignar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/mesas/asignar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "AsignarMesaView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "lectura_cliente": true,
+  "metodos": [
+   "DELETE",
+   "GET",
+   "PATCH"
+  ],
+  "name": "mesa-detail",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/mesas/<int:pk>/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "MesaDetailView"
+ },
+ {
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "lectura_cliente": false,
   "metodos": [
    "DELETE",

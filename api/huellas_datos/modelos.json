@@ -1837,6 +1837,22 @@
     "unique": false
    },
    {
+    "columna": "mesa_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "mesa",
+    "max_length": null,
+    "nombre": "mesa",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "invitados",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
     "columna": "origen",
     "db_default": null,
     "db_index": false,
@@ -2204,6 +2220,124 @@
   "modelo": "MensajeChat",
   "ordering": [
    "creado_en"
+  ],
+  "unique_together": []
+ },
+ "mesa": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "evento_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "evento",
+    "max_length": null,
+    "nombre": "evento",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "mesas",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "numero",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "numero",
+    "null": false,
+    "primary_key": false,
+    "tipo": "PositiveSmallIntegerField",
+    "unique": false
+   },
+   {
+    "columna": "nombre",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 60,
+    "nombre": "nombre",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "capacidad",
+    "db_default": "10",
+    "db_index": false,
+    "default": "10",
+    "max_length": null,
+    "nombre": "capacidad",
+    "null": false,
+    "primary_key": false,
+    "tipo": "PositiveSmallIntegerField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": true,
+    "auto_now_add": false,
+    "columna": "actualizado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "actualizado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [
+   {
+    "fields": [
+     "evento",
+     "numero"
+    ],
+    "name": "mesa_numero_unico_por_evento",
+    "tipo": "UniqueConstraint"
+   }
+  ],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "Mesa",
+  "ordering": [
+   "numero"
   ],
   "unique_together": []
  },
