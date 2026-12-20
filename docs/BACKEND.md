@@ -191,6 +191,8 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `GET/POST /api/mesas/` | Mesas del evento con su ocupación, y alta de una mesa (ver "Mesas") |
 | `GET/PATCH/DELETE /api/mesas/<id>/` | Detalle, edición y eliminación de una mesa (sus invitados quedan sin mesa) |
 | `POST /api/mesas/asignar/` | Sienta a varios invitados en una mesa, los mueve o les quita la mesa |
+| `GET /api/asistencia/` | Todos los invitados con su ingreso al evento y el resumen de cuántos entraron (ver "Asistencia") |
+| `POST /api/invitados/<id>/ingreso/` | Registra, corrige o deshace el ingreso de un invitado y de sus pases extra |
 | `GET/POST /api/waba/config/`, `POST /api/waba/test/` | Credenciales de Meta (solo usuarios) |
 | `GET/POST/DELETE /api/correo/config/`, `POST /api/correo/test/` | Credenciales de Mailtrap (solo usuarios) |
 | `GET/PATCH/POST /api/configuracion/` | Campos activos y obligatorios, `faltantes`, y los datos del evento para el panel (ver abajo) |
@@ -511,6 +513,59 @@ número; informativa, así que solo la recibe el superadmin, preseleccionada).
 **Deploy.** Este código lee `invitado.mesa_id` en la lista del panel: la migración `0033_mesas` (tabla `mesa` y
 columna opcional `invitado.mesa_id`; compatible con el código anterior) debe estar aplicada antes de recibir
 tráfico. `/api/salud/` responde 503 mientras falte.
+
+### Asistencia en la puerta (20/12/2026)
+
+Reglas (`invitations/services/asistencia_service.py`; **sin migración**: usa la tabla `pase`):
+
+- El ingreso se guarda en los pases (`Pase.ingreso_en`), uno por persona que entra: el pase 1 es el invitado y los
+  pases 2..N, sus pases extra. Es el mismo dato que ya leían la cancelación y el historial de respuestas (409
+  `ingreso_registrado`) y la columna "INGRESO AL EVENTO" de la exportación.
+- Registrar el ingreso marca al invitado y dice **con cuántos de sus pases extra entra** (0 a `pases_asignados`).
+  Volver a enviarlo corrige la cantidad; el invitado conserva su hora de ingreso.
+- **Solo ingresa quien está confirmado.** A un pendiente o a quien dijo que no hay que inscribirlo antes; una
+  invitación cancelada se reactiva primero.
+- Los pases extra que no existían se crean sin nombre. Al corregir a menos (o deshacer), esos se borran y los
+  acompañantes que el panel registró con datos solo pierden su ingreso.
+
+Permisos: lee (`GET`) quien lee el panel, incluido el rol `cliente`; registra (`POST`) superadmin, administrador y
+un cliente de la API con acceso `panel`. Un cliente de la API con acceso `invitacion` recibe 403; sin Bearer, 401.
+
+**`GET /api/asistencia/`** → 200. Todos los invitados no eliminados, por nombre (sin paginar: hasta 5000):
+
+```json
+{"resumen": {"invitados": 179, "invitados_ingresados": 42, "personas": 231, "personas_ingresadas": 57},
+ "invitados": [
+  {"id": 40, "nombre_completo": "Ana Ruiz Soto", "telefono": "+51987654321", "estado": "confirmado",
+   "puede_ingresar": true, "pases_extra": 2, "mesa": {"id": 7, "numero": 7, "nombre": "Familia"},
+   "ingreso_en": "2026-12-21T01:14:05Z", "extras_ingresados": 1}
+ ]}
+```
+
+- `ingreso_en`: cuándo entró el invitado (`null` si aún no llega). `extras_ingresados`: cuántos de sus pases extra
+  ya entraron. `puede_ingresar`: `estado == "confirmado"`. `mesa`: `null` si no tiene.
+- `resumen`: se espera a los confirmados (y a quien ya tenga un ingreso). `personas` = invitado + pases extra de
+  cada esperado; `personas_ingresadas` = invitados que entraron + sus pases extra que entraron.
+
+**`POST /api/invitados/<id>/ingreso/`** → 200 con la fila del invitado, igual que en la lista.
+
+| Cuerpo | Efecto |
+|---|---|
+| `{"ingreso": true}` | El invitado entra. Si ya había entrado no cambia nada (ni su hora ni sus pases extra) |
+| `{"ingreso": true, "extras": 2}` | Entra con 2 de sus pases extra. Repetirlo con otro número corrige la cantidad |
+| `{"ingreso": false}` | Deshace el ingreso del invitado y de todos sus pases extra |
+
+Errores (`{error, motivo?, errores?}`):
+
+| Estado | `motivo` | Cuándo |
+|---|---|---|
+| 400 | | `errores.ingreso` (falta o no es booleano) o `errores.extras` (no es un entero desde 0, pide más pases extra de los que tiene, o llega con `ingreso: false`). No se registra nada, tampoco al titular |
+| 404 | `invitado_no_encontrado` | No existe o fue eliminado |
+| 409 | `no_confirmado` | Está pendiente o respondió que no asistirá |
+| 409 | `cancelado` | Su invitación está cancelada |
+
+Mientras un invitado tenga un ingreso, `cancelar`, "no asistirá" y limpiar su respuesta responden 409
+`ingreso_registrado`: primero hay que deshacer el ingreso.
 
 ### Salud (`GET /api/salud/`)
 
