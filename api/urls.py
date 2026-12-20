@@ -57,6 +57,7 @@ from invitations.views.envios import (
     PedirDatosFaltantesView,
     SimularRespuestaInvitadoView,
 )
+from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
     InvitacionDatosView,
@@ -150,6 +151,10 @@ urlpatterns = [
     path('mesas/', MesaListCreateView.as_view(), name='mesas-list-create'),
     path('mesas/asignar/', AsignarMesaView.as_view(), name='mesas-asignar'),
     path('mesas/<int:pk>/', MesaDetailView.as_view(), name='mesa-detail'),
+
+    # Asistencia en la puerta: quién ingresó y con cuántos de sus pases extra
+    path('asistencia/', AsistenciaView.as_view(), name='asistencia'),
+    path('invitados/<int:pk>/ingreso/', IngresoInvitadoView.as_view(), name='invitado-ingreso'),
 
     # Configuración de correo (Mailtrap)
     path('correo/config/', ConfiguracionCorreoView.as_view(), name='correo-config'),
