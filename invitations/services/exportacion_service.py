@@ -143,6 +143,8 @@ CATALOGO = (
     _importable("pases_asignados", "PASES EXTRA", "Pases extra", lambda i, c: i.pases_asignados or 0),
     Columna("tipo_documento", "TIPO DE DOCUMENTO", "Tipo de documento", DATOS,
             lambda i, c: i.get_tipo_doc_display() if i.documento else "", activa=lambda c: c.activo("dni")),
+    # Número de la mesa donde se sienta (vacío sin mesa). No es del formato de importación
+    Columna("mesa", "MESA", "Mesa", DATOS, lambda i, c: i.mesa.numero if i.mesa_id else None, preseleccionada=True),
     Columna("estado", "ESTADO", "Estado", RESPUESTA, lambda i, c: i.get_estado_display(), preseleccionada=True),
     Columna("pases_totales", "PASES TOTALES", "Pases totales", RESPUESTA, lambda i, c: i.pases_totales),
     Columna("pases_confirmados", "PASES CONFIRMADOS", "Pases confirmados", RESPUESTA,
@@ -244,7 +246,8 @@ def nombre_archivo(estado: str = None) -> str:
 
 def con_datos_informativos(queryset):
     """Precarga las relaciones que leen las columnas informativas (sin una consulta por invitado)."""
-    return queryset.select_related("tutor", "respuesta_vigente__registrado_por").prefetch_related("pases", "envios")
+    return queryset.select_related("tutor", "mesa", "respuesta_vigente__registrado_por") \
+        .prefetch_related("pases", "envios")
 
 
 def _valor_celda(valor):

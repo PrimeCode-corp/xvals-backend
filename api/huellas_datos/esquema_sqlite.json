@@ -132,6 +132,12 @@
   "type": "index"
  },
  {
+  "name": "invitado_mesa_id_e9e61b4e",
+  "sql": "CREATE INDEX \"invitado_mesa_id_e9e61b4e\" ON \"invitado\" (\"mesa_id\")",
+  "tabla": "invitado",
+  "type": "index"
+ },
+ {
   "name": "invitado_registro_activo_357c702b",
   "sql": "CREATE INDEX \"invitado_registro_activo_357c702b\" ON \"invitado\" (\"registro_activo\")",
   "tabla": "invitado",
@@ -153,6 +159,12 @@
   "name": "mensaje_chat_invitado_id_503f8f2d",
   "sql": "CREATE INDEX \"mensaje_chat_invitado_id_503f8f2d\" ON \"mensaje_chat\" (\"invitado_id\")",
   "tabla": "mensaje_chat",
+  "type": "index"
+ },
+ {
+  "name": "mesa_evento_id_ad0568b8",
+  "sql": "CREATE INDEX \"mesa_evento_id_ad0568b8\" ON \"mesa\" (\"evento_id\")",
+  "tabla": "mesa",
   "type": "index"
  },
  {
@@ -313,7 +325,7 @@
  },
  {
   "name": "invitado",
-  "sql": "CREATE TABLE \"invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"telefono\" varchar(20) NOT NULL, \"correo\" varchar(254) NOT NULL, \"token\" varchar(43) NOT NULL UNIQUE, \"estado\" varchar(12) NOT NULL, \"pases_confirmados\" smallint unsigned NOT NULL CHECK (\"pases_confirmados\" >= 0), \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"mensaje_para_quinceanera\" text NOT NULL, \"respondido_en\" datetime NULL, \"origen\" varchar(12) NOT NULL, \"notas_internas\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"fecha_nacimiento\" date NULL, \"restricciones_alimentarias\" varchar(255) NOT NULL, \"nombres\" varchar(60) NOT NULL, \"ap_paterno\" varchar(40) NOT NULL, \"ap_materno\" varchar(40) NOT NULL, \"tipo_doc\" varchar(12) NOT NULL, \"documento\" varchar(15) NOT NULL, \"activa\" bool NOT NULL, \"vence\" datetime NULL, \"canal_preferido\" varchar(10) NULL, \"eliminado_en\" datetime NULL, \"registro_activo\" bool NOT NULL, \"pases_asignados\" smallint unsigned NOT NULL CHECK (\"pases_asignados\" >= 0), \"respuesta_cambiada_en\" datetime NULL, \"respuesta_vigente_id\" bigint NULL REFERENCES \"respuesta_invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado_antes_de_cancelar\" varchar(12) NULL)",
+  "sql": "CREATE TABLE \"invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"telefono\" varchar(20) NOT NULL, \"correo\" varchar(254) NOT NULL, \"token\" varchar(43) NOT NULL UNIQUE, \"estado\" varchar(12) NOT NULL, \"pases_confirmados\" smallint unsigned NOT NULL CHECK (\"pases_confirmados\" >= 0), \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"mensaje_para_quinceanera\" text NOT NULL, \"respondido_en\" datetime NULL, \"origen\" varchar(12) NOT NULL, \"notas_internas\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"fecha_nacimiento\" date NULL, \"restricciones_alimentarias\" varchar(255) NOT NULL, \"nombres\" varchar(60) NOT NULL, \"ap_paterno\" varchar(40) NOT NULL, \"ap_materno\" varchar(40) NOT NULL, \"tipo_doc\" varchar(12) NOT NULL, \"documento\" varchar(15) NOT NULL, \"activa\" bool NOT NULL, \"vence\" datetime NULL, \"canal_preferido\" varchar(10) NULL, \"eliminado_en\" datetime NULL, \"registro_activo\" bool NOT NULL, \"pases_asignados\" smallint unsigned NOT NULL CHECK (\"pases_asignados\" >= 0), \"respuesta_cambiada_en\" datetime NULL, \"respuesta_vigente_id\" bigint NULL REFERENCES \"respuesta_invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado_antes_de_cancelar\" varchar(12) NULL, \"mesa_id\" bigint NULL REFERENCES \"mesa\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "invitado",
   "type": "table"
  },
@@ -327,6 +339,12 @@
   "name": "mensaje_chat",
   "sql": "CREATE TABLE \"mensaje_chat\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"remitente\" varchar(12) NOT NULL, \"texto\" text NOT NULL, \"tipo\" varchar(20) NOT NULL, \"proveedor_id\" varchar(128) NULL, \"estado\" varchar(10) NOT NULL, \"error_detalle\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "mensaje_chat",
+  "type": "table"
+ },
+ {
+  "name": "mesa",
+  "sql": "CREATE TABLE \"mesa\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"nombre\" varchar(60) NOT NULL, \"capacidad\" smallint unsigned DEFAULT 10 NOT NULL CHECK (\"capacidad\" >= 0), \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NOT NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT \"mesa_numero_unico_por_evento\" UNIQUE (\"evento_id\", \"numero\"))",
+  "tabla": "mesa",
   "type": "table"
  },
  {

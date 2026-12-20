@@ -78,6 +78,7 @@ Evento ─┬─< Invitado ─┬─< Pase              (pase 1 = titular)
         │             ├─< CodigoVerificacion  OTP (guardado como HMAC)
         │             ├─< Envio             cada intento de envío por canal
         │             └─< MensajeChat
+        └─< Mesa ─< Invitado                (`Invitado.mesa`, opcional: una sola mesa por invitado)
 LoteEnvio ─< Envio
 ConfiguracionWABA, ConfiguracionCorreo     filas únicas editadas desde el panel
 SesionPanel, ClienteApi                    autenticación
@@ -95,13 +96,14 @@ Campos de `Invitado` que conviene conocer:
 | `activa` | `False` = enlace de la invitación anulado (responde 404) |
 | `registro_activo` | `False` = eliminado desde el panel (borrado lógico, ver abajo) |
 | `origen` | `manual` o `importacion` |
+| `mesa` | Mesa donde se sienta (o ninguna). Se cambia solo con `POST /api/mesas/asignar/` (ver "Mesas") |
 
 ### Borrado lógico
 
 Eliminar un participante (uno o varios) solo pone `registro_activo = False` y guarda `eliminado_en`. El manager por
 defecto `Invitado.objects` **oculta los eliminados** en todo el sistema: lista del panel, exportación, envíos,
 estadísticas y la invitación pública (404). Para verlos se usa `Invitado.todos`. El historial (envíos, respuestas)
-se conserva.
+se conserva. Un invitado eliminado deja su mesa (su asiento queda libre).
 
 ## Autenticación
 
@@ -174,7 +176,7 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"?, "canal"? }`; con `avisar` les avisa que su invitación se canceló |
-| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado. Si sale PASES EXTRA, trae además la hoja "Balance" (ver "Exportación a Excel") |
+| `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: mesa, estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado. Si sale PASES EXTRA, trae además la hoja "Balance" (ver "Exportación a Excel") |
 | `GET /api/invitados/exportar/columnas/` | Columnas que quien llama puede elegir al exportar (ver "Exportación a Excel") |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
 | `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
@@ -186,6 +188,9 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `POST /api/invitados/<id>/inscribir/` | Inscripción manual: el anfitrión registra el "sí" por el invitado, sin código |
 | `POST /api/invitados/<id>/cancelar/` y `/reactivar/` | Cancela la invitación (cierra su enlace) o la abre otra vez |
 | `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales |
+| `GET/POST /api/mesas/` | Mesas del evento con su ocupación, y alta de una mesa (ver "Mesas") |
+| `GET/PATCH/DELETE /api/mesas/<id>/` | Detalle, edición y eliminación de una mesa (sus invitados quedan sin mesa) |
+| `POST /api/mesas/asignar/` | Sienta a varios invitados en una mesa, los mueve o les quita la mesa |
 | `GET/POST /api/waba/config/`, `POST /api/waba/test/` | Credenciales de Meta (solo usuarios) |
 | `GET/POST/DELETE /api/correo/config/`, `POST /api/correo/test/` | Credenciales de Mailtrap (solo usuarios) |
 | `GET/PATCH/POST /api/configuracion/` | Campos activos y obligatorios, `faltantes`, y los datos del evento para el panel (ver abajo) |
@@ -453,6 +458,60 @@ invitación anulada (`activa = false`) con otro estado conserva su aviso. En `/a
 chat, `total_invitados` no cuenta a los cancelados; la lista `/api/invitados/` y la exportación sin filtro sí los
 incluyen.
 
+### Mesas (20/12/2026)
+
+Reglas (`invitations/services/mesas_service.py`, migración `0033_mesas`):
+
+- Una mesa tiene varios invitados; **un invitado está en una sola mesa** o en ninguna (`Invitado.mesa`). Sentarlo
+  en otra lo mueve.
+- **Se cuenta al invitado, no sus pases.** Cada invitado ocupa un asiento; sus pases extra (`pases_asignados`) no
+  cuentan. `ocupados` es el número de invitados de la mesa y nunca pasa de `capacidad`.
+- Se puede sentar a cualquier invitado no eliminado, también sin confirmar. Quien responde "no" o es cancelado
+  **conserva su asiento** hasta que el panel lo quite (`confirmados` dice cuántos de los sentados asistirán).
+  Eliminar a un invitado sí libera su asiento. Eliminar una mesa deja a sus invitados sin mesa.
+
+Permisos: leen (`GET`) superadmin, administrador, el rol `cliente` y un cliente de la API con acceso `panel`;
+escriben (`POST`, `PATCH`, `DELETE`) los mismos menos el rol `cliente` (403 `sin_permiso`). Un cliente de la API
+con acceso `invitacion` recibe 403; sin Bearer, 401.
+
+**Una mesa** (así la devuelven la lista, el detalle, el alta y la edición):
+
+```json
+{"id": 4, "numero": 4, "nombre": "Familia", "capacidad": 10, "ocupados": 7, "disponibles": 3,
+ "confirmados": 5, "creado_en": "2026-12-20T15:04:05Z"}
+```
+
+| Método y ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `GET /api/mesas/` | | 200, lista por `numero` (sin paginar: hasta 300 mesas) |
+| `POST /api/mesas/` | `{numero?, nombre?, capacidad?}` | 201, la mesa. Sin `numero`, el siguiente al mayor; sin `capacidad`, 10 |
+| `GET /api/mesas/<id>/` | | 200, la mesa |
+| `PATCH /api/mesas/<id>/` | `{numero?, nombre?, capacidad?}` | 200, la mesa |
+| `DELETE /api/mesas/<id>/` | | 200 `{"liberados": 7}` (invitados que quedaron sin mesa) |
+| `POST /api/mesas/asignar/` | `{"mesa": 4, "invitado_ids": [1, 2]}` (`"mesa": null` les quita la mesa) | 200 `{"mesa": 4, "asignados": 2, "movidos": 1, "sin_cambio": 0}` |
+
+`numero`: entero de 1 a 9999, único en el evento. `nombre`: opcional, hasta 60 caracteres. `capacidad`: entero de
+1 a 500. En `asignar`, `asignados` son los que cambiaron de mesa en esa llamada, `movidos` los que venían de otra
+y `sin_cambio` los que ya estaban así; los ids repetidos cuentan una vez (hasta 2000 por llamada).
+
+Errores (`{error, motivo?, errores?}`):
+
+| Estado | `motivo` | Cuándo |
+|---|---|---|
+| 400 | | Datos inválidos: `errores.numero` (fuera de rango o "Ya existe la mesa 4."), `errores.nombre`, `errores.capacidad` (fuera de rango, o menor que los invitados ya sentados), `errores.mesa` (falta la clave o no es un id ni `null`), `errores.invitado_ids` (no es una lista de enteros, vacía o más de 2000) |
+| 400 | `invitados_no_encontrados` | Algún id de `invitado_ids` no existe o fue eliminado. No se sienta a ninguno |
+| 404 | `mesa_no_encontrada` | La mesa no existe (también como destino en `asignar`) |
+| 409 | `mesa_llena` | No caben todos: trae `capacidad`, `ocupados` y `disponibles`. **Todo o nada:** no se sienta a ninguno |
+| 409 | `limite_mesas` | Ya hay 300 mesas |
+
+**En los invitados.** `GET /api/invitados/` y el detalle traen `mesa: {"id", "numero", "nombre"} | null`, de solo
+lectura: un `PATCH` al invitado que la envíe la ignora. La exportación agrega la columna `MESA` (clave `mesa`, el
+número; informativa, así que solo la recibe el superadmin, preseleccionada).
+
+**Deploy.** Este código lee `invitado.mesa_id` en la lista del panel: la migración `0033_mesas` (tabla `mesa` y
+columna opcional `invitado.mesa_id`; compatible con el código anterior) debe estar aplicada antes de recibir
+tráfico. `/api/salud/` responde 503 mientras falte.
+
 ### Salud (`GET /api/salud/`)
 
 Público, sin Bearer. Es el healthcheck de Railway.
@@ -490,7 +549,7 @@ orden en que salen en el Excel (sin las de campos inactivos en Ajustes):
 
 - `clave`: identificador estable, el que se envía en `columnas`. `titulo`: encabezado en el Excel. `etiqueta`: texto
   del check. `preseleccionada`: si el check empieza marcado. Hoy: las del formato de importación y, de las
-  informativas, `estado`, `acompanantes`, `edad`, `mensaje`, `consentimiento`, `tutor_nombre`, `tutor_parentesco` y
+  informativas, `mesa`, `estado`, `acompanantes`, `edad`, `mensaje`, `consentimiento`, `tutor_nombre`, `tutor_parentesco` y
   `tutor_dni`. Solo marca los checks: sin `columnas`, el Excel sigue trayendo todas.
 - `grupo`: sección del check ("Datos del participante", "Respuesta", "Tutor y consentimiento", "Envíos", "Otros").
   Las columnas de un grupo **no siempre van seguidas**: hay que agrupar por el nombre, no por cambios consecutivos.

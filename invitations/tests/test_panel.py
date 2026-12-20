@@ -334,7 +334,7 @@ class ColumnasExportacionTests(TestCase):
         self.assertEqual([col["clave"] for col in columnas], importacion_service.CAMPOS + self.INFORMATIVAS)
         # Los checks que el dueño pidió marcados por defecto
         self.assertEqual([col["clave"] for col in columnas if col["preseleccionada"]], importacion_service.CAMPOS + [
-            "estado", "acompanantes", "edad", "mensaje", "consentimiento", "tutor_nombre", "tutor_parentesco",
+            "mesa", "estado", "acompanantes", "edad", "mensaje", "consentimiento", "tutor_nombre", "tutor_parentesco",
             "tutor_dni"])
         # Sin el parámetro: todas, en el mismo orden que el catálogo
         self.assertEqual([x.value for x in self.filas(c.get(self.URL))[0]], [col["titulo"] for col in columnas])

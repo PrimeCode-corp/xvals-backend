@@ -57,6 +57,7 @@ from invitations.views.envios import (
     PedirDatosFaltantesView,
     SimularRespuestaInvitadoView,
 )
+from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
     InvitacionDatosView,
     InvitacionOtpVerificarView,
@@ -144,6 +145,11 @@ urlpatterns = [
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
     path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),
     path('invitados/enviar-masivo-waba/', EnviarMasivoWABAView.as_view(), name='invitados-enviar-masivo-waba'),
+
+    # Mesas del evento: cada invitado ocupa un asiento en una sola mesa (los pases extra no cuentan)
+    path('mesas/', MesaListCreateView.as_view(), name='mesas-list-create'),
+    path('mesas/asignar/', AsignarMesaView.as_view(), name='mesas-asignar'),
+    path('mesas/<int:pk>/', MesaDetailView.as_view(), name='mesa-detail'),
 
     # Configuración de correo (Mailtrap)
     path('correo/config/', ConfiguracionCorreoView.as_view(), name='correo-config'),
