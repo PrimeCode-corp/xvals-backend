@@ -11,6 +11,7 @@ from api.models import Invitado
 from common.pruebas import IP_CF, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
+from invitations.pruebas import evento_de_prueba
 
 
 @override_settings(API_REQUIERE_TOKEN=True)
@@ -19,7 +20,7 @@ class ClienteApiTests(TestCase):
         cache.clear()
         self.client = APIClient()
         self.cliente, self.auth, self.secret = auth_service.crear_cliente("invitacion")
-        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        self.inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
 
     def test_canje_y_secret_hasheado(self):
         from api.models import ClienteApi
@@ -47,6 +48,9 @@ class ClienteApiTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True)
 class AccesoClienteTests(TestCase):
+    def setUp(self):
+        evento_de_prueba()
+
     def bearer(self, acceso):
         cache.clear()
         _, auth, secret = auth_service.crear_cliente(f"front-{acceso}", acceso)
@@ -60,7 +64,7 @@ class AccesoClienteTests(TestCase):
         c = self.bearer("panel")
         self.assertEqual(c.get("/api/invitados/").status_code, 200)
         self.assertEqual(c.get("/api/envios/").status_code, 200)
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
         self.assertEqual(c.get(f"/api/invitacion/{inv.token}/").status_code, 200)
         # Las credenciales de WABA / Mailtrap siempre piden usuario
         self.assertEqual(c.get("/api/waba/config/").status_code, 403)
@@ -85,7 +89,8 @@ class AccesoClienteTests(TestCase):
 class RolesPermisosTests(TestCase):
     def setUp(self):
         cache.clear()
-        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@correo.com")
+        self.inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                           nombres="Ana", ap_paterno="Ruiz", correo="ana@correo.com")
 
     def test_rol_en_login_y_cuenta(self):
         _usuario_con_rol("lucia", "cliente")

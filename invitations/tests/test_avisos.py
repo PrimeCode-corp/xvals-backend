@@ -5,11 +5,12 @@ from unittest.mock import MagicMock, patch
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 
-from api.models import Canal, ConfiguracionPanel, ConfiguracionWABA, Envio, EstadoEnvio, Evento, Invitado, TipoDocumento
+from api.models import Canal, ConfiguracionWABA, Envio, EstadoEnvio, Evento, Invitado, TipoDocumento
 from invitations.services import avisos_service
 from invitations.services.mailtrap_service import (
     construir_contenido_datos_actualizados, construir_contenido_invitacion_cancelada,
 )
+from invitations.pruebas import config_de_prueba
 
 POST_META = "messaging.services.whatsapp_transporte.requests.post"
 CORREO = "invitations.services.avisos_service.enviar_correo_simple"
@@ -59,7 +60,7 @@ class AvisosWhatsAppTests(AvisosBase):
     @patch(POST_META)
     def test_datos_actualizados_con_boton_a_confirmar(self, mock_post):
         mock_post.return_value = meta_ok()
-        self.assertEqual(avisos_service.avisar_datos([self.inv.pk])["enviados_exitosos"], 1)
+        self.assertEqual(avisos_service.avisar_datos(self.evento, [self.inv.pk])["enviados_exitosos"], 1)
         plantilla = mock_post.call_args.kwargs["json"]["template"]
         self.assertEqual((plantilla["name"], plantilla["language"]), ("datos_actualizados_xv", {"code": "es"}))
         cuerpo, boton = plantilla["components"]
@@ -78,7 +79,7 @@ class ResumenAvisoTests(AvisosBase):
         self.assertEqual(r["saludo"], inv.saludo)
 
     def test_campos_inactivos_no_se_muestran(self):
-        config = ConfiguracionPanel.actual()
+        config = config_de_prueba()
         config.dni_activo = config.ap_materno_activo = False
         config.save()
         r = avisos_service.resumen_aviso(self.inv)
@@ -99,7 +100,7 @@ class AvisosCanalTests(AvisosBase):
         return aviso["detalles"][0]["canal"], aviso["detalles"][0]["resultado"]["success"]
 
     def _avisos(self, inv, canal="auto"):
-        return (avisos_service.avisar_cancelacion([inv], canal), avisos_service.avisar_datos([inv.pk], canal))
+        return (avisos_service.avisar_cancelacion([inv], canal), avisos_service.avisar_datos(self.evento, [inv.pk], canal))
 
     def test_auto_si_meta_falla_va_por_correo(self, mock_post, mock_correo):
         mock_post.return_value = meta_error()
@@ -151,7 +152,7 @@ class AvisosCanalTests(AvisosBase):
         mock_post.side_effect = self._lento(13, meta_ok())
         invs = [self.inv, self._invitado(), self._invitado(), self._invitado()]
         for avisar in (lambda: avisos_service.avisar_cancelacion(invs),
-                       lambda: avisos_service.avisar_datos([i.pk for i in invs])):
+                       lambda: avisos_service.avisar_datos(self.evento, [i.pk for i in invs])):
             mock_post.reset_mock()
             aviso = avisar()  # empiezan en 0 y 13 s; en 26 s ya no
             self.assertEqual(mock_post.call_count, 2)

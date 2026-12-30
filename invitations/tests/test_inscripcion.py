@@ -10,11 +10,12 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import (
-    Asistencia, Canal, CodigoVerificacion, ConfiguracionPanel, Evento, Invitado, Pase, RespuestaInvitado,
+    Asistencia, Canal, CodigoVerificacion, Evento, Invitado, Pase, RespuestaInvitado,
 )
 from invitations.services import invitacion_service
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
+from invitations.pruebas import config_de_prueba
 
 WABA = "invitations.services.invitacion_service.enviar_confirmacion_waba"
 CORREO = "invitations.services.invitacion_service.enviar_correo_simple"
@@ -53,7 +54,7 @@ class BaseInscripcion(TestCase):
                                         HTTP_USER_AGENT="Navegador del panel")
 
     def configurar(self, **campos):
-        ConfiguracionPanel.objects.update_or_create(pk=1, defaults=campos)
+        config_de_prueba(**campos)
 
     def filas(self, inv=None):
         return RespuestaInvitado.objects.filter(invitado=inv or self.inv)
@@ -413,9 +414,10 @@ class ClavesDeInscripcionEnInvitadosTests(BaseInscripcion):
             self.responder(inv, Asistencia.SI)
             self.responder(inv, Asistencia.NO)
         self.assertEqual(self._consultas_de_la_lista(), sin_respuestas)
-        # Fijo para 3 invitados: sesión, perfil, ajustes, invitados, pases, respuestas, y 2 por fila del
+        # Fijo para 3 invitados: sesión, perfil (permiso y alcance), evento, ajustes, invitados, pases,
+        # respuestas, y 2 por fila del
         # último envío de cada canal (`_resumen_envio`, anterior a este cambio)
-        with self.assertNumQueries(6 + 2 * len(invitados)):
+        with self.assertNumQueries(8 + 2 * len(invitados)):
             self.c.get("/api/invitados/")
 
 

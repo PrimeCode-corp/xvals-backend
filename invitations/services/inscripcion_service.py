@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def datos_formulario(invitado: Invitado) -> dict:
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     return {
         "invitado": {
             "nombres": invitado.nombres or None,

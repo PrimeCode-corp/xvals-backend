@@ -15,7 +15,7 @@ silencio, también con `invitado_ids`, sin crear un `Envio` fallido (`filtros.om
 """
 from django.db.models import Exists, OuterRef, Q
 
-from api.models import Canal, ConfiguracionPanel, Envio, EstadoEnvio, EstadoInvitado, Invitado
+from api.models import Canal, Envio, EstadoEnvio, EstadoInvitado, Invitado, configuracion_panel
 
 DESTINATARIOS_TODOS = "todos"
 DESTINATARIOS_PENDIENTES = "pendientes"
@@ -44,18 +44,18 @@ def _campo_contacto(canal: str) -> str:
     return "telefono" if canal == Canal.WHATSAPP else "correo"
 
 
-def invitados_para_envio_masivo(canal: str, datos) -> tuple:
+def invitados_para_envio_masivo(evento, canal: str, datos) -> tuple:
     """
-    Devuelve (queryset, filtros_aplicados). Lanza EnvioMasivoError si `destinatarios` no es válido.
+    Solo invitados de `evento`. Devuelve (queryset, filtros_aplicados). Lanza EnvioMasivoError si `destinatarios` no es válido.
     Deja fuera, sin error ni `Envio`: a quien no tiene el dato del canal (celular para WhatsApp, correo para
     correo; `filtros.omitidos_sin_dato`) y a quien tiene la invitación bloqueada por datos incompletos (aviso
     "Faltan datos"; `filtros.omitidos_datos_incompletos`), también con `invitado_ids`.
     """
     campo = _campo_contacto(canal)
-    bloqueados = ConfiguracionPanel.actual().filtro_incompletos()
+    bloqueados = configuracion_panel(evento.pk).filtro_incompletos()
     ids = datos.get("invitado_ids") or []
     if ids:
-        pedidos = Invitado.objects.filter(id__in=ids)
+        pedidos = Invitado.objects.filter(evento=evento, id__in=ids)
         elegidos = pedidos.exclude(Q_CANCELADOS)
         con_dato = elegidos.exclude(**{campo: ""})
         incompletos = con_dato.filter(bloqueados).count()
@@ -71,7 +71,7 @@ def invitados_para_envio_masivo(canal: str, datos) -> tuple:
         })
     omitir_enviados = _a_bool(datos.get("omitir_enviados"), True)
 
-    invitados = Invitado.objects.exclude(Q_CANCELADOS)
+    invitados = Invitado.objects.filter(evento=evento).exclude(Q_CANCELADOS)
     if destinatarios == DESTINATARIOS_PENDIENTES:
         invitados = invitados.filter(estado=EstadoInvitado.PENDIENTE)
     if omitir_enviados:

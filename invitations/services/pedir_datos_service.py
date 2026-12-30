@@ -15,8 +15,9 @@ envía a confirmados con algún obligatorio vacío.
 """
 from django.template.loader import render_to_string
 
-from api.models import Canal, ConfiguracionPanel, EstadoInvitado, Invitado
+from api.models import Canal, EstadoInvitado, Invitado, configuracion_panel
 from invitations.serializers import ETIQUETAS_CAMPO
+from invitations.services.salida import bloqueo_de_salida
 from invitations.services.enlaces import SUFIJO_DATOS, enlace_completar_datos
 from messaging.services.correo_transporte import enviar_correo_simple
 from invitations.services.envio_masivo_service import Q_CANCELADOS
@@ -39,7 +40,7 @@ def contenido_correo(invitado, faltantes: list) -> dict:
         "invitado": invitado,
         "nombre_quinceanera": quinceanera,
         "faltantes": [ETIQUETAS_CAMPO[c] for c in faltantes],
-        "enlace": enlace_completar_datos(invitado.token),
+        "enlace": enlace_completar_datos(invitado),
     }
     contexto["nombre_px"], contexto["nombre_px_movil"] = tamano_nombre(quinceanera)
     return {
@@ -57,20 +58,20 @@ def _canal_para(invitado, canal: str):
     return canal if tiene[canal] else None
 
 
-def pedir_datos_faltantes(datos) -> dict:
+def pedir_datos_faltantes(evento, datos) -> dict:
     canal = str(datos.get("canal") or "auto").strip().lower()
     if canal not in CANALES:
         raise PedirDatosError({"canal": f"Valor no válido. Usa: {', '.join(CANALES)}."})
-    config = ConfiguracionPanel.actual()
+    config = configuracion_panel(evento.pk)
 
     ids = datos.get("invitado_ids") or []
     if ids:
-        pedidos = Invitado.objects.filter(id__in=ids)
+        pedidos = Invitado.objects.filter(evento=evento, id__in=ids)
         cancelados = pedidos.filter(Q_CANCELADOS).count()
         seleccion = pedidos.exclude(Q_CANCELADOS)
     else:
         cancelados = 0
-        seleccion = Invitado.objects.exclude(Q_CANCELADOS)
+        seleccion = Invitado.objects.filter(evento=evento).exclude(Q_CANCELADOS)
     invitados = seleccion.filter(config.filtro_incompletos())
     # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
     # se cuenta aparte: quien no asistirá y el pendiente (todo lo vacío se le pide al confirmar)
@@ -85,7 +86,10 @@ def pedir_datos_faltantes(datos) -> dict:
         if not por:
             sin_contacto += 1
             continue
-        if por == Canal.CORREO:
+        bloqueo = bloqueo_de_salida(invitado)
+        if bloqueo:
+            resultado = bloqueo
+        elif por == Canal.CORREO:
             contenido = contenido_correo(invitado, faltantes)
             resultado = enviar_correo_simple(invitado.correo, contenido["asunto"], contenido["texto"],
                                              html=contenido["html"], nombre=invitado.nombre_completo,

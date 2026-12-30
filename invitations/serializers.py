@@ -1,17 +1,18 @@
 import re
 from datetime import date
+from zoneinfo import ZoneInfo
 
 from rest_framework import serializers
 from api.models import (
     Evento, Invitado, Envio, Pase, MensajeChat, Mesa,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
     Tutor, ConfiguracionPanel, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
-    separar_nombre_completo, contacto_invitado,
+    configuracion_panel, separar_nombre_completo, contacto_invitado,
 )
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services.confirmacion_service import calcular_edad
-from invitations.services import plazo_service
-from invitations.services.enlaces import enlace_invitacion
+from invitations.services import eventos_service, plazo_service
+from invitations.services.enlaces import enlace_disponible, enlace_invitacion
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
 
@@ -45,12 +46,17 @@ CLAVES_CAMPO = {
 def config_de(serializer) -> ConfiguracionPanel:
     """
     `ConfiguracionPanel`, leída una sola vez por respuesta: se guarda en el contexto del serializer raíz
-    (lo comparten la lista y los anidados). `context={"config": ...}` la fija.
+    (lo comparten la lista y los anidados). `context={"config": ...}` la fija; sin ella es la del evento del invitado
+    que se serializa. Una lista o un alta no tienen de dónde deducirla: ahí hay que pasarla.
     """
     contexto = serializer.context
     config = contexto.get("config") if isinstance(contexto, dict) else None
     if config is None:
-        config = ConfiguracionPanel.actual()
+        raiz = serializer.root.instance
+        invitado = contexto.get("invitado") or (raiz if isinstance(raiz, Invitado) else None)
+        if invitado is None:
+            raise RuntimeError("Falta `config` en el contexto del serializer: no se sabe de qué evento es.")
+        config = configuracion_panel(invitado.evento_id)
         if isinstance(contexto, dict):
             contexto["config"] = config
     return config
@@ -189,7 +195,7 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Se lee y se escribe en la hora del evento: sin desfase, se interpreta en su zona
-        self.fields['fecha_limite_respuesta'].timezone = plazo_service.zona_de()
+        self.fields['fecha_limite_respuesta'].timezone = plazo_service.zona_de(self.instance.evento)
 
     def validate(self, attrs):
         if 'solicitar_dni' in attrs:
@@ -208,9 +214,86 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
 
 
 class EventoSerializer(serializers.ModelSerializer):
+    """
+    `/api/eventos/`. `total_invitados` viene anotado por `eventos_service`; `permisos` son los de `context["rol"]`.
+    `planner` y `anfitrion` son de solo lectura; para cambiarlos llegan `planner_id` / `anfitrion_id`, que definen quién
+    ve el evento: si quien llama puede hacerlo lo decide `eventos_service`, nunca este serializer.
+    """
+    nombre_quinceanera = serializers.CharField(max_length=150, error_messages={
+        clave: 'Ingresa el nombre de la quinceañera.' for clave in ('required', 'blank', 'null')})
+    planner = serializers.SerializerMethodField()
+    anfitrion = serializers.SerializerMethodField()
+    planner_id = serializers.IntegerField(write_only=True, required=False, allow_null=True, min_value=1,
+                                          max_value=eventos_service.MAX_ID)
+    anfitrion_id = serializers.IntegerField(write_only=True, required=False, allow_null=True, min_value=1,
+                                            max_value=eventos_service.MAX_ID)
+    total_invitados = serializers.IntegerField(read_only=True)
+    invitacion_expira_en = serializers.SerializerMethodField()
+    invitacion_expirada = serializers.SerializerMethodField()
+    enlace_disponible = serializers.SerializerMethodField()
+    permisos = serializers.SerializerMethodField()
+
     class Meta:
         model = Evento
-        fields = '__all__'
+        fields = ['id', 'nombre_quinceanera', 'fecha', 'hora', 'zona_horaria', 'lugar_nombre', 'lugar_direccion',
+                  'lugar_maps_url', 'codigo_vestimenta', 'estado', 'planner', 'anfitrion', 'planner_id',
+                  'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos',
+                  'uuid_publico', 'formato_enlace', 'enlace_disponible', 'creado_en', 'actualizado_en']
+        read_only_fields = ['uuid_publico', 'formato_enlace', 'creado_en', 'actualizado_en']
+
+    @staticmethod
+    def _persona(usuario):
+        return {"id": str(usuario.pk), "name": usuario.get_full_name() or usuario.get_username()} if usuario else None
+
+    def get_planner(self, obj):
+        return self._persona(obj.planner)
+
+    def get_anfitrion(self, obj):
+        return self._persona(obj.anfitrion)
+
+    def get_invitacion_expira_en(self, obj):
+        return plazo_service.iso(plazo_service.expiracion(obj), plazo_service.zona_de(obj))
+
+    def get_invitacion_expirada(self, obj):
+        return plazo_service.ya_paso(plazo_service.expiracion(obj))
+
+    def get_enlace_disponible(self, obj):
+        return enlace_disponible(obj)
+
+    def get_permisos(self, obj):
+        return eventos_service.permisos(self.context["rol"], obj)
+
+    def validate_zona_horaria(self, value):
+        try:
+            return ZoneInfo(value).key
+        except Exception:  # inexistente, vacía o con una ruta dentro
+            raise serializers.ValidationError("Zona horaria no válida. Por ejemplo: America/Lima.")
+
+
+class EventoEliminadoSerializer(serializers.ModelSerializer):
+    """`GET /api/eventos/eliminados/`. `anfitrion`: el que tenía al eliminarlo."""
+    total_invitados = serializers.IntegerField(read_only=True)
+    planner, anfitrion, eliminado_por = (serializers.SerializerMethodField() for _ in range(3))
+
+    class Meta:
+        model = Evento
+        fields = ['id', 'uuid_publico', 'nombre_quinceanera', 'fecha', 'estado', 'total_invitados', 'planner',
+                  'anfitrion', 'eliminado_en', 'eliminado_por']
+        read_only_fields = fields
+
+    def get_planner(self, obj):
+        return EventoSerializer._persona(obj.planner)
+
+    def get_anfitrion(self, obj):
+        return EventoSerializer._persona(obj.anfitrion_al_eliminar)
+
+    def get_eliminado_por(self, obj):
+        return EventoSerializer._persona(obj.eliminado_por)
+
+
+class RestaurarEventoSerializer(serializers.Serializer):
+    planner_id, anfitrion_id = (serializers.IntegerField(required=False, allow_null=True, min_value=1,
+                                                         max_value=eventos_service.MAX_ID) for _ in range(2))
 
 
 class TutorSerializer(serializers.ModelSerializer):
@@ -315,7 +398,8 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'ultimo_envio_correo',
             'creado_en',
         ]
-        read_only_fields = ['token', 'creado_en', 'respondido_en']
+        # `evento`: lo fija la vista. Escribirlo permitiría pasar un invitado a un quinceaños ajeno
+        read_only_fields = ['evento', 'token', 'creado_en', 'respondido_en']
         # Puede quedar vacío: lo completa el invitado al confirmar
         extra_kwargs = {'nombres': {'required': False, 'allow_blank': True}}
 
@@ -474,8 +558,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
         return value
 
     def get_enlace_invitacion(self, obj):
-        # Enlace público completo de la invitación (https://www.xvals.net/i/<token>)
-        return enlace_invitacion(obj.token)
+        return enlace_invitacion(obj)  # completo, con el formato de su evento
 
     def get_ultimo_envio(self, obj):
         """Último envío por WhatsApp (columna 'Estado WABA' del panel)."""

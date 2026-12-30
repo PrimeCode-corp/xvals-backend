@@ -10,9 +10,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import (
-    Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Envio, Pase, RespuestaInvitado, Tutor,
+    Evento, Invitado, EstadoInvitado, CodigoVerificacion, Envio, Pase, RespuestaInvitado, Tutor,
 )
-from invitations.pruebas import OTP_FIJO, con_inscripcion
+from invitations.pruebas import OTP_FIJO, con_inscripcion, config_de_prueba, evento_de_prueba
 from invitations.services import exportacion_service, importacion_service, invitacion_service
 from invitations.services.confirmacion_service import calcular_edad
 from security.pruebas import _cliente_http, _usuario_con_rol
@@ -93,7 +93,8 @@ class ConfirmacionInvitadoTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("dni", res.data)
 
-        pasaporte = Invitado.objects.create(nombres="Ana", tipo_doc="Pasaporte", documento="PE1234567")
+        pasaporte = Invitado.objects.create(evento=evento_de_prueba(),
+                                            nombres="Ana", tipo_doc="Pasaporte", documento="PE1234567")
         res = self.client.patch(f"/api/invitados/{pasaporte.pk}/", {"dni": "", "correo": "a@b.com"}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         pasaporte.refresh_from_db()
@@ -144,9 +145,11 @@ class ExportarExcelTests(TestCase):
     def test_exporta_las_columnas_pedidas(self):
         from io import BytesIO
         from openpyxl import load_workbook
-        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", ap_materno="Paz", documento="01234567",
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="Ana", ap_paterno="Ruiz", ap_materno="Paz", documento="01234567",
                                 correo="ana@test.com", telefono="+51987654321", pases_asignados=3)
-        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="7654321", correo="l@test.com",
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="Luis", ap_paterno="Soto", documento="7654321", correo="l@test.com",
                                 telefono="+51911111111")
         res = APIClient().get("/api/invitados/exportar/")
         self.assertEqual(res.status_code, 200)
@@ -163,8 +166,8 @@ class ExportarExcelTests(TestCase):
     def test_filtra_con_search(self):
         from io import BytesIO
         from openpyxl import load_workbook
-        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="1")
-        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="2")
+        Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz", documento="1")
+        Invitado.objects.create(evento=evento_de_prueba(), nombres="Luis", ap_paterno="Soto", documento="2")
         res = APIClient().get("/api/invitados/exportar/?search=soto")
         self.assertEqual(load_workbook(BytesIO(res.content)).active.max_row, 2)
 
@@ -195,6 +198,7 @@ class ExportarExcelTests(TestCase):
 
     def invitado_completo(self):
         ana = Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="ana@test.com", telefono="+51987654321",
             pases_asignados=1, pases_confirmados=2, estado=EstadoInvitado.CONFIRMADO, edad=13,
             restricciones_alimentarias="Maní", mensaje_para_quinceanera="=1+1", notas_internas="Mesa\x07 4",
@@ -233,7 +237,7 @@ class ExportarExcelTests(TestCase):
         self.assertEqual((mensaje.value, mensaje.data_type), ("=1+1", "s"))
 
     def test_invitado_sin_responder_no_falla(self):
-        Invitado.objects.create(correo="solo@test.com")
+        Invitado.objects.create(evento=evento_de_prueba(), correo="solo@test.com")
         _, filas, _ = self.exportar()
         self.assertEqual((filas[0]["ESTADO"].value, filas[0]["CONSENTIMIENTO"].value), ("Pendiente", "No"))
         self.assertIsNone(filas[0]["RESPONDIDO EN"].value)
@@ -243,7 +247,7 @@ class ExportarExcelTests(TestCase):
         self.assertEqual(self.exportar(superusuario=False)[0], self.BASE)
 
     def test_informativas_de_campos_inactivos_no_salen(self):
-        ConfiguracionPanel.objects.create(pk=1, dni_activo=False, alergias_activo=False, mensaje_activo=False)
+        config_de_prueba(dni_activo=False, alergias_activo=False, mensaje_activo=False)
         encabezado = self.exportar()[0]
         for titulo in ("DNI", "TIPO DE DOCUMENTO", "ALERGIAS O RESTRICCIONES", "PALABRAS PARA LA QUINCEAÑERA"):
             self.assertNotIn(titulo, encabezado)
@@ -264,12 +268,13 @@ class ExportarExcelTests(TestCase):
     def test_informativas_sin_consultas_por_invitado(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
+        evento_de_prueba()
         self.exportar()  # crea el usuario
         self.invitado_completo()
         with CaptureQueriesContext(connection) as una:
             self.exportar()
         for n in range(3):
-            otro = Invitado.objects.create(nombres=f"N{n}", correo=f"n{n}@test.com")
+            otro = Invitado.objects.create(evento=evento_de_prueba(), nombres=f"N{n}", correo=f"n{n}@test.com")
             Envio.objects.create(invitado=otro, canal="correo", destino=otro.correo)
         with CaptureQueriesContext(connection) as varias:
             self.exportar()
@@ -285,7 +290,8 @@ class ColumnasExportacionTests(TestCase):
 
     def setUp(self):
         cache.clear()
-        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="ana@test.com",
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="ana@test.com",
                                 telefono="+51987654321", pases_asignados=1)
 
     def usuario(self, rol):
@@ -371,7 +377,7 @@ class ColumnasExportacionTests(TestCase):
         self.assert_invalidas(c.get(f"{self.URL}?columnas=inventada&columnas=dni"), "inventada")
 
     def test_campos_inactivos_no_se_ofrecen_ni_se_exportan(self):
-        ConfiguracionPanel.objects.create(pk=1, dni_activo=False, ap_materno_activo=False, alergias_activo=False,
+        config_de_prueba(dni_activo=False, ap_materno_activo=False, alergias_activo=False,
                                           mensaje_activo=False)
         c = self.usuario("superadmin")
         claves = self.claves(c)
@@ -380,7 +386,8 @@ class ColumnasExportacionTests(TestCase):
             self.assert_invalidas(c.get(self.URL, {"columnas": f"nombres,{clave}"}), clave)
 
     def test_respeta_los_filtros(self):
-        Invitado.objects.create(nombres="Luis", ap_paterno="Soto", correo="l@test.com", estado="confirmado")
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="Luis", ap_paterno="Soto", correo="l@test.com", estado="confirmado")
         c = self.usuario("administrador")
         for filtro in ({"search": "soto"}, {"incompletos": "1"}):
             filas = self.filas(c.get(self.URL, {**filtro, "columnas": "nombres"}))
@@ -403,8 +410,10 @@ class ExportarPorEstadoTests(TestCase):
     def setUp(self):
         # Todos sin DNI: solo el confirmado tiene el aviso "Faltan datos"
         for estado in EstadoInvitado.values:
-            Invitado.objects.create(nombres=estado, ap_paterno="Ruiz", correo=f"{estado}@test.com", estado=estado)
-        Invitado.objects.create(nombres="completo", ap_paterno="Soto", documento="01234567", correo="c@test.com",
+            Invitado.objects.create(evento=evento_de_prueba(),
+                                    nombres=estado, ap_paterno="Ruiz", correo=f"{estado}@test.com", estado=estado)
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="completo", ap_paterno="Soto", documento="01234567", correo="c@test.com",
                                 estado="confirmado")
 
     def exportar(self, **params):
@@ -471,7 +480,8 @@ class BalanceExportacionTests(TestCase):
             ("p1", "pendiente", 1, ""), ("p2", "pendiente", 2, ""), ("r0", "rechazado", 0, ""),
             ("x5", "cancelado", 5, ""),
         ):
-            Invitado.objects.create(nombres=nombre, ap_paterno="Ruiz", correo=f"{nombre}@test.com", estado=estado,
+            Invitado.objects.create(evento=evento_de_prueba(),
+                                    nombres=nombre, ap_paterno="Ruiz", correo=f"{nombre}@test.com", estado=estado,
                                     pases_asignados=extra, documento=documento)
         _usuario_con_rol("administrador", "administrador")
         self.admin = _cliente_http("administrador")[0]
@@ -565,6 +575,9 @@ class BalanceExportacionTests(TestCase):
 class ImportarExcelTests(TestCase):
     URL = "/api/invitados/importar/"
 
+    def setUp(self):
+        evento_de_prueba()
+
     def excel(self, filas, encabezado=None):
         from io import BytesIO
         from openpyxl import Workbook
@@ -582,7 +595,7 @@ class ImportarExcelTests(TestCase):
         return APIClient().post(self.URL, {"archivo": self.excel(filas, **kw)}, format="multipart")
 
     def test_importa_filas_validas_y_resume_errores(self):
-        Invitado.objects.create(nombres="Ya", ap_paterno="Existe", documento="11111111")
+        Invitado.objects.create(evento=evento_de_prueba(), nombres="Ya", ap_paterno="Existe", documento="11111111")
         res = self.subir([
             ["01234567", "Ana", "Ruiz", None, "ana@test.com", "987654321"],      # sin materno: OK
             [1234568, "Luis", "Soto", "Paz", "luis@test.com", 911111111],      # números de Excel: OK
@@ -615,7 +628,8 @@ class ImportarExcelTests(TestCase):
         self.assertTrue(Invitado.objects.filter(documento="45678912", nombres="Ana").exists())
 
     def test_reimportar_lo_exportado_no_duplica(self):
-        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="a@test.com",
+        Invitado.objects.create(evento=evento_de_prueba(),
+                                nombres="Ana", ap_paterno="Ruiz", documento="01234567", correo="a@test.com",
                                 telefono="+51987654321")
         exportado = APIClient().get("/api/invitados/exportar/").content
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -686,7 +700,7 @@ class ImportarExcelTests(TestCase):
 
     def test_pases_extra_no_tocan_al_ya_registrado(self):
         """Ni al importar (se omite) ni al completar (la columna se ignora, aunque sea inválida)."""
-        Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
+        Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
         fila = {"nombres": "Ana", "ap_paterno": "Ruiz", "correo": "ana@test.com", "pases_asignados": 5}
         res = APIClient().post(self.URL, {"filas": [fila]}, format="json")
         self.assertEqual(res.data["omitidos"][0]["datos"]["pases_asignados"], "5")
@@ -705,9 +719,12 @@ class ImportarExcelTests(TestCase):
 @override_settings(API_REQUIERE_TOKEN=False)
 class EliminarInvitadosTests(TestCase):
     def setUp(self):
-        self.ana = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", documento="11111111")
-        self.luis = Invitado.objects.create(nombres="Luis", ap_paterno="Soto", documento="22222222")
-        self.eva = Invitado.objects.create(nombres="Eva", ap_paterno="Paz", documento="33333333")
+        self.ana = Invitado.objects.create(evento=evento_de_prueba(),
+                                           nombres="Ana", ap_paterno="Ruiz", documento="11111111")
+        self.luis = Invitado.objects.create(evento=evento_de_prueba(),
+                                            nombres="Luis", ap_paterno="Soto", documento="22222222")
+        self.eva = Invitado.objects.create(evento=evento_de_prueba(),
+                                           nombres="Eva", ap_paterno="Paz", documento="33333333")
 
     def ids_listados(self):
         return {i["id"] for i in APIClient().get("/api/invitados/").data}
@@ -760,6 +777,7 @@ class FormatoListaInvitadosTests(TestCase):
     """El formato de `Formatos/` (Nombres, Apellido Paterno, DNI, Correo, Celular) se importa tal cual."""
 
     def test_columnas_del_formato(self):
+        evento_de_prueba()
         from io import BytesIO
         from openpyxl import Workbook
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -788,6 +806,7 @@ class HistorialRespuestasTests(TestCase):
     def setUp(self):
         cache.clear()
         self.inv = Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombres="María", ap_paterno="Pérez", ap_materno="Soto", documento="12345678",
             telefono="+51987654321", correo="maria@correo.com", pases_asignados=2, notas_internas="mesa 4")
         self.base = f"/api/invitacion/{self.inv.token}/"
@@ -917,7 +936,7 @@ class HistorialRespuestasTests(TestCase):
                          [(1, True, "12345678")])
         res = self.panel(f"respuestas/{primera.id}/restaurar/")
         self.assertEqual((res.status_code, res.data["motivo"]), (409, "ya_vigente"))
-        otro = Invitado.objects.create(nombres="Luz", correo="l@c.com")
+        otro = Invitado.objects.create(evento=evento_de_prueba(), nombres="Luz", correo="l@c.com")
         ajena = RespuestaInvitado.objects.create(invitado=otro, asistencia="si", edad=20, verificado_por="correo")
         self.assertEqual(self.panel(f"respuestas/{ajena.id}/restaurar/").status_code, 404)
 
@@ -1018,8 +1037,7 @@ class HistorialRespuestasTests(TestCase):
 
     def test_respuesta_con_campos_inactivos_en_null(self, *_):
         self.assertEqual(self.responder(**self.SI).status_code, 201)
-        ConfiguracionPanel.objects.update_or_create(pk=1, defaults={"alergias_activo": False,
-                                                                    "mensaje_activo": False})
+        config_de_prueba(alergias_activo=False, mensaje_activo=False)
         res = self.responder(asistencia="no", mensaje="No podré")
         self.assertEqual(res.data["respuesta"], {"asistencia": "no", "edad": None, "alergias": None,
                                                  "mensaje": None})

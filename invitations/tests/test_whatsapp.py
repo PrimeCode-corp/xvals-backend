@@ -7,6 +7,7 @@ from django.test import TestCase, override_settings
 
 from api.models import Evento, Invitado, Canal, RespuestaInvitado
 from invitations.services import invitacion_service
+from invitations.pruebas import evento_de_prueba
 
 
 @override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
@@ -76,7 +77,8 @@ class WhatsAppOtpTests(TestCase):
 
     @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
     def test_solicitar_otp_por_whatsapp_usa_esa_funcion(self, mock_otp):
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", telefono="+51901981127")
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Ana", ap_paterno="Ruiz", telefono="+51901981127")
         invitacion_service.solicitar_otp(inv, Canal.WHATSAPP)
         invitado, codigo = mock_otp.call_args.args
         self.assertEqual(invitado.pk, inv.pk)
@@ -229,7 +231,8 @@ class ConfirmacionSinPasesExtraTests(TestCase):
     def test_correo_de_confirmacion_avisa_que_no_hay_pases_extra(self, mock_correo):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
         texto = mock_correo.call_args.args[2]
         self.assertIn("no incluye pases adicionales", texto)
@@ -239,7 +242,8 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
         # pases_asignados son los extra: 2 acompañantes
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=2)
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=2)
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
         texto = mock_correo.call_args.args[2]
         self.assertNotIn("no incluye pases adicionales", texto)
@@ -249,7 +253,8 @@ class ConfirmacionSinPasesExtraTests(TestCase):
     def test_un_pase_extra_lo_menciona(self, mock_correo):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=1)
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=1)
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
         self.assertIn("Tu invitación incluye tu pase y 1 pase extra.", mock_correo.call_args.args[2])
 
@@ -259,12 +264,14 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         from api.models import Asistencia
         mock_correo.return_value = {"success": True}
         for pases in (0, 2):
-            inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo=f"ana{pases}@test.com",
+            inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                          nombres="Ana", ap_paterno="Ruiz", correo=f"ana{pases}@test.com",
                                           pases_asignados=pases)
             invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
             self.assertIn(f"- Pases extra: {pases}\n", mock_correo.call_args.args[2])
             self.assertIn("Pases extra", mock_correo.call_args.kwargs["html"])
-        inv = Invitado.objects.create(nombres="Luz", ap_paterno="Ruiz", correo="luz@test.com", pases_asignados=2)
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Luz", ap_paterno="Ruiz", correo="luz@test.com", pases_asignados=2)
         invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.NO), Canal.CORREO)
         self.assertNotIn("Pases extra", mock_correo.call_args.args[2])
         self.assertNotIn("Pases extra", mock_correo.call_args.kwargs["html"])
@@ -394,7 +401,7 @@ class DisenoWhatsAppTests(TestCase):
     def test_enlace_de_la_confirmacion_termina_en_confirmar(self):
         from api.models import Asistencia
         from invitations.services.invitacion_service import resumen_respuesta
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
         resumen = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.NO))
         self.assertEqual(resumen["enlace"], f"https://www.xvals.net/i/{inv.token}/confirmar")
 
@@ -491,7 +498,8 @@ class ConfirmacionNombresApellidosTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_asiste_manda_nombre_apellidos_pases_alergias_y_aviso(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Raul", ap_paterno="Quispe", ap_materno="Mamani",
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Mamani",
                                       telefono="+51987654321", pases_asignados=2)  # 2 extra
         nombre, valores = self._enviar(mock_post, inv, Asistencia.SI)
         self.assertEqual(nombre, "confirmacion_si_nombres_xv")
@@ -501,7 +509,8 @@ class ConfirmacionNombresApellidosTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_asiste_sin_pases_extra_dice_que_es_personal(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Raul", ap_paterno="Quispe", telefono="+51987654321", pases_asignados=0)
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Raul", ap_paterno="Quispe", telefono="+51987654321", pases_asignados=0)
         _, valores = self._enviar(mock_post, inv, Asistencia.SI)
         self.assertEqual(valores[4:6], ["Quispe", "0"])
         self.assertIn("no incluye pases adicionales", valores[7])
@@ -509,7 +518,8 @@ class ConfirmacionNombresApellidosTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_no_asiste_usa_la_hermana_con_5_parametros(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Jhosep", ap_paterno="Gómez", telefono="+51987654321")
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Jhosep", ap_paterno="Gómez", telefono="+51987654321")
         nombre, valores = self._enviar(mock_post, inv, Asistencia.NO)
         self.assertEqual(nombre, "confirmacion_no_nombres_xv")
         self.assertEqual(valores, ["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep", "Gómez"])
@@ -546,7 +556,8 @@ class ConfirmacionResumenTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_asiste_con_pases_extra(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
                                       telefono="+51987654321", pases_asignados=2)
         nombre, valores = self._enviar(mock_post, inv, Asistencia.SI)
         self.assertEqual(nombre, "confirmacion_si_enlace_xv")
@@ -557,7 +568,8 @@ class ConfirmacionResumenTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_asiste_sin_pases_extra_pone_0_y_aviso_personal(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Raul", ap_paterno="Quispe", telefono="+51987654321")
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Raul", ap_paterno="Quispe", telefono="+51987654321")
         _, valores = self._enviar(mock_post, inv, Asistencia.SI)
         self.assertEqual(valores[5], "0")
         self.assertIn("no incluye pases adicionales", valores[6])
@@ -565,7 +577,8 @@ class ConfirmacionResumenTests(TestCase):
     @patch("messaging.services.whatsapp_transporte.requests.post")
     def test_no_asiste_usa_la_hermana_sin_pases_extra(self, mock_post):
         from api.models import Asistencia
-        inv = Invitado.objects.create(nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
                                       telefono="+51987654321", pases_asignados=2)
         nombre, valores = self._enviar(mock_post, inv, Asistencia.NO)
         self.assertEqual(nombre, "confirmacion_no_enlace_xv")

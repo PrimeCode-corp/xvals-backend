@@ -58,6 +58,7 @@ from invitations.views.envios import (
     SimularRespuestaInvitadoView,
 )
 from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
+from invitations.views.eventos import EventoDetailView, EventoListCreateView, EventosEliminadosView, RestaurarEventoView
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
     InvitacionDatosView,
@@ -118,6 +119,12 @@ urlpatterns = [
     # Configuración Meta WhatsApp Business Cloud API
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
     path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
+
+    # Quinceaños que ve quien llama; el resto del panel elige con cuál trabaja con `?evento=<id>`
+    path('eventos/', EventoListCreateView.as_view(), name='eventos-list-create'),
+    path('eventos/<int:pk>/', EventoDetailView.as_view(), name='evento-detail'),
+    path('eventos/eliminados/', EventosEliminadosView.as_view(), name='eventos-eliminados'),
+    path('eventos/<int:pk>/restaurar/', RestaurarEventoView.as_view(), name='evento-restaurar'),
 
     # Opciones del registro de participantes (p. ej. pedir o no el DNI)
     path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),

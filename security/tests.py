@@ -10,6 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from common.pruebas import IP_CF, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
+from invitations.pruebas import evento_de_prueba
 from security.pruebas import (
     UA_CHROME_WINDOWS, UA_SAFARI_IPHONE, _cliente_http, _cliente_http_con, _codigo_enviado, _usuario_con_rol,
 )
@@ -20,9 +21,9 @@ from security.services.login_service import _en_segundo_plano as _EN_SEGUNDO_PLA
 @override_settings(API_REQUIERE_TOKEN=True)
 class LoginPanelTests(TestCase):
     def setUp(self):
+        evento_de_prueba()
         cache.clear()
-        from django.contrib.auth.models import User
-        User.objects.create_user("admin", password="clave-segura-123")
+        _usuario_con_rol("admin", "administrador", email="")
         self.client = APIClient()
 
     def test_login_y_acceso(self):
@@ -121,6 +122,9 @@ class LoginPanelTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True)
 class BearerLargoTests(TestCase):
+    def setUp(self):
+        evento_de_prueba()
+
     def test_bearer_de_un_anio_y_revocable(self):
         import jwt
         from io import StringIO
@@ -295,9 +299,9 @@ class BloqueoLoginTests(TestCase):
 @patch("security.services.login_service.enviar_correo_simple", return_value={"success": True, "message_id": "m1"})
 class Login2FATests(TestCase):
     def setUp(self):
+        evento_de_prueba()
         cache.clear()
-        from django.contrib.auth.models import User
-        self.user = User.objects.create_user("admin", email="maria@correo.com", password="clave-segura-123")
+        self.user = _usuario_con_rol("admin", "administrador", email="maria@correo.com")
         self.client = APIClient()
 
     def login(self):
@@ -929,7 +933,7 @@ class UsuariosPanelTests(TestCase):
 
     def crear(self, cliente=None, **datos):
         base = {"username": "maria", "nombres": "María", "apellidos": "Paz", "email": "maria@correo.com",
-                "rol": "cliente"}
+                "rol": "anfitrion"}
         base.update(datos)
         return (cliente or self.c).post("/api/usuarios/", base, format="json")
 
@@ -1002,26 +1006,33 @@ class UsuariosPanelTests(TestCase):
         res = self.c.post(f"/api/usuarios/{self.prime.pk}/reenviar-invitacion/", {}, format="json")
         self.assertEqual((res.status_code, res.data["motivo"]), (409, "ya_activo"))
 
-    def test_administrador_solo_sus_clientes(self, correo, correo_login):
+    def test_administrador_ve_y_crea_planners_y_anfitriones(self, correo, correo_login):
         empresa = _usuario_con_rol("empresa", "administrador")
         otra = _usuario_con_rol("otra", "administrador")
-        ajeno = _usuario_con_rol("ajeno", "cliente", creado_por=otra)
+        de_otra = _usuario_con_rol("pia", "planner", creado_por=otra)
+        antiguo = _usuario_con_rol("antiguo", "cliente")
         c, _ = _cliente_http("empresa")
-        res = self.crear(cliente=c, rol="administrador")
-        self.assertEqual((res.status_code, res.data["motivo"]), (403, "rol_no_permitido"))
+        for rol in ("administrador", "superadmin"):
+            res = self.crear(cliente=c, rol=rol)
+            self.assertEqual((res.status_code, res.data["motivo"]), (403, "rol_no_permitido"), rol)
+        self.assertEqual(set(self.crear(cliente=c, rol="cliente").data["errores"]), {"rol"})  # ya no se asigna
         res = self.crear(cliente=c)
         self.assertEqual(res.status_code, 201, res.data)
         propio = res.data["id"]
-        self.assertEqual([u["id"] for u in c.get("/api/usuarios/").data], [propio])
-        self.assertEqual(c.patch(f"/api/usuarios/{ajeno.pk}/", {"nombres": "X"}, format="json").status_code, 404)
+        self.assertEqual({u["id"] for u in c.get("/api/usuarios/").data}, {propio, str(de_otra.pk), str(antiguo.pk)})
+        self.assertEqual(c.patch(f"/api/usuarios/{de_otra.pk}/", {"nombres": "X"}, format="json").status_code, 200)
+        # Un cliente antiguo se edita sin tocar su rol, aunque el panel lo reenvíe
+        res = c.patch(f"/api/usuarios/{antiguo.pk}/", {"nombres": "X", "rol": "cliente"}, format="json")
+        self.assertEqual((res.status_code, res.data["rol"]), (200, "cliente"))
+        self.assertEqual(c.patch(f"/api/usuarios/{otra.pk}/", {"nombres": "X"}, format="json").status_code, 404)
         self.assertEqual(c.patch(f"/api/usuarios/{self.prime.pk}/", {"nombres": "X"}, format="json").status_code, 404)
         self.assertEqual(c.patch(f"/api/usuarios/{empresa.pk}/", {"nombres": "X"}, format="json").status_code, 404)
         res = c.patch(f"/api/usuarios/{propio}/", {"rol": "administrador"}, format="json")
         self.assertEqual((res.status_code, res.data["motivo"]), (403, "rol_no_permitido"))
-        res = c.patch(f"/api/usuarios/{propio}/", {"nombres": "Mari", "rol": "cliente"}, format="json")
+        res = c.patch(f"/api/usuarios/{propio}/", {"nombres": "Mari", "rol": "anfitrion"}, format="json")
         self.assertEqual((res.status_code, res.data["nombres"]), (200, "Mari"))
         # El superadmin los ve a todos
-        self.assertEqual(len(self.c.get("/api/usuarios/").data), 5)
+        self.assertEqual(len(self.c.get("/api/usuarios/").data), 6)
 
     def test_propio_usuario_y_ultimo_superadmin(self, correo, correo_login):
         from security.services import usuarios_service
@@ -1070,8 +1081,8 @@ class UsuariosPanelTests(TestCase):
         self.assertEqual(res.data["rol"], "superadmin")
         self.assertTrue(User.objects.get(pk=empresa.pk).is_superuser)
         self.assertEqual(c.get("/api/invitados/").status_code, 401)
-        res = self.c.patch(f"/api/usuarios/{empresa.pk}/", {"rol": "cliente"}, format="json")
-        self.assertEqual(res.data["rol"], "cliente")
+        res = self.c.patch(f"/api/usuarios/{empresa.pk}/", {"rol": "anfitrion"}, format="json")
+        self.assertEqual(res.data["rol"], "anfitrion")
         self.assertFalse(User.objects.get(pk=empresa.pk).is_superuser)
         _cliente_http("empresa")
         _cliente_http("empresa")
@@ -1098,7 +1109,7 @@ class UsuariosPanelTests(TestCase):
         self._anonimo_401("get", "/api/usuarios/")
 
     def test_api_abierta_anonimo_crear_401(self, correo, correo_login):
-        self._anonimo_401("post", "/api/usuarios/", {"username": "x", "email": "x@correo.com", "rol": "cliente"})
+        self._anonimo_401("post", "/api/usuarios/", {"username": "x", "email": "x@correo.com", "rol": "planner"})
         correo.assert_not_called()
 
     def test_api_abierta_anonimo_actualizar_401(self, correo, correo_login):

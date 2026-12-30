@@ -11,6 +11,8 @@ from django.conf import settings
 from django.utils import timezone
 from api.models import ConfiguracionWABA, Envio, EstadoEnvio, Canal, MensajeChat, RemitenteMensaje
 from invitations.services.enlaces import enlace_invitacion
+from invitations.services.salida import bloqueo_de_salida
+from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
 from messaging.services.whatsapp_transporte import META_GRAPH_URL, _enviar_plantilla
 from common.services.utilidades import normalizar_telefono_e164
 
@@ -127,7 +129,7 @@ def componentes_invitacion(invitado, enlace: str, formato="completa", sufijo: st
         formato = "completa"
     evento = invitado.evento
     saludo = _param(nombre_saludo(invitado))
-    quinceanera = _param(evento.nombre_quinceanera if evento else "Amanda Claribel")
+    quinceanera = _param((evento.nombre_quinceanera if evento else "") or NOMBRE_QUINCEANERA_DEFECTO)
     if formato == "corona":
         textos = [quinceanera, saludo, quinceanera, _param(enlace)]
     elif formato == "oficial":
@@ -150,10 +152,14 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
     Envía la invitación al participante por Meta WhatsApp Cloud API con la plantilla configurada
     (`invitacion_xv`: imagen, 6 variables y botón "Confirmar asistencia" con el token).
     Endpoint: POST https://graph.facebook.com/v21.0/{phone_number_id}/messages
-    El enlace siempre es https://www.xvals.net/i/<token> (`INVITACION_BASE_URL`); `base_url` solo para pruebas.
+    El enlace lo arma `enlaces` (`INVITACION_BASE_URL`); `base_url` solo para pruebas. El botón lleva siempre a
+    /i/<token>: su URL es fija en la plantilla (ver docs/BACKEND.md, "Enlaces de la invitación").
     `sufijo` lleva el enlace (botón y texto) a otra página de la invitación, p. ej. "/datos" para que el
     invitado complete sus datos faltantes, con la misma plantilla aprobada.
     """
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     if not config:
         config = ConfiguracionWABA.objects.first()
 
@@ -195,8 +201,8 @@ def enviar_invitacion_waba(invitado, config=None, use_text_fallback=False, base_
     }
 
     evento = invitado.evento
-    nombre_quinceanera = (evento.nombre_quinceanera if evento else "") or "Amanda Claribel"
-    enlace_confirmacion = f"{enlace_invitacion(invitado.token, base_url)}{sufijo}"
+    nombre_quinceanera = (evento.nombre_quinceanera if evento else "") or NOMBRE_QUINCEANERA_DEFECTO
+    enlace_confirmacion = f"{enlace_invitacion(invitado, base_url)}{sufijo}"
     plantilla = (config.template_name or "invitacion_xv").strip()
     formato = formato_plantilla(plantilla)
     detalles = "" if formato != "completa" else (
@@ -325,6 +331,9 @@ def enviar_mensaje_texto_directo(invitado, texto: str, config=None) -> dict:
     Envía un mensaje de texto libre directamente al WhatsApp del participante vía Meta Cloud API.
     Endpoint: POST https://graph.facebook.com/v21.0/{phone_number_id}/messages
     """
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     if not config:
         config = ConfiguracionWABA.objects.first()
 

@@ -7,9 +7,10 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from api.models import (
-    Evento, Invitado, Envio, Canal, EstadoEnvio, EstadoInvitado, ConfiguracionPanel, RespuestaInvitado,
+    Evento, Invitado, Envio, Canal, EstadoEnvio, EstadoInvitado, RespuestaInvitado,
 )
 from invitations.services.mailtrap_service import enviar_invitacion_correo
+from invitations.pruebas import config_de_prueba, evento_de_prueba
 
 
 @override_settings(
@@ -21,6 +22,7 @@ from invitations.services.mailtrap_service import enviar_invitacion_correo
 class MailtrapServiceTests(TestCase):
     def setUp(self):
         self.invitado = Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombre_completo="Juan Perez", correo="juan@example.com", pases_asignados=2
         )
 
@@ -137,7 +139,7 @@ class ConfiguracionCorreoTests(TestCase):
     def test_config_del_panel_tiene_prioridad(self, mock_post):
         self.guardar()
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"success": True, "message_ids": ["m1"]})
-        invitado = Invitado.objects.create(nombre_completo="Ana", correo="ana@example.com")
+        invitado = Invitado.objects.create(evento=evento_de_prueba(), nombre_completo="Ana", correo="ana@example.com")
         enviar_invitacion_correo(invitado)
         self.assertEqual(mock_post.call_args.args[0], "https://send.api.mailtrap.io/api/send")
         self.assertEqual(mock_post.call_args.kwargs["headers"]["Authorization"], "Bearer panel-token-123456")
@@ -161,17 +163,17 @@ class EnlacesInvitacionTests(TestCase):
     def test_siempre_https_con_el_dominio_de_la_invitacion(self):
         from invitations.services.enlaces import enlace_invitacion
         with self.settings(INVITACION_BASE_URL="https://xvals.net"):
-            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")
+            self.assertEqual(enlace_invitacion(Invitado(token="abc")), "https://xvals.net/i/abc")
         with self.settings(INVITACION_BASE_URL="http://xvals.net/"):
-            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")   # http → https
+            self.assertEqual(enlace_invitacion(Invitado(token="abc")), "https://xvals.net/i/abc")   # http → https
         with self.settings(INVITACION_BASE_URL="xvals.net"):
-            self.assertEqual(enlace_invitacion("abc"), "https://xvals.net/i/abc")
+            self.assertEqual(enlace_invitacion(Invitado(token="abc")), "https://xvals.net/i/abc")
         with self.settings(INVITACION_BASE_URL="http://localhost:5173"):
-            self.assertEqual(enlace_invitacion("abc"), "http://localhost:5173/i/abc")  # desarrollo
+            self.assertEqual(enlace_invitacion(Invitado(token="abc")), "http://localhost:5173/i/abc")  # desarrollo
 
     @override_settings(API_REQUIERE_TOKEN=False, INVITACION_BASE_URL="https://xvals.net")
     def test_el_panel_recibe_el_enlace_completo(self):
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
         res = APIClient().get(f"/api/invitados/{inv.pk}/")
         self.assertEqual(res.data["enlace_invitacion"], f"https://xvals.net/i/{inv.token}")
 
@@ -184,7 +186,8 @@ class PedirDatosFaltantesTests(TestCase):
     def setUp(self):
         # Confirmados: el aviso "Faltan datos" (y "pedir datos") es solo para ellos (`Q_SIN_AVISO`). El contacto
         # nunca falta (`CAMPOS_CONTACTO`): a los dos les falta el DNI
-        crear = lambda **kw: Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", estado="confirmado", **kw)
+        crear = lambda **kw: Invitado.objects.create(evento=evento_de_prueba(),
+                                                     nombres="Ana", ap_paterno="Ruiz", estado="confirmado", **kw)
         self.con_correo = crear(correo="a@test.com", telefono="+51911111111")         # falta DNI
         self.solo_celular = crear(telefono="+51922222222")                           # falta DNI, sin correo
         self.completo = crear(correo="c@test.com", telefono="+51933333333", documento="33333333")
@@ -274,12 +277,13 @@ class EnlaceRespaldoCorreoTests(TestCase):
         from invitations.services.mailtrap_service import construir_contenido_confirmacion
         from invitations.services.pedir_datos_service import contenido_correo
         from invitations.services.enlaces import enlace_confirmar, enlace_completar_datos
-        inv = Invitado.objects.create(nombres="Lucía", ap_paterno="Torres", correo="lucia@example.com")
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      nombres="Lucía", ap_paterno="Torres", correo="lucia@example.com")
         r = RespuestaInvitado(invitado=inv, asistencia="si", edad=20, consentimiento="on", verificado_por="correo")
         c = construir_contenido_confirmacion(inv, resumen_respuesta(inv, r))
-        self.assertEnlaceDeRespaldo(c["html"], c["text"], enlace_confirmar(inv.token))
+        self.assertEnlaceDeRespaldo(c["html"], c["text"], enlace_confirmar(inv))
         c = contenido_correo(inv, ["dni"])
-        self.assertEnlaceDeRespaldo(c["html"], c["texto"], enlace_completar_datos(inv.token))
+        self.assertEnlaceDeRespaldo(c["html"], c["texto"], enlace_completar_datos(inv))
 
     def test_correos_de_codigo_no_tienen_boton(self):
         from django.template.loader import render_to_string
@@ -296,6 +300,7 @@ class EnvioMasivoTests(TestCase):
         from itertools import count
         dni = count(10000001)  # datos completos: ninguno queda bloqueado por "Faltan datos"
         crear = lambda n, **kw: Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombre_completo=n, correo=f"{n.split()[0].lower()}@example.com", telefono="+51987654321",
             documento=str(next(dni)), **kw)
         self.pendiente = crear("Ana Pendiente")
@@ -304,7 +309,8 @@ class EnvioMasivoTests(TestCase):
         self.rechazado = crear("Dino Rechazado", estado=EstadoInvitado.RECHAZADO)
         self.cancelado = crear("Eva Cancelada", estado=EstadoInvitado.CANCELADO)
         self.anulado = crear("Fito Anulado", activa=False)
-        self.sin_correo = Invitado.objects.create(nombre_completo="Gino Sincorreo", telefono="+51987654322",
+        self.sin_correo = Invitado.objects.create(evento=evento_de_prueba(),
+                                                  nombre_completo="Gino Sincorreo", telefono="+51987654322",
                                                   documento="10000099")
         for canal in (Canal.CORREO, Canal.WHATSAPP):
             Envio.objects.create(invitado=self.enviado, canal=canal, destino="x", estado=EstadoEnvio.ENVIADO)
@@ -347,7 +353,7 @@ class EnvioMasivoTests(TestCase):
 
     def test_whatsapp_pendientes_incluye_sin_correo(self):
         # Correo opcional: a Gino no le falta nada (con el correo obligatorio estaría bloqueado, ver abajo)
-        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)
+        config_de_prueba(correo_obligatorio=False)
         with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as mock:
             res = self.client.post("/api/invitados/enviar-masivo-waba/", {"destinatarios": "pendientes"}, format="json")
         self.assertEqual(res.status_code, 200)
@@ -355,7 +361,8 @@ class EnvioMasivoTests(TestCase):
                          {self.pendiente.id, self.sin_correo.id})
 
     def test_ignora_a_quien_no_tiene_el_dato_del_canal(self):
-        sin_celular = Invitado.objects.create(nombre_completo="Hugo Sincelular", correo="hugo@example.com",
+        sin_celular = Invitado.objects.create(evento=evento_de_prueba(),
+                                              nombre_completo="Hugo Sincelular", correo="hugo@example.com",
                                               documento="10000098")
         with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as mock:
             res = self.client.post("/api/invitados/enviar-masivo-waba/", {}, format="json")

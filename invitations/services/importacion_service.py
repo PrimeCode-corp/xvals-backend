@@ -22,7 +22,7 @@ from io import BytesIO
 from django.db import transaction
 from openpyxl import load_workbook
 
-from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
+from api.models import ConfiguracionPanel, Invitado, OrigenInvitado, configuracion_panel
 from invitations.serializers import MENSAJE_CONTACTO, InvitadoSerializer
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services.exportacion_service import COLUMNAS
@@ -59,14 +59,6 @@ class ImportacionError(Exception):
         self.mensaje = mensaje
 
 
-def evento_por_defecto() -> Evento:
-    """Evento al que se asignan los invitados nuevos (se crea si aún no hay ninguno)."""
-    evento = Evento.objects.first()
-    if not evento:
-        evento = Evento.objects.create(slug="xv-amanda", nombre_quinceanera="Amanda", lugar_nombre="Local Principal")
-    return evento
-
-
 def campos_activos(config: ConfiguracionPanel) -> list:
     """Campos de la importación/exportación que aplican con esta configuración (en el orden de COLUMNAS)."""
     return [c for c in CAMPOS if config.activo(c)]
@@ -89,14 +81,13 @@ def _texto_celda(valor, campo: str) -> str:
     return texto
 
 
-def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: bool = False) -> list:
+def leer_excel(contenido: bytes, config: ConfiguracionPanel, completar: bool = False) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
     Al registrar solo exige una columna CORREO o TELEFONO. Para completar datos (`completar`) ninguna: el archivo
     puede traer solo las columnas que identifican (DNI, o NOMBRE + APELLIDO PATERNO + CORREO o TELEFONO, o solo
     CORREO / TELEFONO) y las que se llenan.
     """
-    config = config or ConfiguracionPanel.actual()
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -183,12 +174,12 @@ def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionP
 
 
 class _Registrados:
-    """Participantes ya registrados, por DNI y por nombre + contacto (se actualiza al importar)."""
+    """Participantes ya registrados en el evento, por DNI y por nombre + contacto (se actualiza al importar)."""
 
-    def __init__(self, config: ConfiguracionPanel):
+    def __init__(self, evento, config: ConfiguracionPanel):
         self.config = config
         self.por_dni, self.por_persona = {}, {}
-        for invitado in Invitado.objects.all():
+        for invitado in Invitado.objects.filter(evento=evento):
             self.agregar(invitado)
 
     def agregar(self, invitado):
@@ -238,9 +229,9 @@ def _completar(invitado, datos: dict, activos: list, config: ConfiguracionPanel)
     return list(vacios), None
 
 
-def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bool = False) -> dict:
+def importar_filas(evento, filas: list, completar: bool = False) -> dict:
     """
-    Registra cada fila con las reglas del panel. Devuelve el resumen:
+    Registra cada fila en el evento con las reglas del panel; los repetidos se buscan solo en él. Devuelve el resumen:
     `{total, importados, completados: [{fila, id, campos}], omitidos: [{fila, datos, motivo}],
     errores: [{fila, datos, errores: {campo: msg}}]}`.
     `completar=True`: solo completa. Si el participante ya existe (por DNI, o nombre + correo/celular), se le
@@ -249,10 +240,9 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
     """
     if len(filas) > MAX_FILAS:
         raise ImportacionError(f"Se pueden importar hasta {MAX_FILAS} participantes por vez.")
-    config = config or ConfiguracionPanel.actual()
+    config = configuracion_panel(evento.pk)
     activos = campos_activos(config)
-    evento = evento_por_defecto()
-    registrados = _Registrados(config)
+    registrados = _Registrados(evento, config)
     vistos = {}  # clave → fila del archivo donde apareció primero
     importados, completados, omitidos, errores = [], [], [], []
 

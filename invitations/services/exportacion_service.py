@@ -188,7 +188,7 @@ CATALOGO = (
     Columna("envio_correo_en", "FECHA ENVIO CORREO", "Fecha del último envío por correo", ENVIOS,
             lambda i, c: _fecha_envio(i, Canal.CORREO)),
     Columna("ingreso_en", "INGRESO AL EVENTO", "Ingreso al evento", OTROS, lambda i, c: _ingreso(i)),
-    Columna("enlace", "ENLACE DE INVITACION", "Enlace de invitación", OTROS, lambda i, c: enlace_invitacion(i.token)),
+    Columna("enlace", "ENLACE DE INVITACION", "Enlace de invitación", OTROS, lambda i, c: enlace_invitacion(i)),
     Columna("notas_internas", "NOTAS INTERNAS", "Notas internas", OTROS, lambda i, c: i.notas_internas),
     Columna("origen", "ORIGEN", "Origen del registro", OTROS, lambda i, c: i.get_origen_display()),
     Columna("creado_en", "FECHA DE REGISTRO", "Fecha de registro", OTROS, lambda i, c: i.creado_en),
@@ -246,7 +246,7 @@ def nombre_archivo(estado: str = None) -> str:
 
 def con_datos_informativos(queryset):
     """Precarga las relaciones que leen las columnas informativas (sin una consulta por invitado)."""
-    return queryset.select_related("tutor", "mesa", "respuesta_vigente__registrado_por") \
+    return queryset.select_related("evento", "tutor", "mesa", "respuesta_vigente__registrado_por") \
         .prefetch_related("pases", "envios")
 
 

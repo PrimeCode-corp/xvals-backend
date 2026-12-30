@@ -146,7 +146,7 @@ def aplicar_respuesta_vigente(invitado: Invitado, desde_panel: bool = True) -> I
     mientras que la respuesta pública, como siempre, solo quita el pase 1.
     """
     vigente = invitado.respuesta_vigente
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     asiste = vigente is not None and vigente.asistencia == Asistencia.SI
 
     if vigente is None:

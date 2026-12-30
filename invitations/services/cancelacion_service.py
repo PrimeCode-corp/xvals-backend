@@ -62,15 +62,16 @@ def reactivar(invitado: Invitado) -> Invitado:
     return invitado
 
 
-def eliminar(ids: list, avisar: bool = False, canal: str = avisos_service.AUTO) -> tuple:
+def eliminar(evento, ids: list, avisar: bool = False, canal: str = avisos_service.AUTO) -> tuple:
     """
-    Devuelve `(eliminados, aviso | None)`. Solo se avisa a los que se eliminan en esta llamada, y no a los que ya estaban
-    cancelados (`omitidos_cancelados`).
+    Devuelve `(eliminados, aviso | None)`. Los de otro evento se ignoran. Solo se avisa a los que se eliminan en esta
+    llamada, y no a los que ya estaban cancelados (`omitidos_cancelados`).
     """
     with transaction.atomic():
         # Bloqueo: dos peticiones simultáneas no avisan dos veces al mismo invitado
-        invitados = list(Invitado.objects.select_for_update().filter(pk__in=ids).order_by("id")) if avisar else []
-        eliminados = Invitado.objects.eliminar(ids)
+        elegidos = Invitado.objects.filter(evento=evento, pk__in=ids)
+        invitados = list(elegidos.select_for_update().order_by("id")) if avisar else []
+        eliminados = Invitado.objects.eliminar(list(elegidos.values_list("pk", flat=True)))
     if not avisar:
         return eliminados, None
     por_avisar = [i for i in invitados if i.activa or i.estado != EstadoInvitado.CANCELADO]

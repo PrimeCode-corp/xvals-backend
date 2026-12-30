@@ -9,9 +9,9 @@ from django.utils import timezone
 
 from rest_framework.test import APIClient
 
-from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
+from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, Pase, RespuestaInvitado
 from common.pruebas import IP_CF, IP_CF_2, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
-from invitations.pruebas import OTP_FIJO
+from invitations.pruebas import OTP_FIJO, config_de_prueba, evento_de_prueba
 from security.services import auth_service
 
 
@@ -149,7 +149,7 @@ class InvitacionPublicaTests(TestCase):
     def test_si_ningun_canal_sale_enviada_false(self, mock_otp, mock_correo, mock_waba, _):
         mock_waba.return_value = {"success": False, "error": "x"}
         permiso = self.verificar()["token"]
-        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
+        config_de_prueba(correo_obligatorio=False)  # sin correo y sin pedírselo
         Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
         res = self.responder(permiso, canal_confirmacion="whatsapp", **self.SI)
         self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": False})
@@ -159,7 +159,7 @@ class InvitacionPublicaTests(TestCase):
         res = self.responder(permiso, canal_confirmacion="sms", **self.SI)
         self.assertEqual(res.status_code, 400)
         self.assertIn("canal_confirmacion", res.data["errores"])
-        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
+        config_de_prueba(correo_obligatorio=False)  # sin correo y sin pedírselo
         Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
         res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
         self.assertEqual(res.status_code, 400)
@@ -226,7 +226,7 @@ class InvitacionPublicaTests(TestCase):
 
     def test_respuesta_sin_permiso_401(self, *mocks):
         self.assertEqual(self.responder("falso", asistencia="no").status_code, 401)
-        otro = Invitado.objects.create(nombres="Otro", telefono="+51911111111")
+        otro = Invitado.objects.create(evento=evento_de_prueba(), nombres="Otro", telefono="+51911111111")
         permiso = self.verificar()["token"]
         res = APIClient().post("/api/respuestas/", {"codigo": otro.token, "asistencia": "no"}, format="json",
                                HTTP_AUTHORIZATION=f"Bearer {permiso}")
@@ -396,6 +396,7 @@ class OtpPorCanalYPasesExtraTests(TestCase):
         cache.clear()
         self.client = APIClient()
         self.invitado = Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombres="María", ap_paterno="Pérez", ap_materno="Soto", documento="45678912",
             telefono="+51987654321", correo="maria@correo.com",
         )
@@ -487,7 +488,8 @@ class CompletarDatosPublicoTests(TestCase):
         cache.clear()
         self.client = APIClient()
         # Registrado sin DNI cuando no era obligatorio; hoy lo es (configuración por defecto)
-        self.invitado = Invitado.objects.create(nombres="María", ap_paterno="Pérez", ap_materno="Soto",
+        self.invitado = Invitado.objects.create(evento=evento_de_prueba(),
+                                                nombres="María", ap_paterno="Pérez", ap_materno="Soto",
                                                 telefono="+51987654321", correo="maria@correo.com")
         self.base = f"/api/invitacion/{self.invitado.token}/"
         _, auth, secret = auth_service.crear_cliente("invitacion")
@@ -641,7 +643,8 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
 
     def setUp(self):
         cache.clear()
-        self.invitado = Invitado.objects.create(nombres="María", ap_paterno="Pérez", ap_materno="Soto",
+        self.invitado = Invitado.objects.create(evento=evento_de_prueba(),
+                                                nombres="María", ap_paterno="Pérez", ap_materno="Soto",
                                                 telefono="+51987654321", correo="maria@correo.com")  # sin DNI
         self.base = f"/api/invitacion/{self.invitado.token}/"
         _, auth, secret = auth_service.crear_cliente("invitacion")

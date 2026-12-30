@@ -16,7 +16,7 @@ import hmac
 import logging
 import math
 import secrets
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 from time import monotonic
 
 from django.conf import settings
@@ -31,7 +31,8 @@ from api.models import (
 )
 from invitations.services import plazo_service, respuestas_service
 from common.services.utilidades import enmascarar_correo, enmascarar_telefono
-from invitations.services.enlaces import enlace_confirmar, enlace_invitacion
+from invitations.services.enlaces import enlace_confirmar, es_su_evento
+from invitations.services.salida import bloqueo_de_salida
 from messaging.services.correo_transporte import enviar_correo_simple
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
 from invitations.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
@@ -55,23 +56,33 @@ def _cfg(nombre: str, defecto):
 # --------------------------------------------------------------------------- Invitación
 
 def vencimiento(invitado: Invitado):
-    """`vence` del invitado o, si está vacío, el fin del día del evento (en su zona horaria)."""
-    if invitado.vence:
-        return invitado.vence
-    evento = invitado.evento
-    if evento and evento.fecha:
-        return datetime.combine(evento.fecha, time.max, tzinfo=plazo_service.zona_de(evento))
-    return None
+    """`vence` del invitado o, si está vacío, el de su evento (`plazo_service.expiracion`)."""
+    return invitado.vence or plazo_service.expiracion(invitado.evento)
+
+
+def _no_existe() -> InvitacionError:
+    return InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
+
+
+def _abierta(invitado: Invitado) -> bool:
+    """Ni cancelada o anulada, ni de un quinceaños eliminado."""
+    return invitado.activa and not (invitado.evento and invitado.evento.eliminado_en)
+
+
+def comprobar_evento(token: str, uuid_evento) -> None:
+    """404 si el invitado no es del evento que dice la llamada (`enlaces.es_su_evento`)."""
+    invitado = Invitado.objects.select_related("evento").filter(token=token).first()
+    if invitado and not es_su_evento(invitado, uuid_evento):
+        raise _no_existe()
 
 
 def obtener_invitacion(token: str) -> Invitado:
-    """404 si no existe o está anulada; 410 si venció."""
+    """404 si no existe, está anulada o su evento fue eliminado; 410 `invitacion_expirada` si venció."""
     invitado = Invitado.objects.select_related("evento").filter(token=token).first()
-    if not invitado or not invitado.activa:
-        raise InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
-    vence = vencimiento(invitado)
-    if vence and timezone.now() > vence:
-        raise InvitacionError(410, {"error": "La invitación ya venció."})
+    if not invitado or not _abierta(invitado):
+        raise _no_existe()
+    if plazo_service.ya_paso(vencimiento(invitado)):
+        raise InvitacionError(410, {"error": "La invitación ya venció.", "motivo": "invitacion_expirada"})
     return invitado
 
 
@@ -93,12 +104,33 @@ def _asistencia(invitado: Invitado):
     return None
 
 
+def evento_publico(evento) -> dict | None:
+    """
+    Datos del quinceaños para la invitación, con las claves de `evento` en `/api/invitados/token/<token>/`; lo vacío
+    va como null. Lista cerrada a propósito: se ve sin verificar el código, así que nunca lleva ids, dueños
+    (`planner`, `anfitrion`), estado ni el titular del Yape.
+    """
+    if evento is None:
+        return None
+    return {
+        "nombre_quinceanera": evento.nombre_quinceanera.strip() or None,
+        "fecha": evento.fecha,
+        "hora": str(evento.hora) if evento.hora else None,
+        "zona_horaria": plazo_service.nombre_zona(evento),
+        "lugar_nombre": evento.lugar_nombre or None,
+        "lugar_direccion": evento.lugar_direccion or None,
+        "lugar_maps_url": evento.lugar_maps_url or None,
+        "codigo_vestimenta": evento.codigo_vestimenta or None,
+    }
+
+
 def datos_publicos(invitado: Invitado) -> dict:
     """Lo que se muestra antes del OTP: sin documento, contactos completos, edad ni mensaje."""
     asistencia = _asistencia(invitado)
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     return {
         "codigo": invitado.token,
+        "evento": evento_publico(invitado.evento),
         "invitado": {
             "nombres": invitado.nombres or None,
             "ap_paterno": invitado.ap_paterno or None,
@@ -144,7 +176,7 @@ def estado_bloqueo(invitado: Invitado, config=None) -> dict:
     `{bloqueada, motivo_bloqueo}` de la invitación pública. Bloqueada = tiene el aviso "Faltan datos" del panel
     (`ConfiguracionPanel.invitacion_bloqueada`): no puede responder ni recibir invitaciones; `/datos/` sigue.
     """
-    bloqueada = (config or configuracion_panel()).invitacion_bloqueada(invitado)
+    bloqueada = (config or configuracion_panel(invitado.evento_id)).invitacion_bloqueada(invitado)
     return {"bloqueada": bloqueada, "motivo_bloqueo": ConfiguracionPanel.MOTIVO_BLOQUEO if bloqueada else None}
 
 
@@ -176,7 +208,7 @@ def respuesta_publica(invitado: Invitado, config=None):
     asistencia = _asistencia(invitado)
     if not asistencia:
         return None
-    config = config or configuracion_panel()
+    config = config or configuracion_panel(invitado.evento_id)
     return {
         "asistencia": asistencia,
         "edad": str(invitado.edad) if invitado.edad is not None else None,
@@ -187,7 +219,7 @@ def respuesta_publica(invitado: Invitado, config=None):
 
 def datos_completos(invitado: Invitado) -> dict:
     # Los campos desactivados en el panel no se muestran (siguen guardados)
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     respuesta = respuesta_publica(invitado, config)
     documento = invitado.documento if config.activo("dni") else ""
     return {
@@ -221,6 +253,9 @@ def _destino(invitado: Invitado, canal: str) -> str:
 
 
 def _enviar_codigo(invitado: Invitado, canal: str, codigo: str) -> dict:
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     if canal == Canal.WHATSAPP:
         return enviar_codigo_otp_waba(invitado, codigo)
     contexto = {
@@ -372,7 +407,7 @@ def _sin_permiso(motivo: str, codigo: str = "") -> InvitacionError:
     # `advertencia` es el texto para mostrarle al invitado; `error` se mantiene por compatibilidad
     data = {"error": MOTIVOS_PERMISO[motivo], "advertencia": MOTIVOS_PERMISO[motivo], "motivo": motivo, "pedir_otp": True}
     invitado = Invitado.objects.filter(token=codigo).first() if codigo else None
-    if invitado and invitado.activa:
+    if invitado and _abierta(invitado):
         data["contacto"] = datos_publicos(invitado)["contacto"]
     return InvitacionError(401, data)
 
@@ -426,7 +461,7 @@ def exigir_plazo(invitado: Invitado) -> None:
     respondió. El panel nunca la llama.
     """
     try:
-        plazo_service.exigir_plazo(configuracion_panel(), invitado.evento)
+        plazo_service.exigir_plazo(configuracion_panel(invitado.evento_id), invitado.evento)
     except plazo_service.PlazoVencido as e:
         raise InvitacionError(410, e.data)
 
@@ -444,7 +479,7 @@ def faltantes_tras_responder(invitado: Invitado, datos: dict) -> list:
             setattr(copia, campo, datos[campo])
     if datos["asistencia"] == Asistencia.SI:
         copia.estado = EstadoInvitado.CONFIRMADO
-    return configuracion_panel().datos_faltantes_panel(copia)
+    return configuracion_panel(invitado.evento_id).datos_faltantes_panel(copia)
 
 
 def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = "",
@@ -463,8 +498,8 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
 
     with transaction.atomic():
         invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
-        if not invitado.activa:  # la cancelaron desde el panel después de validar el permiso
-            raise InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
+        if not _abierta(invitado):  # la cancelaron o eliminaron el evento después de validar el permiso
+            raise _no_existe()
         # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
@@ -556,6 +591,8 @@ def completar_datos(invitado: Invitado, limpios: dict) -> dict:
     """
     with transaction.atomic():
         invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+        if not _abierta(invitado):
+            raise _no_existe()
         llenados = _aplicar_datos_faltantes(invitado, limpios)
         if llenados:
             invitado.save()
@@ -600,7 +637,8 @@ def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
 def avisar_al_catering(invitado: Invitado, respuesta: RespuestaInvitado) -> None:
     """Correo al catering con las alergias de un "sí" (si hay y están activas en Ajustes). Nunca lanza."""
     if (respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", "")
-            and configuracion_panel().respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
+            and not bloqueo_de_salida(invitado)
+            and configuracion_panel(invitado.evento_id).respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
         try:
             # La política de privacidad promete enviar solo nombre + alergias
             enviar_correo_simple(
@@ -630,7 +668,7 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     (parámetros de la plantilla `confirmacion_xv`). Ningún valor queda vacío (Meta no acepta parámetros vacíos).
     """
     evento = invitado.evento
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
     asiste = respuesta.asistencia == Asistencia.SI
     if asiste:
@@ -664,7 +702,7 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "mensaje": respuesta.mensaje or SIN_DATO,
         "tutor": tutor,
         "cierre": cierre,
-        "enlace": enlace_confirmar(invitado.token),  # .../i/<token>/confirmar
+        "enlace": enlace_confirmar(invitado),  # .../i/<token>/confirmar
     }
     # Alergias / palabras desactivadas en el panel: fuera del correo. La plantilla de WhatsApp de Meta tiene
     # esas líneas fijas (sin condicionales), así que ahí salen con "—" (SIN_DATO).
@@ -689,6 +727,9 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
 
 
 def _enviar_por(invitado: Invitado, canal: str, resumen: dict) -> dict:
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     if canal == Canal.WHATSAPP:
         return enviar_confirmacion_waba(invitado, resumen)
     contenido = construir_contenido_confirmacion(invitado, resumen)

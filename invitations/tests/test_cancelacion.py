@@ -13,6 +13,7 @@ from api.models import (
 from invitations.services import invitacion_service
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
+from invitations.pruebas import evento_de_prueba
 
 CANCELADA = "invitations.services.avisos_service.enviar_invitacion_cancelada_waba"
 DATOS = "invitations.services.avisos_service.enviar_datos_actualizados_waba"
@@ -34,7 +35,8 @@ class BasePanel(TestCase):
         self.inv = self.crear("Ana")
 
     def crear(self, nombres, invitado=True, **campos):
-        inv = Invitado.objects.create(**{"nombres": nombres, "ap_paterno": "Ruiz", "documento": "45678912",
+        inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                      **{"nombres": nombres, "ap_paterno": "Ruiz", "documento": "45678912",
                                          "telefono": "+51987654321", "correo": "a@correo.com", **campos})
         if invitado:
             Envio.objects.create(invitado=inv, canal=Canal.WHATSAPP, estado=EstadoEnvio.ENVIADO)

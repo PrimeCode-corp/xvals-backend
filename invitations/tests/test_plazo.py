@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import CodigoVerificacion, ConfiguracionPanel, Evento, Invitado, RespuestaInvitado
-from invitations.pruebas import OTP_FIJO, con_inscripcion
+from invitations.pruebas import OTP_FIJO, con_inscripcion, config_de_prueba
 from invitations.services import invitacion_service, plazo_service
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
@@ -19,7 +19,7 @@ LIMITE_UTC = datetime(2026, 12, 20, 23, 0, tzinfo=tz.utc)
 
 
 def fijar_limite(valor):
-    ConfiguracionPanel.objects.update_or_create(pk=1, defaults={"fecha_limite_respuesta": valor})
+    config_de_prueba(fecha_limite_respuesta=valor)
 
 
 @override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False)
@@ -43,7 +43,7 @@ class FechaLimiteConfiguracionTests(TestCase):
         res = self.guardar(LIMITE)
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["fecha_limite_respuesta"], LIMITE)
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)
         self.assertEqual(self.c.get(URL).data["fecha_limite_respuesta"], LIMITE)
 
     def test_otro_desfase_sale_en_la_zona_del_evento(self):
@@ -51,18 +51,18 @@ class FechaLimiteConfiguracionTests(TestCase):
 
     def test_sin_desfase_se_interpreta_en_la_zona_del_evento(self):
         self.assertEqual(self.guardar("2026-12-20T18:00").data["fecha_limite_respuesta"], LIMITE)
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)
         Evento.objects.update(zona_horaria="America/Mexico_City")  # -06:00 en diciembre
         data = self.guardar("2026-12-20T18:00").data
         self.assertEqual((data["fecha_limite_respuesta"], data["zona_horaria"]),
                          ("2026-12-20T18:00:00-06:00", "America/Mexico_City"))
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC + timedelta(hours=1))
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC + timedelta(hours=1))
 
     def test_null_quita_el_limite(self):
         self.guardar(LIMITE)
         res = self.guardar(None)
         self.assertEqual((res.status_code, res.data["fecha_limite_respuesta"]), (200, None))
-        self.assertIsNone(ConfiguracionPanel.actual().fecha_limite_respuesta)
+        self.assertIsNone(config_de_prueba().fecha_limite_respuesta)
 
     def test_fecha_pasada_se_acepta(self):
         res = self.guardar("2020-01-01T08:00")
@@ -75,7 +75,7 @@ class FechaLimiteConfiguracionTests(TestCase):
             self.assertEqual(res.status_code, 400, valor)
             self.assertIn("fecha_limite_respuesta", res.data["errores"], valor)
             self.assertIn("fecha_limite_respuesta", res.data, valor)  # como siempre, también en la raíz
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)  # no cambió
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)  # no cambió
 
     def test_por_rol(self):
         _usuario_con_rol("prime", "superadmin")
@@ -231,11 +231,12 @@ class FechaLimitePublicaTests(TestCase):
         self.assert_plazo_vencido(self.pedir_otp())
         mock_otp.assert_not_called()
 
-    def test_vence_del_invitado_sigue_siendo_410_sin_motivo(self, *mocks):
+    def test_vence_del_invitado_es_otro_410(self, *mocks):
         self.cerrar()
         Invitado.objects.filter(pk=self.invitado.pk).update(vence=timezone.now() - timedelta(minutes=1))
         res = self.client.get(self.base)
-        self.assertEqual((res.status_code, res.data), (410, {"error": "La invitación ya venció."}))
+        self.assertEqual((res.status_code, res.data), (410, {
+            "error": "La invitación ya venció.", "motivo": "invitacion_expirada"}))
 
 
 class InstantesTests(TestCase):

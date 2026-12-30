@@ -277,6 +277,9 @@ JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
 JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
 JWT_CLIENTE_MINUTOS = int(os.getenv('JWT_CLIENTE_MINUTOS', '60'))
 
+# Quinceaños que puede tener un planner, activos o finalizados (`eventos_service`)
+EVENTOS_POR_PLANNER = int(os.getenv('EVENTOS_POR_PLANNER', '5'))
+
 # Login del panel: bloqueo por cuenta (username normalizado, exista o no), 2FA por correo y recuperación.
 AUTH_BLOQUEO_INTENTOS = int(os.getenv('AUTH_BLOQUEO_INTENTOS', '5'))   # fallos seguidos antes de bloquear
 AUTH_BLOQUEO_MINUTOS = int(os.getenv('AUTH_BLOQUEO_MINUTOS', '15'))    # duración del bloqueo

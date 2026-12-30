@@ -126,6 +126,24 @@
   "type": "index"
  },
  {
+  "name": "evento_anfitrion_al_eliminar_id_5d0ae882",
+  "sql": "CREATE INDEX \"evento_anfitrion_al_eliminar_id_5d0ae882\" ON \"evento\" (\"anfitrion_al_eliminar_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
+  "name": "evento_eliminado_por_id_862d4f93",
+  "sql": "CREATE INDEX \"evento_eliminado_por_id_862d4f93\" ON \"evento\" (\"eliminado_por_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
+  "name": "evento_planner_id_cbbb9ff6",
+  "sql": "CREATE INDEX \"evento_planner_id_cbbb9ff6\" ON \"evento\" (\"planner_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
   "name": "invitado_evento_id_e8d82fe8",
   "sql": "CREATE INDEX \"invitado_evento_id_e8d82fe8\" ON \"invitado\" (\"evento_id\")",
   "tabla": "invitado",
@@ -271,7 +289,7 @@
  },
  {
   "name": "configuracion_panel",
-  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL, \"fecha_limite_respuesta\" datetime NULL)",
+  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL, \"fecha_limite_respuesta\" datetime NULL, \"evento_id\" bigint NULL UNIQUE REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "configuracion_panel",
   "type": "table"
  },
@@ -319,7 +337,7 @@
  },
  {
   "name": "evento",
-  "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL)",
+  "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"anfitrion_id\" integer NULL UNIQUE REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado\" varchar(12) DEFAULT 'activo' NOT NULL, \"planner_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"formato_enlace\" varchar(8) DEFAULT 'token' NOT NULL, \"uuid_publico\" char(32) DEFAULT (UUIDV4()) NOT NULL UNIQUE, \"anfitrion_al_eliminar_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"eliminado_en\" datetime NULL, \"eliminado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "evento",
   "type": "table"
  },

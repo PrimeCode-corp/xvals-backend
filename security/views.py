@@ -10,7 +10,8 @@ from rest_framework.views import APIView
 from common.red import _ip_cliente
 from common.throttling import ThrottlePorIp
 from security.authentication import BearerOpcionalAuthentication
-from security.permissions import PermisoPanel, PermisoUsuario
+from invitations.services.eventos_service import EventoError
+from security.permissions import Area, PermisoPanel, PermisoUsuario
 from security.services import auth_service, cuenta_service, login_service, usuarios_service
 
 
@@ -245,21 +246,22 @@ class CuentaCerrarOtrasSesionesView(CuentaBaseView):
 
 class UsuariosBaseView(APIView):
     """
-    Base de `/api/usuarios/`: superadmin y administrador (el rol cliente y los `ClienteApi` → 403).
+    Base de `/api/usuarios/`: superadmin, administrador y planner (los demás roles y los `ClienteApi` → 403).
     Lo que cada uno ve y puede hacer lo decide `usuarios_service`.
     Como "Mi cuenta", exige siempre un Bearer de usuario, aunque `API_REQUIERE_TOKEN=False`: sin Bearer → 401.
     """
     permission_classes = [PermisoUsuario, PermisoPanel]
-    solo_usuarios = True  # nunca con Bearer de ClienteApi; el rol cliente no tiene `lectura_cliente`
+    solo_usuarios = True  # nunca con Bearer de ClienteApi
+    area = Area.USUARIOS
 
     def handle_exception(self, exc):
-        if isinstance(exc, usuarios_service.UsuarioError):
+        if isinstance(exc, (usuarios_service.UsuarioError, EventoError)):
             return Response(exc.data, status=exc.status)
         return super().handle_exception(exc)
 
 
 class UsuariosView(UsuariosBaseView):
-    """`GET /api/usuarios/` → [USUARIO]; `POST` {username, nombres, apellidos, email, rol} → 201 + invitación."""
+    """`GET /api/usuarios/` → [USUARIO]; `POST` {username, nombres, apellidos, email, rol, evento?} → 201 + invitación."""
 
     def get(self, request):
         return Response(usuarios_service.listar(request.user))

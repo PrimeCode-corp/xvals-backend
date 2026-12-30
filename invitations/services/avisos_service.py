@@ -13,6 +13,7 @@ from api.models import (
     contacto_invitado,
 )
 from common.services.utilidades import enmascarar_documento, normalizar_telefono_e164
+from invitations.services.salida import bloqueo_de_salida
 from invitations.services.enlaces import SUFIJO_CONFIRMAR, SUFIJO_DATOS, enlace_completar_datos, enlace_confirmar
 from invitations.services.invitacion_service import SIN_DATO, pases_extra
 from invitations.services.mailtrap_service import (
@@ -53,7 +54,7 @@ def resumen_aviso(invitado: Invitado) -> dict:
     Valores de los dos avisos (variables de Meta y contexto del correo). Ninguno queda vacío: un dato vacío o inactivo
     en Ajustes sale como "—". El documento va enmascarado.
     """
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     evento = invitado.evento
     # Con la invitación bloqueada por datos incompletos, /datos es la única página que le abre
     bloqueada = config.invitacion_bloqueada(invitado)
@@ -67,7 +68,7 @@ def resumen_aviso(invitado: Invitado) -> dict:
         "celular": _celular(invitado.telefono) or SIN_DATO,
         "correo": (invitado.correo or "").strip() or SIN_DATO,
         "pases_extra": str(pases_extra(invitado)),
-        "enlace": enlace_completar_datos(invitado.token) if bloqueada else enlace_confirmar(invitado.token),
+        "enlace": enlace_completar_datos(invitado) if bloqueada else enlace_confirmar(invitado),
         "sufijo": SUFIJO_DATOS if bloqueada else SUFIJO_CONFIRMAR,  # del botón de WhatsApp: "<token><sufijo>"
     }
     # En Meta la etiqueta "DNI" es fija; el correo sí puede decir el tipo de documento
@@ -114,6 +115,9 @@ def _enviar(invitado: Invitado, canales: list, limite: float, categoria: str, en
         if monotonic() > limite:
             break
         usado = canal
+        bloqueo = bloqueo_de_salida(invitado)
+        if bloqueo:
+            return usado, bloqueo
         try:
             resumen = resumen_aviso(invitado)
             if canal == Canal.WHATSAPP:
@@ -172,9 +176,9 @@ def avisar_cancelacion(invitados: list, canal: str = AUTO, omitidos_cancelados: 
                    "invitacion_cancelada", enviar_invitacion_cancelada_waba, construir_contenido_invitacion_cancelada)
 
 
-def avisar_datos(ids: list, canal: str = AUTO) -> dict:
-    """Envía sus datos actuales. No a cancelados ni anulados: su enlace no abre (`omitidos_cancelados`)."""
-    invitados = list(Invitado.objects.filter(pk__in=ids).select_related("evento").order_by("id"))
+def avisar_datos(evento, ids: list, canal: str = AUTO) -> dict:
+    """Envía sus datos actuales a los de ese evento. No a cancelados ni anulados: su enlace no abre (`omitidos_cancelados`)."""
+    invitados = list(Invitado.objects.filter(evento=evento, pk__in=ids).select_related("evento").order_by("id"))
     vigentes = [i for i in invitados if i.activa and i.estado != EstadoInvitado.CANCELADO]
     return _avisar(vigentes, canal, {"omitidos_cancelados": len(invitados) - len(vigentes)},
                    "datos_actualizados", enviar_datos_actualizados_waba, construir_contenido_datos_actualizados)
