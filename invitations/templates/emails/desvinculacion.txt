@@ -1,0 +1,8 @@
+{% autoescape off %}Hola {{ nombre }},
+
+Sobre los XV de {{ quinceanera }}: {{ texto }}
+{% if cita %}
+"{{ cita }}"
+{% endif %}
+Abrir el panel: {{ enlace }}
+{% endautoescape %}

@@ -1,8 +1,11 @@
 import secrets
+import uuid
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
-from django.db.models.functions import Lower
+from django.db.models.functions import UUID4, Lower
 from django.utils import timezone
 
 def generar_token() -> str:
@@ -84,6 +87,9 @@ class TipoLote(models.TextChoices):
     RECORDATORIO = "recordatorio", "Recordatorio"
     AVISO_CAMBIO = "aviso_cambio", "Aviso de cambio"
     PRUEBA = "prueba", "Prueba"
+    PEDIR_DATOS = "pedir_datos", "Pedir datos"
+    AVISAR_DATOS = "avisar_datos", "Avisar datos"
+    CANCELACION = "cancelacion", "Aviso de cancelación"
 
 
 class EstadoLote(models.TextChoices):
@@ -99,6 +105,22 @@ class EstadoEnvio(models.TextChoices):
     ENTREGADO = "entregado", "Entregado"
     LEIDO = "leido", "Leído"
     FALLIDO = "fallido", "Fallido"
+
+
+# Lo que puede durar un envío: gunicorn corta la petición a los 60 s. Reservado hace menos, otra petición lo está
+# trabajando; hace más, el proceso murió a mitad y no se sabe si el correo salió (dudoso)
+SEGUNDOS_EN_CURSO = 60
+
+
+def en_curso_desde():
+    return timezone.now() - timedelta(seconds=SEGUNDOS_EN_CURSO)
+
+
+class EstadoMensajeLote(models.TextChoices):
+    ENVIANDO = "enviando", "Enviando"  # en curso; pasados `SEGUNDOS_EN_CURSO` el proceso murió: vale como dudoso
+    ENVIADO = "enviado", "Enviado"
+    FALLIDO = "fallido", "Fallido"
+    DUDOSO = "dudoso", "Dudoso"  # salió hacia el proveedor y no respondió: no se sabe si llegó
 
 
 class ConfiguracionWABA(models.Model):
@@ -160,20 +182,19 @@ class ConfiguracionCorreo(models.Model):
 
 class ConfiguracionPanel(models.Model):
     """
-    Campos del participante que el anfitrión configura desde el panel (fila única, pk=1). Una sola regla:
+    Campos del participante que se configuran desde el panel, una fila por evento (`configuracion_panel`). Una sola
+    regla:
 
     - **Activo**: el campo existe. Apellido materno y DNI se pueden desactivar (`<campo>_activo=False`): deja
       de pedirse, mostrarse (sale en null), exportarse y buscarse, y lo que llegue se ignora; lo ya guardado se
       conserva y reaparece al reactivarlo. Nombres, apellido paterno, correo y celular siempre existen.
     - **Obligatorio** (`obligatorio`): rige SOLO el formulario público (pedido del dueño): el invitado debe
       terminar teniendo ese dato. Nombres y apellido paterno siempre lo son.
-    - **Correo y celular** (`CAMPOS_CONTACTO`): son el contacto que registra el anfitrión en el panel; el
-      formulario público NO los pide (pedido del dueño). Nunca son obligatorios ni opcionales para el invitado:
-      no entran en `datos_faltantes`, `datos_opcionales`, el aviso "Faltan datos" ni el bloqueo, y lo que
-      llegue por la invitación pública se ignora. `correo_obligatorio` / `telefono_obligatorio` se conservan
-      (columna y API) solo por compatibilidad: no tienen efecto.
-    - **Panel**: nada es obligatorio, salvo que cada invitado tenga siempre correo o celular (flexibilidad para
-      el anfitrión). Lo que se envíe se sigue validando en su formato.
+    - **Correo y celular** (`CAMPOS_CONTACTO`): los dos son siempre obligatorios (pedido del dueño), también en el
+      panel, y no se configuran. A un invitado anterior a esa regla puede faltarle uno (`contacto_faltante`): eso no lo
+      bloquea ni entra en `datos_faltantes`, `datos_opcionales` o el aviso "Faltan datos"; se le exige al confirmar
+      desde su invitación. `correo_obligatorio` / `telefono_obligatorio` (columnas) no tienen efecto.
+    - **Panel**: solo exige el contacto. Lo que se envíe se sigue validando en su formato.
     - **Formulario público**: pide lo obligatorio que esté vacío (`datos_faltantes_si_asiste`, el "sí" lo exige)
       y pregunta como opcional lo opcional vacío (`datos_opcionales`).
     """
@@ -182,18 +203,21 @@ class ConfiguracionPanel(models.Model):
     CAMPOS_ACTIVABLES = ("ap_materno", "dni")
     # Siempre obligatorios en el formulario público (identifican al invitado); no se configuran
     CAMPOS_SIEMPRE_OBLIGATORIOS = ("nombres", "ap_paterno")
-    # Contacto: lo registra el anfitrión; el formulario público nunca lo pide ni lo guarda
+    # Contacto: lo exige el registro del panel, no la configuración (`contacto_faltante`)
     CAMPOS_CONTACTO = ("correo", "telefono")
     # Los que pueden ser opcionales (y entonces se preguntan como opcionales si están vacíos)
     CAMPOS_OPCIONALES_POSIBLES = ("ap_materno", "dni")
 
+    # Nullable solo por el despliegue escalonado: el código anterior crea la fila sin evento. Toda fila tiene el suyo
+    evento = models.OneToOneField("Evento", on_delete=models.CASCADE, null=True, blank=True,
+                                  related_name="configuracion_panel")
     dni_activo = models.BooleanField(default=True)
     dni_obligatorio = models.BooleanField(default=True)
     ap_materno_activo = models.BooleanField(default=True)
     ap_materno_obligatorio = models.BooleanField(
         default=False, help_text="Si no es obligatorio, el invitado lo completa en la invitación"
     )
-    # SIN EFECTO (compatibilidad): el formulario público ya no pide correo ni celular (`CAMPOS_CONTACTO`)
+    # SIN EFECTO: correo y celular son siempre obligatorios (`CAMPOS_CONTACTO`). La API los devuelve en true
     correo_obligatorio = models.BooleanField(default=True)
     telefono_obligatorio = models.BooleanField(default=True)
     # Campos de la RESPUESTA del invitado (formulario de confirmación), no del registro: no entran en
@@ -213,12 +237,7 @@ class ConfiguracionPanel(models.Model):
         verbose_name_plural = "Configuración del panel"
 
     def __str__(self):
-        return "Configuración del panel"
-
-    @classmethod
-    def actual(cls) -> "ConfiguracionPanel":
-        """La fila única; sin guardar nada si aún no existe (valores por defecto)."""
-        return cls.objects.filter(pk=1).first() or cls(pk=1)
+        return f"Configuración del panel (evento {self.evento_id})"
 
     def activo(self, campo: str) -> bool:
         if campo not in self.CAMPOS_ACTIVABLES:
@@ -230,7 +249,7 @@ class ConfiguracionPanel(models.Model):
         if campo in self.CAMPOS_SIEMPRE_OBLIGATORIOS:
             return True
         if campo in self.CAMPOS_CONTACTO:
-            return False  # el invitado no los llena: `<campo>_obligatorio` no tiene efecto
+            return False  # van aparte: `contacto_faltante`
         return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
 
     # --- Campos de la respuesta (alergias, palabras para la quinceañera): grupo propio
@@ -251,8 +270,7 @@ class ConfiguracionPanel(models.Model):
 
     def errores(self) -> dict:
         """
-        Reglas de la configuración: hoy ninguna. El medio de contacto se exige por invitado en el panel
-        (siempre correo o celular).
+        Reglas de la configuración: hoy ninguna. El contacto se exige por invitado en el panel.
         """
         return {}
 
@@ -273,14 +291,18 @@ class ConfiguracionPanel(models.Model):
     def _vacio(self, invitado, campo: str) -> bool:
         return not str(getattr(invitado, self.CAMPO_MODELO[campo]) or "").strip()
 
+    def contacto_faltante(self, invitado) -> list:
+        """Correo y/o celular que le faltan a un invitado registrado antes de que los dos fueran obligatorios."""
+        return [c for c in self.CAMPOS_CONTACTO if self._vacio(invitado, c)]
+
     def datos_opcionales(self, invitado) -> list:
         """Campos activos, no obligatorios y vacíos: el formulario público los pregunta como opcionales."""
         return [c for c in self.CAMPOS_OPCIONALES_POSIBLES
                 if self.activo(c) and not self.obligatorio(c) and self._vacio(invitado, c)]
 
     # Quien ya respondió que NO asistirá no tiene datos que completar (pedido del dueño). Una sola definición
-    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación, el del panel
-    # (`confirmacion_service`) y el cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
+    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación y el
+    # cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
     @staticmethod
     def no_asistira(invitado) -> bool:
         return invitado.estado == EstadoInvitado.RECHAZADO
@@ -338,10 +360,11 @@ class ConfiguracionPanel(models.Model):
         return self.filtro_vacios() & ~self.Q_SIN_AVISO
 
     def conteo_faltantes(self) -> dict:
-        """`{campo: n}` participantes (no eliminados) con ese aviso por cada campo, más `total` con alguno."""
-        base = Invitado.objects.exclude(self.Q_SIN_AVISO)
+        """`{campo: n}` participantes del evento (no eliminados) con ese aviso por cada campo, más `total` con alguno."""
+        invitados = Invitado.objects.filter(evento=self.evento_id)
+        base = invitados.exclude(self.Q_SIN_AVISO)
         conteo = {c: base.filter(**{self.CAMPO_MODELO[c]: ""}).count() for c in self.obligatorios()}
-        conteo["total"] = Invitado.objects.filter(self.filtro_incompletos()).count()
+        conteo["total"] = invitados.filter(self.filtro_incompletos()).count()
         return conteo
 
 
@@ -349,13 +372,10 @@ class ConfiguracionPanel(models.Model):
 SALUDO_SIN_NOMBRE = "querido(a) invitado(a)"
 
 
-def configuracion_panel() -> ConfiguracionPanel:
-    return ConfiguracionPanel.actual()
-
-
-def dni_solicitado() -> bool:
-    """¿El DNI está activo en el panel? (True por defecto)."""
-    return ConfiguracionPanel.actual().dni_activo
+def configuracion_panel(evento_id: int) -> ConfiguracionPanel:
+    """La configuración de ese evento; sin guardar nada si aún no tiene fila (valores por defecto)."""
+    return (ConfiguracionPanel.objects.filter(evento=evento_id).first() if evento_id else None) \
+        or ConfiguracionPanel(evento_id=evento_id)
 
 
 def contacto_invitado(invitado, canal: str, config: "ConfiguracionPanel" = None) -> str:
@@ -364,14 +384,42 @@ def contacto_invitado(invitado, canal: str, config: "ConfiguracionPanel" = None)
     return (dato or "").strip()
 
 
+class EstadoEvento(models.TextChoices):
+    ACTIVO = "activo", "Activo"  # cuenta para el cupo del planner (`eventos_service`), sin mirar la fecha
+    FINALIZADO = "finalizado", "Finalizado"
+
+
+class FormatoEnlace(models.TextChoices):
+    TOKEN = "token", "/i/<token>"  # los eventos que ya existían: sus enlaces ya se enviaron
+    UUID = "uuid", "/<uuid_publico>/i/<token>"  # los que se crean desde el panel
+
+
+class EventoVigenteManager(models.Manager):
+    """Quinceaños no eliminados (`eliminado_en` vacío)."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(eliminado_en=None)
+
+
 class Evento(models.Model):
-    """Datos de la fiesta de quince años (RF-012, RF-023)."""
-    slug = models.SlugField(max_length=80, unique=True, default="xv-amanda")
-    nombre_quinceanera = models.CharField(max_length=150, default="Amanda")
+    """
+    Un quinceaños (RF-012, RF-023). Quién lo ve lo decide solo `eventos_service.eventos_visibles`.
+    `planner`: quien lo organiza; vacío si lo lleva su anfitrión o el equipo de XVals. `anfitrion`: la familia; a lo
+    sumo uno por evento y un evento por anfitrión (lo garantiza la base).
+    """
+    slug = models.SlugField(max_length=80, unique=True)
+    nombre_quinceanera = models.CharField(max_length=150)
+    planner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name="eventos_planificados")
+    anfitrion = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name="evento_propio")
+    # `db_default`: durante el despliegue el código anterior inserta sin esta columna
+    estado = models.CharField(max_length=12, choices=EstadoEvento.choices, default=EstadoEvento.ACTIVO,
+                              db_default=EstadoEvento.ACTIVO)
     fecha = models.DateField(null=True, blank=True)
     hora = models.TimeField(null=True, blank=True)
     zona_horaria = models.CharField(max_length=40, default="America/Lima")
-    lugar_nombre = models.CharField(max_length=150, default="Local Principal")
+    lugar_nombre = models.CharField(max_length=150, blank=True)
     lugar_direccion = models.CharField(max_length=255, blank=True)
     lugar_maps_url = models.URLField(max_length=500, blank=True)
     codigo_vestimenta = models.CharField(max_length=150, blank=True, default="Elegante")
@@ -380,15 +428,61 @@ class Evento(models.Model):
     yape_titular = models.CharField(max_length=150, blank=True)
     plantilla_diseno = models.CharField(max_length=80, default="librito")
     es_prueba = models.BooleanField(default=False)
+    # Va en los enlaces de los invitados y nunca cambia. Es público: el secreto sigue siendo el token del invitado
+    uuid_publico = models.UUIDField(unique=True, editable=False, default=uuid.uuid4, db_default=UUID4())
+    formato_enlace = models.CharField(max_length=8, choices=FormatoEnlace.choices, default=FormatoEnlace.TOKEN,
+                                      db_default=FormatoEnlace.TOKEN)
+    # Borrado lógico (`eventos_service.eliminar` / `restaurar`). `anfitrion` se vacía para que esa persona pueda tener
+    # otro quinceaños; quién era queda en `anfitrion_al_eliminar`
+    eliminado_en = models.DateTimeField(null=True, blank=True)
+    eliminado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name="+")
+    anfitrion_al_eliminar = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+                                              blank=True, related_name="+")
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
+
+    # `objects` no ve los eliminados: para el panel y para los envíos no existen
+    objects = EventoVigenteManager()
+    todos = models.Manager()
 
     class Meta:
         db_table = "evento"
         ordering = ["fecha"]
+        base_manager_name = "todos"  # `invitado.evento` funciona aunque esté eliminado
 
     def __str__(self):
         return f"XV {self.nombre_quinceanera}"
+
+
+class EstadoSolicitud(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente"
+    RECHAZADA = "rechazada", "Rechazada"
+    REPORTADA = "reportada", "Reportada a los administradores"
+    ATENDIDA = "atendida", "Atendida"  # el planner y el anfitrión ya no están juntos en ese quinceaños
+
+
+class SolicitudDesvinculacion(models.Model):
+    """
+    El anfitrión pide separarse del planner de su quinceaños (`desvinculacion_service`). Cuenta la última entre los dos
+    dueños actuales (`eventos_service.solicitud_vigente`); las anteriores quedan de historial.
+    """
+    evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="solicitudes_desvinculacion")
+    anfitrion = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    planner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    estado = models.CharField(max_length=10, choices=EstadoSolicitud.choices, default=EstadoSolicitud.PENDIENTE)
+    motivo = models.CharField(max_length=500, blank=True)
+    respuesta = models.CharField(max_length=500, blank=True)  # por qué se rechazó
+    reporte = models.CharField(max_length=500, blank=True)  # lo que el anfitrión cuenta a los administradores
+    respuesta_equipo = models.CharField(max_length=500, blank=True)  # por qué ellos rechazaron el reporte
+    respondida_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    respondida_en = models.DateTimeField(null=True, blank=True)
+    reportada_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "solicitud_desvinculacion"
+        ordering = ["-pk"]
 
 
 CAPACIDAD_MESA_DEFECTO = 10
@@ -422,14 +516,16 @@ class InvitadoActivoManager(models.Manager):
     def get_queryset(self):
         return super().get_queryset().filter(registro_activo=True)
 
-    def eliminar(self, ids) -> int:
+    def eliminar(self, ids, usuario=None, aplicacion: bool = False) -> int:
         """
         Borrado lógico de varios invitados (dejan libre su asiento en la mesa). Devuelve cuántos se eliminaron
-        (los ya eliminados no cuentan).
+        (los ya eliminados no cuentan, y conservan quién los eliminó). Lo deshace `eliminados_service.restaurar`.
         """
         ahora = timezone.now()
-        return self.filter(pk__in=ids).update(registro_activo=False, eliminado_en=ahora, actualizado_en=ahora,
-                                              mesa=None)
+        mesa = Mesa.objects.filter(pk=models.OuterRef("mesa_id")).values("numero")
+        return self.filter(pk__in=ids).update(
+            registro_activo=False, eliminado_en=ahora, actualizado_en=ahora, eliminado_por=usuario,
+            eliminado_por_aplicacion=aplicacion, mesa_al_eliminar=models.Subquery(mesa), mesa=None)
 
 
 class Invitado(models.Model):
@@ -459,7 +555,7 @@ class Invitado(models.Model):
     )
     mensaje_para_quinceanera = models.TextField(blank=True)
     respondido_en = models.DateTimeField(null=True, blank=True)
-    # Medio que el invitado eligió para que le escribamos (la última `canal_confirmacion` manda)
+    # Canal de la última confirmación (informativo: todo mensaje al invitado sale por correo)
     canal_preferido = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
     # La respuesta que cuenta (el historial es la fuente de verdad). Vacía = sin responder o limpiada en el panel.
     # Los campos de respuesta de arriba se recalculan desde ella (`respuestas_service.aplicar_respuesta_vigente`)
@@ -475,7 +571,7 @@ class Invitado(models.Model):
     # Lo guarda `cancelacion_service.cancelar` y lo restaura `reactivar`; vacío si no está cancelada
     estado_antes_de_cancelar = models.CharField(max_length=12, choices=EstadoInvitado.choices, null=True, blank=True)
     vence = models.DateTimeField(
-        null=True, blank=True, help_text="Vencida → el enlace responde 410. Vacío = fin del día del evento."
+        null=True, blank=True, help_text="Vencida → el enlace responde 410. Vacío = la del evento (plazo_service)."
     )
 
     # Mesa donde se sienta (una sola; vacío = sin mesa). Solo la cambia `mesas_service.asignar`, que respeta la
@@ -488,6 +584,12 @@ class Invitado(models.Model):
     registro_activo = models.BooleanField(default=True, db_index=True,
                                           help_text="False = eliminado desde el panel (no se lista ni se envía)")
     eliminado_en = models.DateTimeField(null=True, blank=True)
+    # Sin usuario ni aplicación: no se sabe (eliminado antes de que se guardara)
+    eliminado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name="+")
+    eliminado_por_aplicacion = models.BooleanField(default=False, db_default=False)
+    # El número de la mesa que tenía: informativo, al restaurarlo vuelve sin mesa
+    mesa_al_eliminar = models.PositiveSmallIntegerField(null=True, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -501,12 +603,10 @@ class Invitado(models.Model):
         ordering = ["-creado_en"]
         base_manager_name = "todos"  # relaciones (respuesta.invitado, envio.invitado) siguen funcionando
 
-    def eliminar(self):
+    def eliminar(self, usuario=None, aplicacion: bool = False):
         """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan. Deja libre su asiento."""
-        self.registro_activo = False
-        self.eliminado_en = timezone.now()
-        self.mesa = None
-        self.save(update_fields=["registro_activo", "eliminado_en", "mesa", "actualizado_en"])
+        Invitado.objects.eliminar([self.pk], usuario, aplicacion)
+        self.refresh_from_db()
 
     def __str__(self):
         return f"{self.nombre_completo} ({self.telefono or 'Sin teléfono'})"
@@ -571,6 +671,8 @@ class Pase(models.Model):
     numero = models.PositiveSmallIntegerField()
     es_titular = models.BooleanField(default=False)
     nombre_completo = models.CharField(max_length=150, blank=True)
+    # Dónde se separa `nombre_completo` en un acompañante; null = nunca se separó (`acompanantes_service.partes`)
+    apellidos = models.CharField(max_length=150, null=True, blank=True)
     dni = models.CharField(max_length=8, blank=True)
     fecha_nacimiento = models.DateField(null=True, blank=True)
     edad = models.PositiveSmallIntegerField(null=True, blank=True)
@@ -583,7 +685,7 @@ class Pase(models.Model):
 
 
 class LoteEnvio(models.Model):
-    """Lote de envío masivo."""
+    """Envío a varios invitados, por tandas (`lotes_service`)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="lotes", null=True, blank=True)
     tipo = models.CharField(max_length=14, choices=TipoLote.choices, default=TipoLote.INVITACION)
     canal = models.CharField(max_length=10, choices=Canal.choices, default=Canal.WHATSAPP)
@@ -593,10 +695,34 @@ class LoteEnvio(models.Model):
     creado_en = models.DateTimeField(auto_now_add=True)
     iniciado_en = models.DateTimeField(null=True, blank=True)
     terminado_en = models.DateTimeField(null=True, blank=True)
+    # La selección pedida y su huella (reconoce que lanzan otra vez lo mismo); `clave`: la que genera el panel
+    parametros = models.JSONField(null=True, blank=True)
+    huella = models.CharField(max_length=64, null=True, blank=True)
+    clave = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         db_table = "lote_envio"
         ordering = ["-creado_en"]
+
+
+class MensajeLote(models.Model):
+    """Un intento de un lote, creado antes de enviar. Vale para todo tipo; el de invitación deja además su `Envio`."""
+    lote = models.ForeignKey(LoteEnvio, on_delete=models.CASCADE, related_name="mensajes")
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="mensajes_lote")
+    estado = models.CharField(max_length=10, choices=EstadoMensajeLote.choices, default=EstadoMensajeLote.ENVIANDO)
+    clave = models.CharField(max_length=64, blank=True)  # huella del contenido (`TipoDeLote.clave_mensaje`)
+    error_codigo = models.CharField(max_length=50, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "mensaje_lote"
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["lote", "invitado"], name="mensaje_lote_uno_por_invitado")]
+
+    @property
+    def en_curso(self) -> bool:
+        return self.estado == EstadoMensajeLote.ENVIANDO and self.creado_en >= en_curso_desde()
 
 
 class Envio(models.Model):
@@ -618,8 +744,36 @@ class Envio(models.Model):
         db_table = "envio"
         ordering = ["-creado_en"]
 
+    @property
+    def en_curso(self) -> bool:
+        return self.estado == EstadoEnvio.EN_COLA and not self.error_codigo and self.creado_en >= en_curso_desde()
+
+    @property
+    def dudoso(self) -> bool:
+        """
+        No se sabe si llegó: el proveedor no respondió (se queda `en_cola` con su error) o el proceso murió a mitad
+        (`en_cola` más de `SEGUNDOS_EN_CURSO`).
+        """
+        return self.estado == EstadoEnvio.EN_COLA and not self.en_curso
+
     def __str__(self):
         return f"{self.destino} - {self.estado} ({self.proveedor_id or 'Sin ID'})"
+
+
+class InvitacionManual(models.Model):
+    """
+    Marca de que alguien del panel invitó a mano, desde su propio WhatsApp (`invitacion_manual_service`). No es un
+    `Envio`: nada comprueba que el mensaje saliera, así que no cuenta como envío en ninguna parte.
+    """
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="invitaciones_manuales")
+    # Null si la marcó una aplicación (`ClienteApi`)
+    registrada_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name="+")
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "invitacion_manual"
+        ordering = ["-creado_en", "-id"]
 
 
 class WebhookWhatsapp(models.Model):
@@ -854,11 +1008,15 @@ class RecuperacionPassword(models.Model):
 
 class Rol(models.TextChoices):
     """
-    Rol de un USUARIO del panel (`rol_usuario`). No confundir `Rol.CLIENTE` (usuario de solo lectura, cliente de
-    quien alquila el servicio) con `ClienteApi` (aplicación sin usuario que usa AUTH TOKEN + SECRET TOKEN).
+    Rol de un USUARIO del panel (`rol_usuario`). Qué puede cada uno: `security/permissions.py`. No confundir
+    `Rol.CLIENTE` con `ClienteApi` (aplicación sin usuario que usa AUTH TOKEN + SECRET TOKEN).
     """
     SUPERADMIN = "superadmin", "Superadministrador"  # Prime Code: equivale a is_superuser, no se guarda aquí
-    ADMINISTRADOR = "administrador", "Administrador"  # quien alquila el servicio y lo opera
+    ADMINISTRADOR = "administrador", "Administrador"  # opera todos los quinceaños
+    PLANNER = "planner", "Planner"  # organiza varios quinceaños (`Evento.planner`)
+    ANFITRION = "anfitrion", "Anfitrión"  # la familia: un solo quinceaños (`Evento.anfitrion`)
+    # Valor anterior a los dos de arriba: ya no se asigna, y sigue siendo de solo lectura hasta que
+    # `manage.py convertir_clientes` lo pase a anfitrión
     CLIENTE = "cliente", "Cliente (solo lectura)"
 
 
@@ -867,14 +1025,15 @@ class PerfilSeguridad(models.Model):
     Datos de seguridad por usuario del panel (1:1, se crea al primer uso con `perfil_seguridad_de`).
     `dos_pasos_activo`: el usuario activó la verificación en dos pasos (el login la pide también si el entorno
     la impone con `AUTH_2FA_ACTIVO`). Solo se activa tras comprobar un código enviado a su correo.
-    `rol`: administrador o cliente; un superusuario es superadmin sin importar este campo (`rol_usuario`).
+    `rol`: un superusuario es superadmin sin importar este campo (`rol_usuario`). Por defecto, el que menos puede: un
+    usuario creado sin decir su rol (p. ej. en el admin de Django) no ve ningún quinceaños.
     """
     usuario = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                                    related_name="perfil_seguridad")
     dos_pasos_activo = models.BooleanField(default=False)
     password_cambiada_en = models.DateTimeField(null=True, blank=True)
-    rol = models.CharField(max_length=15, default=Rol.ADMINISTRADOR,
-                           choices=[(Rol.ADMINISTRADOR, Rol.ADMINISTRADOR.label), (Rol.CLIENTE, Rol.CLIENTE.label)])
+    rol = models.CharField(max_length=15, default=Rol.ANFITRION,
+                           choices=[(r.value, r.label) for r in Rol if r != Rol.SUPERADMIN])
     creado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="usuarios_creados", help_text="Quién lo dio de alta en el panel")
 
@@ -898,7 +1057,7 @@ def perfil_seguridad_de(user) -> "PerfilSeguridad":
 
 
 def rol_usuario(user) -> str:
-    """"superadmin" (is_superuser), o el `rol` de su perfil ("administrador" por defecto, o "cliente").
+    """"superadmin" (is_superuser), o el `rol` de su perfil ("anfitrion" por defecto).
     Usuario anónimo (API abierta con `API_REQUIERE_TOKEN=False`, sin Bearer) → "" (ningún rol: sin permiso)."""
     if not _autenticado(user):
         return ""

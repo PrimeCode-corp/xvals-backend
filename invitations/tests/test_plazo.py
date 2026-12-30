@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import CodigoVerificacion, ConfiguracionPanel, Evento, Invitado, RespuestaInvitado
-from invitations.pruebas import OTP_FIJO, con_inscripcion
+from invitations.pruebas import OTP_FIJO, con_inscripcion, config_de_prueba
 from invitations.services import invitacion_service, plazo_service
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
@@ -19,7 +19,7 @@ LIMITE_UTC = datetime(2026, 12, 20, 23, 0, tzinfo=tz.utc)
 
 
 def fijar_limite(valor):
-    ConfiguracionPanel.objects.update_or_create(pk=1, defaults={"fecha_limite_respuesta": valor})
+    config_de_prueba(fecha_limite_respuesta=valor)
 
 
 @override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False)
@@ -43,7 +43,7 @@ class FechaLimiteConfiguracionTests(TestCase):
         res = self.guardar(LIMITE)
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["fecha_limite_respuesta"], LIMITE)
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)
         self.assertEqual(self.c.get(URL).data["fecha_limite_respuesta"], LIMITE)
 
     def test_otro_desfase_sale_en_la_zona_del_evento(self):
@@ -51,18 +51,18 @@ class FechaLimiteConfiguracionTests(TestCase):
 
     def test_sin_desfase_se_interpreta_en_la_zona_del_evento(self):
         self.assertEqual(self.guardar("2026-12-20T18:00").data["fecha_limite_respuesta"], LIMITE)
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)
         Evento.objects.update(zona_horaria="America/Mexico_City")  # -06:00 en diciembre
         data = self.guardar("2026-12-20T18:00").data
         self.assertEqual((data["fecha_limite_respuesta"], data["zona_horaria"]),
                          ("2026-12-20T18:00:00-06:00", "America/Mexico_City"))
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC + timedelta(hours=1))
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC + timedelta(hours=1))
 
     def test_null_quita_el_limite(self):
         self.guardar(LIMITE)
         res = self.guardar(None)
         self.assertEqual((res.status_code, res.data["fecha_limite_respuesta"]), (200, None))
-        self.assertIsNone(ConfiguracionPanel.actual().fecha_limite_respuesta)
+        self.assertIsNone(config_de_prueba().fecha_limite_respuesta)
 
     def test_fecha_pasada_se_acepta(self):
         res = self.guardar("2020-01-01T08:00")
@@ -75,7 +75,7 @@ class FechaLimiteConfiguracionTests(TestCase):
             self.assertEqual(res.status_code, 400, valor)
             self.assertIn("fecha_limite_respuesta", res.data["errores"], valor)
             self.assertIn("fecha_limite_respuesta", res.data, valor)  # como siempre, también en la raíz
-        self.assertEqual(ConfiguracionPanel.actual().fecha_limite_respuesta, LIMITE_UTC)  # no cambió
+        self.assertEqual(config_de_prueba().fecha_limite_respuesta, LIMITE_UTC)  # no cambió
 
     def test_por_rol(self):
         _usuario_con_rol("prime", "superadmin")
@@ -102,7 +102,6 @@ class FechaLimiteConfiguracionTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class FechaLimitePublicaTests(TestCase):
@@ -124,11 +123,11 @@ class FechaLimitePublicaTests(TestCase):
     def pedir_otp(self):
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
-        return self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        return self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
 
     def verificar(self):
         self.assertEqual(self.pedir_otp().status_code, 200)
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         return res.data
 
@@ -162,14 +161,14 @@ class FechaLimitePublicaTests(TestCase):
             res = self.client.get(self.base)
         self.assertEqual((res.status_code, res.data["respuestas_cerradas"]), (200, True))
 
-    def test_si_y_no_despues_410_sin_guardar_ni_enviar(self, mock_otp, mock_correo, mock_waba, _):
+    def test_si_y_no_despues_410_sin_guardar_ni_enviar(self, mock_otp, mock_correo, _):
         permiso = self.verificar()["token"]
         self.cerrar()
-        mock_otp.reset_mock()
+        mock_correo.reset_mock()
         for datos in (self.SI, {"asistencia": "no"}, {"asistencia": "si"}, {"asistencia": "si", "edad": "abc"}):
             self.assert_plazo_vencido(self.responder(permiso, **datos))
         self.assertFalse(RespuestaInvitado.objects.exists())
-        for mock in (mock_correo, mock_waba):
+        for mock in (mock_correo, mock_otp):
             mock.assert_not_called()
         self.invitado.refresh_from_db()
         self.assertEqual(self.invitado.estado, "pendiente")
@@ -231,11 +230,12 @@ class FechaLimitePublicaTests(TestCase):
         self.assert_plazo_vencido(self.pedir_otp())
         mock_otp.assert_not_called()
 
-    def test_vence_del_invitado_sigue_siendo_410_sin_motivo(self, *mocks):
+    def test_vence_del_invitado_es_otro_410(self, *mocks):
         self.cerrar()
         Invitado.objects.filter(pk=self.invitado.pk).update(vence=timezone.now() - timedelta(minutes=1))
         res = self.client.get(self.base)
-        self.assertEqual((res.status_code, res.data), (410, {"error": "La invitación ya venció."}))
+        self.assertEqual((res.status_code, res.data), (410, {
+            "error": "La invitación ya venció.", "motivo": "invitacion_expirada"}))
 
 
 class InstantesTests(TestCase):
@@ -255,7 +255,6 @@ class InstantesTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False, CATERING_CORREO="")
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 class FechaLimitePanelTests(TestCase):
     """Pasada la fecha límite el panel no se cierra (pedido del dueño: inscripciones manuales)."""
@@ -282,15 +281,6 @@ class FechaLimitePanelTests(TestCase):
         self.assertEqual((res.status_code, res.data["estado"]), (200, "confirmado"))
         res = self.c.patch(f"/api/invitados/{self.inv.pk}/", {"estado": "rechazado"}, format="json")
         self.assertEqual((res.status_code, res.data["estado"]), (200, "rechazado"))
-
-    def test_confirmacion_por_token(self, *mocks):
-        con_inscripcion(self.inv)
-        res = self.c.post(f"/api/invitados/token/{self.inv.token}/",
-                          {"estado": "confirmado", "pases_confirmados": 1, "consentimiento": True,
-                           "fecha_nacimiento": "1990-05-20"}, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.inv.refresh_from_db()
-        self.assertEqual(self.inv.estado, "confirmado")
 
     def test_limpiar_respuesta(self, *mocks):
         con_inscripcion(self.inv)

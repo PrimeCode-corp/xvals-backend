@@ -9,11 +9,13 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import Envio, EstadoEnvio, Canal
-from messaging.services.correo_transporte import _mensaje_error, _post_mailtrap, obtener_credenciales
+from messaging.services.correo_transporte import ESPERA, _mensaje_error, _post_mailtrap, obtener_credenciales
 from invitations.services.enlaces import enlace_invitacion
+from invitations.services.salida import bloqueo_de_salida
 
 
-NOMBRE_QUINCEANERA_DEFECTO = "Amanda Claribel"
+# Solo si un evento quedara sin nombre (la API lo exige): "XV de la quinceañera"
+NOMBRE_QUINCEANERA_DEFECTO = "la quinceañera"
 
 
 def _registrar_fallo(invitado, destino: str, codigo: str, detalle: str) -> dict:
@@ -57,7 +59,7 @@ def construir_contenido_invitacion(invitado, base_url: str | None = None) -> dic
         "invitado": invitado,
         "evento": evento,
         "nombre_quinceanera": (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO,
-        "enlace_confirmacion": enlace_invitacion(invitado.token, base_url),
+        "enlace_confirmacion": enlace_invitacion(invitado, base_url),
         "imagen_cabecera": settings.CORREO_IMAGEN_CABECERA_URL,
     }
     contexto["nombre_px"], contexto["nombre_px_movil"] = tamano_nombre(contexto["nombre_quinceanera"])
@@ -83,7 +85,7 @@ def construir_contenido_confirmacion(invitado, resumen: dict) -> dict:
         "mensaje_principal": resumen.get("mensaje_principal", ""),
         "datos": resumen.get("datos", []),
         "aviso_pases": resumen.get("cierre", ""),
-        "enlace_invitacion": resumen.get("enlace") or enlace_invitacion(invitado.token),
+        "enlace_invitacion": resumen.get("enlace") or enlace_invitacion(invitado),
     }
     asunto = (f"✨ Asistencia confirmada — XV de {quinceanera}" if asiste
               else f"Tu respuesta — XV de {quinceanera}")
@@ -115,11 +117,15 @@ def construir_contenido_datos_actualizados(resumen: dict) -> dict:
     return _construir_aviso("datos_actualizados", "Datos actualizados", resumen)
 
 
-def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
+def enviar_invitacion_correo(invitado, base_url: str | None = None, lote=None, espera=ESPERA) -> dict:
     """
     Envía la invitación al correo del participante y registra el intento en `Envio`
-    (canal=correo; el message_id de Mailtrap queda en `proveedor_id`).
+    (canal=correo; el message_id de Mailtrap queda en `proveedor_id`). Si no se sabe si salió (`dudoso`), el `Envio` se
+    queda `en_cola` con su error.
     """
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     correo = (invitado.correo or "").strip()
 
     cred = obtener_credenciales()
@@ -149,11 +155,12 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
         invitado=invitado,
         canal=Canal.CORREO,
         destino=correo,
+        lote=lote,
         estado=EstadoEnvio.EN_COLA,
         intentos=1,
     )
 
-    resultado = _post_mailtrap(cred, payload)
+    resultado = _post_mailtrap(cred, payload, espera)
     if resultado["success"]:
         envio.estado = EstadoEnvio.ENVIADO
         envio.proveedor_id = resultado["message_id"]
@@ -167,8 +174,9 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
             "message": f"Correo enviado a {correo}",
         }
 
-    envio.estado = EstadoEnvio.FALLIDO
+    dudoso = bool(resultado.get("dudoso"))
+    envio.estado = EstadoEnvio.EN_COLA if dudoso else EstadoEnvio.FALLIDO
     envio.error_codigo = resultado["code"]
     envio.error_detalle = resultado["error"]
     envio.save()
-    return {"success": False, "envio_id": envio.id, "error": resultado["error"], "code": resultado["code"]}
+    return {**resultado, "envio_id": envio.id}

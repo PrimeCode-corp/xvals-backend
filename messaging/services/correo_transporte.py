@@ -17,6 +17,7 @@ import requests
 from django.conf import settings
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
+from urllib3.exceptions import NewConnectionError
 
 from api.models import ConfiguracionCorreo
 
@@ -94,18 +95,39 @@ def _mensaje_error(cred: CredencialesMailtrap) -> str:
     return f"Mailtrap no está configurado. Falta: {faltan}. Complétalo en Integraciones."
 
 
-def _post_mailtrap(cred: CredencialesMailtrap, payload: dict) -> dict:
+ESPERA = 15  # segundos, por separado, para conectar y para leer la respuesta
+
+
+def _pudo_salir(error) -> bool:
+    """False solo si es seguro que la petición no llegó a Mailtrap: falló al conectar."""
+    if isinstance(error, (requests.exceptions.ConnectTimeout, requests.exceptions.SSLError,
+                          requests.exceptions.ProxyError)):
+        return False
+    return not isinstance(getattr(error.args[0] if error.args else None, "reason", None), NewConnectionError)
+
+
+def _reintentar_en(response):
+    """Segundos del `Retry-After` de un 429 (como mucho una hora); None si no viene en segundos."""
+    try:
+        return min(max(int(response.headers.get("Retry-After")), 1), 3600)
+    except (TypeError, ValueError):
+        return None
+
+
+def _post_mailtrap(cred: CredencialesMailtrap, payload: dict, espera=ESPERA) -> dict:
     """
     Llama a la API de Mailtrap. Devuelve {"success", "message_id"} o
-    {"success": False, "error", "code"}.
+    {"success": False, "error", "code"}, con `dudoso: True` si no se sabe si el correo salió (sin respuesta a tiempo o
+    error de su servidor) y `reintentar_en` si responde 429 con `Retry-After`.
     """
     # Las respuestas del invitado llegan a una dirección que sí recibe correo (xvals.net tiene Email Routing)
     payload.setdefault("reply_to", {"email": settings.MAILTRAP_REPLY_TO or cred.sender_email})
     headers = {"Authorization": f"Bearer {cred.api_token}", "Content-Type": "application/json"}
     try:
-        response = requests.post(cred.url_envio, headers=headers, json=payload, timeout=15)
+        response = requests.post(cred.url_envio, headers=headers, json=payload, timeout=espera)
     except requests.exceptions.RequestException as e:
-        return {"success": False, "error": f"Error de red al contactar a Mailtrap: {e}", "code": "NETWORK_ERROR"}
+        return {"success": False, "error": f"Error de red al contactar a Mailtrap: {e}", "code": "NETWORK_ERROR",
+                **({"dudoso": True} if _pudo_salir(e) else {})}
 
     try:
         data = response.json()
@@ -116,7 +138,13 @@ def _post_mailtrap(cred: CredencialesMailtrap, payload: dict) -> dict:
         return {"success": True, "message_id": (data.get("message_ids") or [None])[0]}
 
     errores = data.get("errors") or [response.text or "Error desconocido de Mailtrap"]
-    return {"success": False, "error": "; ".join(str(e) for e in errores), "code": str(response.status_code)}
+    resultado = {"success": False, "error": "; ".join(str(e) for e in errores), "code": str(response.status_code)}
+    # 503: no lo aceptó. Con los demás 5xx, o un 200 ilegible, pudo aceptarlo
+    if (response.status_code >= 500 and response.status_code != 503) or (response.status_code == 200 and not data):
+        resultado["dudoso"] = True
+    if response.status_code == 429 and _reintentar_en(response):
+        resultado["reintentar_en"] = _reintentar_en(response)
+    return resultado
 
 
 def enviar_correo_prueba(destino: str) -> dict:
@@ -169,7 +197,8 @@ def enviar_correo_prueba(destino: str) -> dict:
 
 
 def enviar_correo_simple(destino: str, asunto: str, texto: str, html: str = "", nombre: str = "",
-                         categoria: str = "notificacion", credenciales: CredencialesMailtrap | None = None) -> dict:
+                         categoria: str = "notificacion", credenciales: CredencialesMailtrap | None = None,
+                         espera=ESPERA) -> dict:
     """
     Envía un correo transaccional (OTP, confirmación, aviso) sin registrar `Envio`.
     Devuelve {"success", "message_id"} o {"success": False, "error", "code"}.
@@ -197,4 +226,4 @@ def enviar_correo_simple(destino: str, asunto: str, texto: str, html: str = "", 
     }
     if html:
         payload["html"] = html
-    return _post_mailtrap(cred, payload)
+    return _post_mailtrap(cred, payload, espera)

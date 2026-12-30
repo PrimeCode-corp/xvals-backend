@@ -39,9 +39,8 @@ class AsistenciaError(Exception):
         self.data = data
 
 
-def _con_ingresos(queryset=None):
+def _con_ingresos(queryset):
     """Invitados con `ingreso_en` (el del titular) y `extras_ingresados`, y su mesa, en una sola consulta."""
-    queryset = Invitado.objects.all() if queryset is None else queryset
     return queryset.select_related("mesa").annotate(
         ingreso_en=Min("pases__ingreso_en", filter=Q(pases__numero=1)),
         extras_ingresados=Count("pases", filter=Q(pases__numero__gt=1, pases__ingreso_en__isnull=False)),
@@ -63,13 +62,14 @@ def _fila(invitado, config) -> dict:
     }
 
 
-def listar() -> dict:
+def listar(evento) -> dict:
     """
-    `{resumen, invitados}`: todos los invitados no eliminados, por nombre. `resumen` cuenta a quienes se espera
+    `{resumen, invitados}`: todos los invitados del evento no eliminados, por nombre. `resumen` cuenta a quienes se espera
     (confirmados, o con algún ingreso) y a quienes ya entraron, en invitados y en personas (titular + pases extra).
     """
-    config = configuracion_panel()
-    invitados = list(_con_ingresos().order_by("nombres", "ap_paterno", "ap_materno", "pk")[:MAX_INVITADOS])
+    config = configuracion_panel(evento.pk)
+    invitados = list(_con_ingresos(Invitado.objects.filter(evento=evento))
+                     .order_by("nombres", "ap_paterno", "ap_materno", "pk")[:MAX_INVITADOS])
     esperados = [i for i in invitados
                  if i.estado == EstadoInvitado.CONFIRMADO or i.ingreso_en or i.extras_ingresados]
     return {
@@ -84,10 +84,10 @@ def listar() -> dict:
 
 
 def obtener(pk: int) -> dict:
-    invitado = _con_ingresos().filter(pk=pk).first()
+    invitado = _con_ingresos(Invitado.objects.filter(pk=pk)).first()
     if invitado is None:
         raise _no_encontrado()
-    return _fila(invitado, configuracion_panel())
+    return _fila(invitado, configuracion_panel(invitado.evento_id))
 
 
 def _no_encontrado() -> AsistenciaError:
@@ -144,8 +144,9 @@ def _ajustar_extras(invitado: Invitado, pases: dict, cantidad: int, ahora) -> No
                 pase.save(update_fields=["ingreso_en"])
 
 
-def registrar(pk: int, ingreso: bool, extras: int = None) -> dict:
+def registrar(invitados, pk: int, ingreso: bool, extras: int = None) -> dict:
     """
+    `invitados`: el queryset de los que puede tocar quien llama (`eventos_service`); fuera de él, 404.
     `ingreso=True`: el invitado entra (si ya había entrado, conserva su hora) con `extras` de sus pases extra; sin
     `extras`, se quedan los que ya tenía. `ingreso=False`: deshace el ingreso del invitado y de sus pases extra.
     Repetir la llamada no cambia nada. Devuelve la fila del invitado como en la lista.
@@ -155,7 +156,7 @@ def registrar(pk: int, ingreso: bool, extras: int = None) -> dict:
     """
     with transaction.atomic():
         # El bloqueo del invitado pone en fila a dos puertas que lo registran a la vez
-        invitado = Invitado.objects.select_for_update().filter(pk=pk).first()
+        invitado = invitados.select_for_update().filter(pk=pk).first()
         if invitado is None:
             raise _no_encontrado()
         pases = {p.numero: p for p in Pase.objects.filter(invitado=invitado).order_by("numero", "pk")}

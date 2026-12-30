@@ -9,15 +9,14 @@ from django.utils import timezone
 
 from rest_framework.test import APIClient
 
-from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, ConfiguracionPanel, Pase, RespuestaInvitado
+from api.models import Evento, Invitado, EstadoInvitado, CodigoVerificacion, Pase, RespuestaInvitado
 from common.pruebas import IP_CF, IP_CF_2, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
-from invitations.pruebas import OTP_FIJO
+from invitations.pruebas import OTP_FIJO, evento_de_prueba
 from security.services import auth_service
 
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class InvitacionPublicaTests(TestCase):
@@ -35,7 +34,7 @@ class InvitacionPublicaTests(TestCase):
         bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
 
-    def verificar(self, canal="whatsapp"):
+    def verificar(self, canal="correo"):
         self.assertEqual(self.client.post(self.base + "otp/", {"canal": canal}, format="json").status_code, 200)
         res = self.client.post(self.base + "otp/verificar/", {"canal": canal, "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
@@ -54,63 +53,54 @@ class InvitacionPublicaTests(TestCase):
 
     SI = {"asistencia": "si", "edad": "25", "ap_materno": "Sánchez", "consentimiento": "on"}
 
-    def test_canal_confirmacion_elegido_y_guardado_como_preferido(self, mock_otp, mock_correo, mock_waba, _):
-        permiso = self.verificar("whatsapp")["token"]
-        res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
+    def test_la_confirmacion_sale_solo_por_correo(self, mock_otp, mock_correo, _):
+        permiso = self.verificar()["token"]
+        mock_correo.reset_mock()
+        # `canal_confirmacion` ya no existe: se ignora
+        res = self.responder(permiso, canal_confirmacion="whatsapp", **self.SI)
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
-        mock_waba.assert_not_called()
         self.assertIn("no incluye pases adicionales", mock_correo.call_args.args[2])
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.canal_preferido, "correo")
         r = RespuestaInvitado.objects.get()
-        self.assertEqual((r.verificado_por, r.canal_confirmacion, r.confirmacion_enviada), ("whatsapp", "correo", True))
+        self.assertEqual((r.verificado_por, r.canal_confirmacion, r.confirmacion_enviada), ("correo", "correo", True))
 
-    def test_sin_canal_usa_el_preferido_y_no_lo_cambia(self, mock_otp, mock_correo, mock_waba, _):
-        self.invitado.canal_preferido = "correo"
-        self.invitado.save()
-        res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
-        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.canal_preferido, "correo")
+    def test_si_el_correo_falla_no_hay_otro_canal(self, mock_otp, mock_correo, _):
+        permiso = self.verificar()["token"]
+        mock_correo.return_value = {"success": False, "error": "x"}
+        res = self.responder(permiso, asistencia="no")
+        self.assertEqual((res.status_code, res.data["confirmacion"]), (201, {"canal": "correo", "enviada": False}))
+        mock_otp.assert_not_called()
 
-    def test_sin_canal_ni_preferido_usa_el_del_codigo(self, mock_otp, mock_correo, mock_waba, _):
-        res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
-        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True})
-        self.assertIn("no podrás asistir", mock_waba.call_args.args[1]["mensaje_principal"])
-        self.invitado.refresh_from_db()
-        self.assertIsNone(self.invitado.canal_preferido)
-
-    def canal_al_abrir(self):
-        res = self.client.get(self.base)
-        self.assertEqual(res.status_code, 200, res.data)
-        return res.data["canal_preferido"]
-
-    def test_canal_preferido_null_si_aun_no_responde(self, *_):
-        self.invitado.canal_preferido = "correo"  # p. ej. puesto desde el panel
-        self.invitado.save()
-        self.assertIsNone(self.canal_al_abrir())
-
-    def test_canal_preferido_al_abrir_es_el_ultimo_elegido(self, *_):
-        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
-        self.assertEqual(self.canal_al_abrir(), "correo")
-        # Un "no" con canal_confirmacion también lo cambia
-        res = self.responder(self.otp_nuevo(), asistencia="no", canal_confirmacion="whatsapp")
-        self.assertEqual(res.status_code, 201, res.data)
-        self.assertEqual(self.canal_al_abrir(), "whatsapp")
-
-    def test_canal_preferido_sin_preferencia_usa_el_verificado(self, *_):
-        self.responder(self.verificar("correo")["token"], asistencia="no")
-        self.invitado.refresh_from_db()
-        self.assertIsNone(self.invitado.canal_preferido)
-        self.assertEqual(self.canal_al_abrir(), "correo")
-
-    def test_canal_preferido_nunca_un_medio_sin_dato(self, *_):
-        self.responder(self.verificar("whatsapp")["token"], canal_confirmacion="correo", **self.SI)
+    def test_sin_correo_no_se_intenta_la_confirmacion(self, mock_otp, mock_correo, _):
         Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
-        self.assertEqual(self.canal_al_abrir(), "whatsapp")
-        Invitado.objects.filter(pk=self.invitado.pk).update(telefono="")
-        self.assertIsNone(self.canal_al_abrir())
+        res = self.responder(self.verificar("whatsapp")["token"], asistencia="no")
+        self.assertEqual((res.status_code, res.data["confirmacion"]), (201, None))
+        mock_correo.assert_not_called()
+
+    def test_el_si_exige_el_contacto_que_falta(self, *_):
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        publico = self.client.get(self.base).data
+        self.assertEqual((publico["canal_otp"], publico["datos_faltantes_si_asiste"]), ("whatsapp", ["correo"]))
+        self.assertFalse(publico["bloqueada"])
+        self.assertFalse({"modo_formulario", "canal_preferido"} & publico.keys())
+        permiso = self.verificar("whatsapp")["token"]
+        res = self.responder(permiso, **self.SI)
+        self.assertEqual((res.status_code, list(res.data["errores"])), (400, ["correo"]))
+        res = self.responder(permiso, correo="Nuevo@Correo.com", telefono="911111111", **self.SI)
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})  # al que acaba de dar
+        self.invitado.refresh_from_db()
+        # El celular que ya tenía no se toca
+        self.assertEqual((self.invitado.correo, self.invitado.telefono), ("nuevo@correo.com", "+51987654321"))
+
+    def test_datos_acepta_el_contacto_sin_exigirlo(self, *_):
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        c = APIClient()
+        self.assertEqual(c.post(self.base + "datos/", {"correo": "x@y.pe"}, format="json").status_code, 401)  # sin código
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {self.verificar('whatsapp')['token']}")
+        self.assertEqual(c.post(self.base + "datos/", {}, format="json").status_code, 200)
+        res = c.post(self.base + "datos/", {"correo": "x@y.pe"}, format="json")
+        self.assertEqual((res.status_code, res.data["completados"]), (200, ["correo"]))
 
     def test_datos_registrados_y_si_sin_formulario_reutiliza_la_confirmacion(self, *_):
         self.assertFalse(self.client.get(self.base).data["datos_registrados"])
@@ -139,32 +129,6 @@ class InvitacionPublicaTests(TestCase):
         res = self.responder(self.verificar()["token"], **{**self.SI, "ap_materno": "Salazar"})
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(self.client.get(self.base).data["invitado"]["ap_materno"], "Salazar")
-    def test_si_whatsapp_falla_sale_por_correo(self, mock_otp, mock_correo, mock_waba, _):
-        mock_waba.return_value = {"success": False, "error": "x"}
-        res = self.responder(self.verificar()["token"], canal_confirmacion="whatsapp", **self.SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True})
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.canal_preferido, "whatsapp")  # la preferencia no cambia por el respaldo
-
-    def test_si_ningun_canal_sale_enviada_false(self, mock_otp, mock_correo, mock_waba, _):
-        mock_waba.return_value = {"success": False, "error": "x"}
-        permiso = self.verificar()["token"]
-        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
-        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
-        res = self.responder(permiso, canal_confirmacion="whatsapp", **self.SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": False})
-
-    def test_canal_confirmacion_invalido_o_sin_dato_400_sin_gastar_permiso(self, *mocks):
-        permiso = self.verificar()["token"]
-        res = self.responder(permiso, canal_confirmacion="sms", **self.SI)
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("canal_confirmacion", res.data["errores"])
-        ConfiguracionPanel.objects.create(pk=1, correo_obligatorio=False)  # sin correo y sin pedírselo
-        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
-        res = self.responder(permiso, canal_confirmacion="correo", **self.SI)
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("canal_confirmacion", res.data["errores"])
-        self.assertEqual(self.responder(permiso, **self.SI).status_code, 201)
 
     def test_get_publico_sin_datos_sensibles(self, *mocks):
         res = self.client.get(self.base)
@@ -185,10 +149,11 @@ class InvitacionPublicaTests(TestCase):
         self.assertEqual(self.client.get(self.base).status_code, 404)
 
     def test_otp_hasheado_y_reenvio_429(self, *mocks):
-        res = self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 300})
+        res = self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
+        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 300, "canal": "correo",
+                                    "alternativa": {"canal": "whatsapp", "disponible_en": 30}})
         self.assertNotEqual(CodigoVerificacion.objects.get().hash, OTP_FIJO)
-        res = self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        res = self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
         self.assertEqual(res.status_code, 429)
         self.assertGreater(res.data["reenviar_en"], 0)
 
@@ -208,25 +173,25 @@ class InvitacionPublicaTests(TestCase):
         self.assertTrue(CodigoVerificacion.objects.get().usado)
 
     def test_otp_incorrecto_cuenta_intentos_y_bloquea(self, *mocks):
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
         for restantes in (4, 3, 2, 1):
-            res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": "000000"}, format="json")
+            res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": "000000"}, format="json")
             self.assertEqual(res.status_code, 400)
             self.assertEqual(res.data["intentos_restantes"], restantes)
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": "000000"}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": "000000"}, format="json")
         self.assertEqual(res.status_code, 429)
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 410)
 
     def test_otp_vencido_410(self, *mocks):
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
         CodigoVerificacion.objects.update(expira=timezone.now() - timedelta(seconds=1))
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 410)
 
     def test_respuesta_sin_permiso_401(self, *mocks):
         self.assertEqual(self.responder("falso", asistencia="no").status_code, 401)
-        otro = Invitado.objects.create(nombres="Otro", telefono="+51911111111")
+        otro = Invitado.objects.create(evento=evento_de_prueba(), nombres="Otro", telefono="+51911111111")
         permiso = self.verificar()["token"]
         res = APIClient().post("/api/respuestas/", {"codigo": otro.token, "asistencia": "no"}, format="json",
                                HTTP_AUTHORIZATION=f"Bearer {permiso}")
@@ -247,7 +212,7 @@ class InvitacionPublicaTests(TestCase):
         self.assertEqual(sorted(self.invitado.pases.values_list("numero", flat=True)), [1, 2])
         self.assertTrue(self.invitado.pases.get(numero=1).es_titular)
         r = RespuestaInvitado.objects.get()
-        self.assertEqual((r.verificado_por, r.consentimiento), ("whatsapp", "on"))
+        self.assertEqual((r.verificado_por, r.consentimiento), ("correo", "on"))
 
         # Con un OTP nuevo: volver a confirmar → 409; rechazar → solo borra el pase 1
         permiso = self.otp_nuevo()
@@ -289,20 +254,19 @@ class InvitacionPublicaTests(TestCase):
     def test_panel_protegido(self, *mocks):
         # El Bearer de cliente no alcanza para el panel (403); sin Bearer, 401
         self.assertEqual(self.client.get("/api/invitados/").status_code, 403)
-        self.assertEqual(self.client.get(f"/api/invitados/token/{self.invitado.token}/").status_code, 403)
         self.client.credentials()
         self.assertEqual(self.client.get("/api/invitados/").status_code, 401)
 
     def test_invitacion_sin_bearer_401(self, *mocks):
         self.client.credentials()
         self.assertEqual(self.client.get(self.base).status_code, 401)
-        self.assertEqual(self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json").status_code, 401)
+        self.assertEqual(self.client.post(self.base + "otp/", {"canal": "correo"}, format="json").status_code, 401)
         self.client.credentials(HTTP_AUTHORIZATION="Bearer inventado")
         self.assertEqual(self.client.get(self.base).status_code, 401)
 
     def test_otp_usado_no_sirve_otra_vez(self, *mocks):
         self.verificar()
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 410)
 
     def test_permiso_vencido_en_asistire_y_no_asistire(self, *mocks):
@@ -365,7 +329,7 @@ class InvitacionPublicaTests(TestCase):
         c.credentials(HTTP_AUTHORIZATION=f"Bearer {permiso}")
         res = c.get(self.base + "permiso/")
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual((res.data["valido"], res.data["canal"]), (True, "whatsapp"))
+        self.assertEqual((res.data["valido"], res.data["canal"]), (True, "correo"))
         self.assertGreater(res.data["expira_en"], 1790)
         with patch("django.core.signing.time.time", return_value=_time.time() + 1801):
             res = c.get(self.base + "permiso/")
@@ -386,7 +350,6 @@ class InvitacionPublicaTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class OtpPorCanalYPasesExtraTests(TestCase):
@@ -396,6 +359,7 @@ class OtpPorCanalYPasesExtraTests(TestCase):
         cache.clear()
         self.client = APIClient()
         self.invitado = Invitado.objects.create(
+            evento=evento_de_prueba(),
             nombres="María", ap_paterno="Pérez", ap_materno="Soto", documento="45678912",
             telefono="+51987654321", correo="maria@correo.com",
         )
@@ -410,48 +374,93 @@ class OtpPorCanalYPasesExtraTests(TestCase):
     def verificar(self, canal):
         return self.client.post(self.base + "otp/verificar/", {"canal": canal, "otp": OTP_FIJO}, format="json")
 
-    def test_cambiar_de_canal_no_espera(self, *_):
-        self.assertEqual(self.pedir("whatsapp").status_code, 200)
+    def pasa(self, **tiempo):
+        cache.clear()
+        for fila in CodigoVerificacion.objects.all():
+            CodigoVerificacion.objects.filter(pk=fila.pk).update(creado=fila.creado - timedelta(**tiempo))
+
+    def motivo(self, res):
+        return res.status_code, res.data.get("motivo")
+
+    def test_sin_canal_sale_por_correo(self, mock_otp, mock_correo, _):
+        res = self.client.post(self.base + "otp/", {}, format="json")
+        self.assertEqual((res.status_code, res.data["canal"]), (200, "correo"))
+        self.assertEqual(self.client.get(self.base).data["canal_otp"], "correo")
+        mock_otp.assert_not_called()
+
+    def test_whatsapp_solo_de_respaldo(self, mock_otp, *_):
+        self.assertEqual(self.motivo(self.pedir("whatsapp")), (409, "requiere_correo"))
+        self.assertEqual(self.pedir("correo").data["alternativa"], {"canal": "whatsapp", "disponible_en": 30})
+        res = self.pedir("whatsapp")
+        self.assertEqual(self.motivo(res), (429, "espera_reenvio"))
+        self.assertGreater(res.data["reenviar_en"], 0)
+        mock_otp.assert_not_called()
+        self.pasa(seconds=31)
+        res = self.pedir("whatsapp")
+        self.assertEqual((res.status_code, res.data["canal"], res.data["alternativa"]), (200, "whatsapp", None))
+
+    def test_tope_de_whatsapp_por_hora(self, mock_otp, *_):
+        self.pedir("correo")
+        for _ in range(2):
+            self.pasa(minutes=1)
+            self.assertEqual(self.pedir("whatsapp").status_code, 200)
+        self.pasa(minutes=1)
+        self.assertEqual(self.motivo(self.pedir("whatsapp")), (429, "limite_whatsapp"))
+        self.assertEqual(mock_otp.call_count, 2)
+        res = self.pedir("correo")  # el correo sigue disponible, ya sin respaldo que ofrecer
+        self.assertEqual((res.status_code, res.data["alternativa"]), (200, None))
+
+    def test_el_correo_de_hace_mas_de_una_hora_no_habilita_whatsapp(self, *_):
+        self.pedir("correo")
+        self.pasa(minutes=61)
+        self.assertEqual(self.motivo(self.pedir("whatsapp")), (409, "requiere_correo"))
+
+    def test_si_el_correo_falla_whatsapp_enseguida(self, mock_otp, mock_correo, _):
+        mock_correo.return_value = {"success": False, "error": "Mailtrap caído"}
         res = self.pedir("correo")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(res.data, {"reenviar_en": 30, "expira_en": 300})
+        self.assertEqual(self.motivo(res), (502, "envio_fallido"))
+        self.assertEqual(res.data["alternativa"], {"canal": "whatsapp", "disponible_en": 0})
+        self.assertNotIn("Mailtrap", str(res.data))
+        # El fallido sigue contando para la espera de su propio canal
+        self.assertEqual(self.motivo(self.pedir("correo")), (429, "espera_reenvio"))
+        self.assertEqual(self.pedir("whatsapp").status_code, 200)
+
+    def test_sin_correo_whatsapp_directo(self, *_):
+        Invitado.objects.filter(pk=self.invitado.pk).update(correo="")
+        res = self.client.post(self.base + "otp/", {}, format="json")
+        self.assertEqual((res.status_code, res.data["canal"], res.data["alternativa"]), (200, "whatsapp", None))
+
+    def test_sin_celular_no_hay_alternativa(self, *_):
+        Invitado.objects.filter(pk=self.invitado.pk).update(telefono="")
+        self.assertIsNone(self.pedir("correo").data["alternativa"])
+
+    def test_verificar_exige_el_canal(self, *_):
+        self.pedir("correo")
+        res = self.client.post(self.base + "otp/verificar/", {"otp": OTP_FIJO}, format="json")
+        self.assertEqual(res.status_code, 400)
 
     def test_mismo_canal_antes_de_30_s_429_espera_reenvio(self, *_):
-        for canal in ("whatsapp", "correo"):
-            with self.subTest(canal=canal):
-                CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
-                self.assertEqual(self.pedir(canal).status_code, 200)
-                res = self.pedir(canal)
-                self.assertEqual(res.status_code, 429)
-                self.assertEqual(res.data["motivo"], "espera_reenvio")
-                self.assertGreater(res.data["reenviar_en"], 0)
-                self.assertIn("error", res.data)
-
-    def test_whatsapp_falla_502_y_correo_enseguida(self, mock_otp, *_):
-        mock_otp.return_value = {"success": False, "error": "Meta caído"}
-        self.assertEqual(self.pedir("whatsapp").status_code, 502)
         self.assertEqual(self.pedir("correo").status_code, 200)
-        # El envío fallido sigue contando para la espera de su propio canal
-        res = self.pedir("whatsapp")
-        self.assertEqual((res.status_code, res.data["motivo"]), (429, "espera_reenvio"))
+        res = self.pedir("correo")
+        self.assertEqual(self.motivo(res), (429, "espera_reenvio"))
+        self.assertGreater(res.data["reenviar_en"], 0)
+        self.assertIn("error", res.data)
 
     def test_tope_por_hora_suma_ambos_canales(self, *_):
-        for canal in ("whatsapp", "correo", "whatsapp", "correo", "whatsapp"):
-            CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
+        for canal in ("correo", "whatsapp", "correo", "whatsapp", "correo"):
+            self.pasa(minutes=1)
             self.assertEqual(self.pedir(canal).status_code, 200)
-        CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
-        for canal in ("whatsapp", "correo"):
-            with self.subTest(canal=canal):
-                res = self.pedir(canal)
-                self.assertEqual(res.status_code, 429)
-                self.assertEqual(res.data["motivo"], "limite_envios")
-                self.assertGreater(res.data["reenviar_en"], 0)
+        self.pasa(minutes=1)
+        res = self.pedir("correo")
+        self.assertEqual(self.motivo(res), (429, "limite_envios"))
+        self.assertGreater(res.data["reenviar_en"], 0)
 
     def test_codigo_nuevo_por_otro_canal_anula_el_anterior(self, *_):
-        self.pedir("whatsapp")
-        self.assertEqual(self.pedir("correo").status_code, 200)
-        self.assertEqual(self.verificar("whatsapp").status_code, 410)
-        self.assertEqual(self.verificar("correo").status_code, 200)
+        self.pedir("correo")
+        self.pasa(seconds=31)
+        self.assertEqual(self.pedir("whatsapp").status_code, 200)
+        self.assertEqual(self.verificar("correo").status_code, 410)
+        self.assertEqual(self.verificar("whatsapp").status_code, 200)
 
     def test_pases_extra_tras_verificar_y_en_datos(self, *_):
         for pases in (0, 3):
@@ -459,8 +468,8 @@ class OtpPorCanalYPasesExtraTests(TestCase):
                 cache.clear()
                 Invitado.objects.filter(pk=self.invitado.pk).update(pases_asignados=pases)
                 CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
-                self.pedir("whatsapp")
-                res = self.verificar("whatsapp")
+                self.pedir("correo")
+                res = self.verificar("correo")
                 self.assertEqual(res.status_code, 200, res.data)
                 self.assertEqual(res.data["pases_extra"], pases)
                 datos = APIClient().post(self.base + "datos/", {}, format="json",
@@ -477,7 +486,6 @@ class OtpPorCanalYPasesExtraTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class CompletarDatosPublicoTests(TestCase):
@@ -487,7 +495,8 @@ class CompletarDatosPublicoTests(TestCase):
         cache.clear()
         self.client = APIClient()
         # Registrado sin DNI cuando no era obligatorio; hoy lo es (configuración por defecto)
-        self.invitado = Invitado.objects.create(nombres="María", ap_paterno="Pérez", ap_materno="Soto",
+        self.invitado = Invitado.objects.create(evento=evento_de_prueba(),
+                                                nombres="María", ap_paterno="Pérez", ap_materno="Soto",
                                                 telefono="+51987654321", correo="maria@correo.com")
         self.base = f"/api/invitacion/{self.invitado.token}/"
         _, auth, secret = auth_service.crear_cliente("invitacion")
@@ -498,14 +507,14 @@ class CompletarDatosPublicoTests(TestCase):
         # Se puede pedir varias veces en un test: se simula que pasó el tiempo entre códigos
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(hours=2))
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         return res.data["token"]
 
     def test_verificar_dice_que_falta(self, *_):
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.data["datos_faltantes"], ["dni"])
 
     def completar(self, permiso, **datos):
@@ -633,7 +642,6 @@ class CompletarDatosPublicoTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class NoAsistiraSinFaltantesPublicoTests(TestCase):
@@ -641,7 +649,8 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
 
     def setUp(self):
         cache.clear()
-        self.invitado = Invitado.objects.create(nombres="María", ap_paterno="Pérez", ap_materno="Soto",
+        self.invitado = Invitado.objects.create(evento=evento_de_prueba(),
+                                                nombres="María", ap_paterno="Pérez", ap_materno="Soto",
                                                 telefono="+51987654321", correo="maria@correo.com")  # sin DNI
         self.base = f"/api/invitacion/{self.invitado.token}/"
         _, auth, secret = auth_service.crear_cliente("invitacion")
@@ -653,8 +662,8 @@ class NoAsistiraSinFaltantesPublicoTests(TestCase):
         cache.clear()
         # Cada paso del ciclo pide un código: se simula que pasó más de una hora (límite de 5 por hora)
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(hours=2))
-        self.assertEqual(self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json").status_code, 200)
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.assertEqual(self.client.post(self.base + "otp/", {"canal": "correo"}, format="json").status_code, 200)
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         return res.data
 

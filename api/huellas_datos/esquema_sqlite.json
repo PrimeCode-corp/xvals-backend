@@ -126,6 +126,42 @@
   "type": "index"
  },
  {
+  "name": "evento_anfitrion_al_eliminar_id_5d0ae882",
+  "sql": "CREATE INDEX \"evento_anfitrion_al_eliminar_id_5d0ae882\" ON \"evento\" (\"anfitrion_al_eliminar_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
+  "name": "evento_eliminado_por_id_862d4f93",
+  "sql": "CREATE INDEX \"evento_eliminado_por_id_862d4f93\" ON \"evento\" (\"eliminado_por_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
+  "name": "evento_planner_id_cbbb9ff6",
+  "sql": "CREATE INDEX \"evento_planner_id_cbbb9ff6\" ON \"evento\" (\"planner_id\")",
+  "tabla": "evento",
+  "type": "index"
+ },
+ {
+  "name": "invitacion_manual_invitado_id_8047c723",
+  "sql": "CREATE INDEX \"invitacion_manual_invitado_id_8047c723\" ON \"invitacion_manual\" (\"invitado_id\")",
+  "tabla": "invitacion_manual",
+  "type": "index"
+ },
+ {
+  "name": "invitacion_manual_registrada_por_id_25102c9c",
+  "sql": "CREATE INDEX \"invitacion_manual_registrada_por_id_25102c9c\" ON \"invitacion_manual\" (\"registrada_por_id\")",
+  "tabla": "invitacion_manual",
+  "type": "index"
+ },
+ {
+  "name": "invitado_eliminado_por_id_72197395",
+  "sql": "CREATE INDEX \"invitado_eliminado_por_id_72197395\" ON \"invitado\" (\"eliminado_por_id\")",
+  "tabla": "invitado",
+  "type": "index"
+ },
+ {
   "name": "invitado_evento_id_e8d82fe8",
   "sql": "CREATE INDEX \"invitado_evento_id_e8d82fe8\" ON \"invitado\" (\"evento_id\")",
   "tabla": "invitado",
@@ -159,6 +195,18 @@
   "name": "mensaje_chat_invitado_id_503f8f2d",
   "sql": "CREATE INDEX \"mensaje_chat_invitado_id_503f8f2d\" ON \"mensaje_chat\" (\"invitado_id\")",
   "tabla": "mensaje_chat",
+  "type": "index"
+ },
+ {
+  "name": "mensaje_lote_invitado_id_40bd969e",
+  "sql": "CREATE INDEX \"mensaje_lote_invitado_id_40bd969e\" ON \"mensaje_lote\" (\"invitado_id\")",
+  "tabla": "mensaje_lote",
+  "type": "index"
+ },
+ {
+  "name": "mensaje_lote_lote_id_f00fba69",
+  "sql": "CREATE INDEX \"mensaje_lote_lote_id_f00fba69\" ON \"mensaje_lote\" (\"lote_id\")",
+  "tabla": "mensaje_lote",
   "type": "index"
  },
  {
@@ -201,6 +249,30 @@
   "name": "sesion_panel_usuario_id_38f9f433",
   "sql": "CREATE INDEX \"sesion_panel_usuario_id_38f9f433\" ON \"sesion_panel\" (\"usuario_id\")",
   "tabla": "sesion_panel",
+  "type": "index"
+ },
+ {
+  "name": "solicitud_desvinculacion_anfitrion_id_df0b6808",
+  "sql": "CREATE INDEX \"solicitud_desvinculacion_anfitrion_id_df0b6808\" ON \"solicitud_desvinculacion\" (\"anfitrion_id\")",
+  "tabla": "solicitud_desvinculacion",
+  "type": "index"
+ },
+ {
+  "name": "solicitud_desvinculacion_evento_id_2901ea68",
+  "sql": "CREATE INDEX \"solicitud_desvinculacion_evento_id_2901ea68\" ON \"solicitud_desvinculacion\" (\"evento_id\")",
+  "tabla": "solicitud_desvinculacion",
+  "type": "index"
+ },
+ {
+  "name": "solicitud_desvinculacion_planner_id_0c1af2e7",
+  "sql": "CREATE INDEX \"solicitud_desvinculacion_planner_id_0c1af2e7\" ON \"solicitud_desvinculacion\" (\"planner_id\")",
+  "tabla": "solicitud_desvinculacion",
+  "type": "index"
+ },
+ {
+  "name": "solicitud_desvinculacion_respondida_por_id_52f348e2",
+  "sql": "CREATE INDEX \"solicitud_desvinculacion_respondida_por_id_52f348e2\" ON \"solicitud_desvinculacion\" (\"respondida_por_id\")",
+  "tabla": "solicitud_desvinculacion",
   "type": "index"
  },
  {
@@ -271,7 +343,7 @@
  },
  {
   "name": "configuracion_panel",
-  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL, \"fecha_limite_respuesta\" datetime NULL)",
+  "sql": "CREATE TABLE \"configuracion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"actualizado_en\" datetime NOT NULL, \"dni_activo\" bool NOT NULL, \"dni_obligatorio\" bool NOT NULL, \"ap_materno_activo\" bool NOT NULL, \"ap_materno_obligatorio\" bool NOT NULL, \"correo_obligatorio\" bool NOT NULL, \"telefono_obligatorio\" bool NOT NULL, \"alergias_activo\" bool NOT NULL, \"alergias_obligatorio\" bool NOT NULL, \"mensaje_activo\" bool NOT NULL, \"mensaje_obligatorio\" bool NOT NULL, \"fecha_limite_respuesta\" datetime NULL, \"evento_id\" bigint NULL UNIQUE REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "configuracion_panel",
   "type": "table"
  },
@@ -319,19 +391,25 @@
  },
  {
   "name": "evento",
-  "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL)",
+  "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"anfitrion_id\" integer NULL UNIQUE REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado\" varchar(12) DEFAULT 'activo' NOT NULL, \"planner_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"formato_enlace\" varchar(8) DEFAULT 'token' NOT NULL, \"uuid_publico\" char(32) DEFAULT (UUIDV4()) NOT NULL UNIQUE, \"anfitrion_al_eliminar_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"eliminado_en\" datetime NULL, \"eliminado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "evento",
   "type": "table"
  },
  {
+  "name": "invitacion_manual",
+  "sql": "CREATE TABLE \"invitacion_manual\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"registrada_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "invitacion_manual",
+  "type": "table"
+ },
+ {
   "name": "invitado",
-  "sql": "CREATE TABLE \"invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"telefono\" varchar(20) NOT NULL, \"correo\" varchar(254) NOT NULL, \"token\" varchar(43) NOT NULL UNIQUE, \"estado\" varchar(12) NOT NULL, \"pases_confirmados\" smallint unsigned NOT NULL CHECK (\"pases_confirmados\" >= 0), \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"mensaje_para_quinceanera\" text NOT NULL, \"respondido_en\" datetime NULL, \"origen\" varchar(12) NOT NULL, \"notas_internas\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"fecha_nacimiento\" date NULL, \"restricciones_alimentarias\" varchar(255) NOT NULL, \"nombres\" varchar(60) NOT NULL, \"ap_paterno\" varchar(40) NOT NULL, \"ap_materno\" varchar(40) NOT NULL, \"tipo_doc\" varchar(12) NOT NULL, \"documento\" varchar(15) NOT NULL, \"activa\" bool NOT NULL, \"vence\" datetime NULL, \"canal_preferido\" varchar(10) NULL, \"eliminado_en\" datetime NULL, \"registro_activo\" bool NOT NULL, \"pases_asignados\" smallint unsigned NOT NULL CHECK (\"pases_asignados\" >= 0), \"respuesta_cambiada_en\" datetime NULL, \"respuesta_vigente_id\" bigint NULL REFERENCES \"respuesta_invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado_antes_de_cancelar\" varchar(12) NULL, \"mesa_id\" bigint NULL REFERENCES \"mesa\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "sql": "CREATE TABLE \"invitado\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"telefono\" varchar(20) NOT NULL, \"correo\" varchar(254) NOT NULL, \"pases_asignados\" smallint unsigned NOT NULL CHECK (\"pases_asignados\" >= 0), \"token\" varchar(43) NOT NULL UNIQUE, \"estado\" varchar(12) NOT NULL, \"pases_confirmados\" smallint unsigned NOT NULL CHECK (\"pases_confirmados\" >= 0), \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"mensaje_para_quinceanera\" text NOT NULL, \"respondido_en\" datetime NULL, \"origen\" varchar(12) NOT NULL, \"notas_internas\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"fecha_nacimiento\" date NULL, \"restricciones_alimentarias\" varchar(255) NOT NULL, \"nombres\" varchar(60) NOT NULL, \"ap_paterno\" varchar(40) NOT NULL, \"ap_materno\" varchar(40) NOT NULL, \"tipo_doc\" varchar(12) NOT NULL, \"documento\" varchar(15) NOT NULL, \"activa\" bool NOT NULL, \"vence\" datetime NULL, \"canal_preferido\" varchar(10) NULL, \"eliminado_en\" datetime NULL, \"registro_activo\" bool NOT NULL, \"respuesta_cambiada_en\" datetime NULL, \"respuesta_vigente_id\" bigint NULL REFERENCES \"respuesta_invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado_antes_de_cancelar\" varchar(12) NULL, \"mesa_id\" bigint NULL REFERENCES \"mesa\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"eliminado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"eliminado_por_aplicacion\" bool DEFAULT 0 NOT NULL, \"mesa_al_eliminar\" smallint unsigned NULL CHECK (\"mesa_al_eliminar\" >= 0))",
   "tabla": "invitado",
   "type": "table"
  },
  {
   "name": "lote_envio",
-  "sql": "CREATE TABLE \"lote_envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"tipo\" varchar(14) NOT NULL, \"canal\" varchar(10) NOT NULL, \"plantilla\" varchar(100) NOT NULL, \"descripcion\" varchar(255) NOT NULL, \"estado\" varchar(12) NOT NULL, \"creado_en\" datetime NOT NULL, \"iniciado_en\" datetime NULL, \"terminado_en\" datetime NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "sql": "CREATE TABLE \"lote_envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"tipo\" varchar(14) NOT NULL, \"canal\" varchar(10) NOT NULL, \"plantilla\" varchar(100) NOT NULL, \"descripcion\" varchar(255) NOT NULL, \"estado\" varchar(12) NOT NULL, \"creado_en\" datetime NOT NULL, \"iniciado_en\" datetime NULL, \"terminado_en\" datetime NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"clave\" varchar(64) NULL, \"huella\" varchar(64) NULL, \"parametros\" text NULL CHECK ((JSON_VALID(\"parametros\") OR \"parametros\" IS NULL)))",
   "tabla": "lote_envio",
   "type": "table"
  },
@@ -342,6 +420,12 @@
   "type": "table"
  },
  {
+  "name": "mensaje_lote",
+  "sql": "CREATE TABLE \"mensaje_lote\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"estado\" varchar(10) NOT NULL, \"clave\" varchar(64) NOT NULL, \"error_codigo\" varchar(50) NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"lote_id\" bigint NOT NULL REFERENCES \"lote_envio\" (\"id\") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT \"mensaje_lote_uno_por_invitado\" UNIQUE (\"lote_id\", \"invitado_id\"))",
+  "tabla": "mensaje_lote",
+  "type": "table"
+ },
+ {
   "name": "mesa",
   "sql": "CREATE TABLE \"mesa\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"nombre\" varchar(60) NOT NULL, \"capacidad\" smallint unsigned DEFAULT 10 NOT NULL CHECK (\"capacidad\" >= 0), \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"evento_id\" bigint NOT NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT \"mesa_numero_unico_por_evento\" UNIQUE (\"evento_id\", \"numero\"))",
   "tabla": "mesa",
@@ -349,7 +433,7 @@
  },
  {
   "name": "pase",
-  "sql": "CREATE TABLE \"pase\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"es_titular\" bool NOT NULL, \"nombre_completo\" varchar(150) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"ingreso_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"dni\" varchar(8) NOT NULL, \"fecha_nacimiento\" date NULL)",
+  "sql": "CREATE TABLE \"pase\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"es_titular\" bool NOT NULL, \"nombre_completo\" varchar(150) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"ingreso_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"dni\" varchar(8) NOT NULL, \"fecha_nacimiento\" date NULL, \"apellidos\" varchar(150) NULL)",
   "tabla": "pase",
   "type": "table"
  },
@@ -375,6 +459,12 @@
   "name": "sesion_panel",
   "sql": "CREATE TABLE \"sesion_panel\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"refresh_hash\" varchar(64) NOT NULL UNIQUE, \"creado\" datetime NOT NULL, \"renovado\" datetime NULL, \"expira\" datetime NOT NULL, \"revocado\" datetime NULL, \"ip\" char(39) NULL, \"user_agent\" varchar(500) NOT NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "sesion_panel",
+  "type": "table"
+ },
+ {
+  "name": "solicitud_desvinculacion",
+  "sql": "CREATE TABLE \"solicitud_desvinculacion\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"estado\" varchar(10) NOT NULL, \"motivo\" varchar(500) NOT NULL, \"respuesta\" varchar(500) NOT NULL, \"reporte\" varchar(500) NOT NULL, \"respuesta_equipo\" varchar(500) NOT NULL, \"respondida_en\" datetime NULL, \"reportada_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"anfitrion_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"evento_id\" bigint NOT NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"planner_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"respondida_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "solicitud_desvinculacion",
   "type": "table"
  },
  {

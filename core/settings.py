@@ -277,6 +277,9 @@ JWT_ACCESS_MINUTOS = int(os.getenv('JWT_ACCESS_MINUTOS', '60'))
 JWT_REFRESH_DIAS = int(os.getenv('JWT_REFRESH_DIAS', '7'))
 JWT_CLIENTE_MINUTOS = int(os.getenv('JWT_CLIENTE_MINUTOS', '60'))
 
+# Quinceaños que puede tener un planner, activos o finalizados (`eventos_service`)
+EVENTOS_POR_PLANNER = int(os.getenv('EVENTOS_POR_PLANNER', '5'))
+
 # Login del panel: bloqueo por cuenta (username normalizado, exista o no), 2FA por correo y recuperación.
 AUTH_BLOQUEO_INTENTOS = int(os.getenv('AUTH_BLOQUEO_INTENTOS', '5'))   # fallos seguidos antes de bloquear
 AUTH_BLOQUEO_MINUTOS = int(os.getenv('AUTH_BLOQUEO_MINUTOS', '15'))    # duración del bloqueo
@@ -324,6 +327,8 @@ REST_FRAMEWORK = {
 OTP_VALIDEZ_SEGUNDOS = 5 * 60         # sin usar, el código vence a los 5 min (usado, vence al instante)
 OTP_REENVIO_SEGUNDOS = 30             # espera mínima entre envíos
 OTP_MAX_ENVIOS_HORA = 5               # envíos por invitado por hora
+# De esos, por WhatsApp (cada uno cuesta) a quien tiene correo: para él es solo el respaldo
+OTP_MAX_WHATSAPP_HORA = int(os.getenv('OTP_MAX_WHATSAPP_HORA', '2'))
 OTP_MAX_INTENTOS = 5                  # intentos fallidos antes de bloquear el código
 # Cuánto tiempo, después de verificar el OTP, puede enviar su respuesta (asistiré / no asistiré).
 # Pasado ese tiempo, /api/respuestas/ responde 401 "Tu código OTP ya venció" y hay que pedir otro.
@@ -363,6 +368,10 @@ META_APP_SECRET = os.getenv('META_APP_SECRET', '')
 # Interruptor del webhook: apagado por defecto (GET y POST → 404, no guarda ni valida nada). Encender solo cuando
 # el webhook esté registrado en Meta y META_APP_SECRET + META_WEBHOOK_VERIFY_TOKEN estén definidos.
 META_WEBHOOK_ACTIVO = os.getenv('META_WEBHOOK_ACTIVO', 'False').lower() in ('true', '1', 't')
+
+# Chat por WhatsApp del panel: apagado por pedido del dueño. Sus rutas responden 409 `chat_desactivado`; el historial se
+# conserva. No afecta al webhook
+CHAT_ACTIVO = os.getenv('CHAT_ACTIVO', 'False').lower() in ('true', '1', 't')
 
 # Correo del catering: recibe solo nombre + alergias cuando un invitado las indica (vacío = no se avisa)
 CATERING_CORREO = os.getenv('CATERING_CORREO', '')

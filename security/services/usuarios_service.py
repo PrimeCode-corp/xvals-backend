@@ -1,11 +1,15 @@
 """
 Gestión de usuarios del panel (`/api/usuarios/`) y alta por invitación de correo.
 
-Roles (`Rol`, `rol_usuario`): superadmin (= is_superuser, Prime Code), administrador (quien alquila el servicio)
-y cliente (solo lectura). No confundir el rol "cliente" con `ClienteApi` (aplicaciones con AUTH/SECRET TOKEN).
+Roles: `Rol`; quién crea a quién: `security.permissions.ASIGNABLES`. No confundir el rol "cliente" (el anterior a
+planner y anfitrión, ya no se asigna) con `ClienteApi` (aplicaciones con AUTH/SECRET TOKEN).
 
-- superadmin ve y gestiona a todos y crea cualquier rol.
-- administrador ve y gestiona solo a los clientes que él creó, y solo crea clientes; no cambia roles.
+- superadmin ve y gestiona a todos, y es el único que cambia roles.
+- administrador ve y gestiona a planners, anfitriones y los clientes que queden.
+- planner ve a los anfitriones de sus quinceaños y solo crea uno para un quinceaños suyo que no lo tenga. Corrige sus
+  datos solo mientras no hayan creado su contraseña: con el correo de una cuenta activa podría tomarla (recuperación).
+- El planner y el anfitrión de un quinceaños tienen siempre ese rol: para cambiárselo primero se les desasigna (409
+  `usuario_con_eventos`).
 - Nadie cambia su propio rol, se desactiva ni cambia su correo desde aquí (409 `propio_usuario`: lo suyo va en
   /api/cuenta/), y nunca queda el sistema sin un superadmin activo (409 `ultimo_superadmin`).
 - Alta: el usuario se crea sin contraseña utilizable ("invitado") y recibe por correo un enlace de un solo uso
@@ -26,21 +30,24 @@ from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.db.models import Q
 from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import (
-    CodigoDosPasos, DesafioLogin, RecuperacionPassword, Rol, SesionPanel, TipoEnlace, perfil_seguridad_de,
-    rol_usuario,
+    CodigoDosPasos, DesafioLogin, Evento, PerfilSeguridad, RecuperacionPassword, Rol, SesionPanel, TipoEnlace,
+    perfil_seguridad_de, rol_usuario,
 )
+from invitations.services import eventos_service
+from security.permissions import ASIGNABLES, EQUIPO, SIN_PERMISO
 from security.services import cuenta_service, login_service
 from common.services.utilidades import enmascarar_correo
 from messaging.services.correo_transporte import enviar_correo_simple
 
 logger = logging.getLogger(__name__)
 
-SIN_PERMISO = {"error": "No tienes permiso para esta acción.", "motivo": "sin_permiso"}
-ROLES = (Rol.SUPERADMIN, Rol.ADMINISTRADOR, Rol.CLIENTE)
+ROLES = ASIGNABLES[Rol.SUPERADMIN]  # los que existen hoy
+MENSAJE_ROL = "Elige superadmin, administrador, planner o anfitrion."
 
 
 class UsuarioError(Exception):
@@ -66,18 +73,20 @@ def _errores(errores: dict) -> UsuarioError:
 
 def _exigir_gestor(actor) -> str:
     rol = rol_usuario(actor)
-    if rol not in (Rol.SUPERADMIN, Rol.ADMINISTRADOR):
+    if rol not in ASIGNABLES:
         raise UsuarioError(403, SIN_PERMISO)
     return rol
 
 
 def visibles(actor):
-    """superadmin: todos; administrador: los clientes que él creó."""
-    User = get_user_model()
-    if _exigir_gestor(actor) == Rol.SUPERADMIN:
-        return User.objects.all()
-    return User.objects.filter(is_superuser=False, perfil_seguridad__rol=Rol.CLIENTE,
-                               perfil_seguridad__creado_por=actor)
+    """superadmin: todos; administrador: planners, anfitriones y clientes; planner: los anfitriones de sus eventos."""
+    usuarios, rol = get_user_model().objects.all(), _exigir_gestor(actor)
+    if rol == Rol.SUPERADMIN:
+        return usuarios
+    if rol == Rol.ADMINISTRADOR:
+        return usuarios.filter(is_superuser=False,
+                               perfil_seguridad__rol__in=(Rol.PLANNER, Rol.ANFITRION, Rol.CLIENTE))
+    return usuarios.filter(is_superuser=False, perfil_seguridad__rol=Rol.ANFITRION, evento_propio__planner=actor)
 
 
 def _objetivo(actor, usuario_id: int):
@@ -93,8 +102,15 @@ def estado(user) -> str:
     return "activo" if user.has_usable_password() else "invitado"
 
 
-def datos_usuario(user, actor) -> dict:
+def _puede_editar(rol_actor: str, user) -> bool:
+    """A otro usuario que ya es visible para el actor."""
+    return rol_actor != Rol.PLANNER or estado(user) == "invitado"
+
+
+def datos_usuario(user, actor, rol_actor: str) -> dict:
+    """`user`: visible para el actor (`visibles`)."""
     perfil = perfil_seguridad_de(user)
+    evento = getattr(user, "evento_propio", None)
     creador = perfil.creado_por
     es_yo = user.pk == actor.pk
     return {
@@ -112,15 +128,19 @@ def datos_usuario(user, actor) -> dict:
         "dos_pasos_activo": cuenta_service.dos_pasos(user)["activo"],
         "creado_por": {"id": str(creador.pk), "name": creador.get_full_name() or creador.get_username()}
         if creador else None,
+        "evento": {"id": evento.pk, "nombre_quinceanera": evento.nombre_quinceanera} if evento else None,
         "es_yo": es_yo,
-        # Lo propio se edita en /api/cuenta/; lo ajeno solo si lo ve (superadmin: todos; administrador: sus clientes)
-        "puede_editar": not es_yo and visibles(actor).filter(pk=user.pk).exists(),
+        # Lo propio se edita en /api/cuenta/
+        "puede_editar": not es_yo and _puede_editar(rol_actor, user),
+        "puede_desactivar": not es_yo and rol_actor in EQUIPO,  # y reactivar
+        "puede_cerrar_sesiones": rol_actor in EQUIPO,
     }
 
 
 def listar(actor) -> list:
-    return [datos_usuario(u, actor) for u in visibles(actor).select_related("perfil_seguridad__creado_por")
-            .order_by("-date_joined", "-pk")]
+    rol_actor = _exigir_gestor(actor)
+    usuarios = visibles(actor).select_related("perfil_seguridad__creado_por", "evento_propio")
+    return [datos_usuario(u, actor, rol_actor) for u in usuarios.order_by("-date_joined", "-pk")]
 
 
 # --------------------------------------------------------------------------- Validaciones
@@ -228,15 +248,32 @@ def reenviar_invitacion(actor, usuario_id: int) -> dict:
 
 # --------------------------------------------------------------------------- Alta, edición y sesiones
 
+def _evento_para(actor, rol_actor: str, rol: str, valor, errores: dict):
+    """El quinceaños del que será anfitrión el usuario nuevo, o None. 404 si el actor no lo ve."""
+    valor = str(valor or "").strip()
+    if valor and rol != Rol.ANFITRION:
+        errores["evento"] = ["Solo un anfitrión se crea con su quinceaños."]
+    elif valor:
+        return eventos_service.resolver_evento(actor, valor)
+    elif rol == Rol.ANFITRION and rol_actor not in EQUIPO:
+        errores["evento"] = ["Elige el quinceaños del anfitrión."]
+    return None
+
+
 def crear(actor, datos: dict) -> dict:
-    """201 {...USUARIO, invitacion: {enviada, destino}}. administrador solo crea clientes (403 `rol_no_permitido`)."""
+    """
+    201 {...USUARIO, invitacion: {enviada, destino}}. 403 `rol_no_permitido` si no puede dar ese rol (`ASIGNABLES`).
+    `evento` (id): solo para un anfitrión, que queda como el de ese quinceaños; obligatorio si crea un planner. 409
+    `evento_con_anfitrion` si ya tiene uno.
+    """
     rol_actor = _exigir_gestor(actor)
     rol = str(datos.get("rol") or "").strip()
     errores = {}
     if rol not in ROLES:
-        errores["rol"] = ["Elige superadmin, administrador o cliente."]
-    elif rol_actor != Rol.SUPERADMIN and rol != Rol.CLIENTE:
-        raise UsuarioError(403, {"error": "Solo puedes crear usuarios cliente.", "motivo": "rol_no_permitido"})
+        errores["rol"] = [MENSAJE_ROL]
+    elif rol not in ASIGNABLES[rol_actor]:
+        raise UsuarioError(403, {"error": "No puedes crear usuarios con ese rol.", "motivo": "rol_no_permitido"})
+    evento = _evento_para(actor, rol_actor, rol, datos.get("evento"), errores)
     username = str(datos.get("username") or "").strip()
     email = str(datos.get("email") or "").strip()
     nombres = _texto(datos, "nombres", errores)
@@ -258,8 +295,10 @@ def crear(actor, datos: dict) -> dict:
         perfil = perfil_seguridad_de(user)
         perfil.creado_por = actor
         perfil.save(update_fields=["creado_por"])
+        if evento:
+            eventos_service.dar_anfitrion(evento, user, actor)
     invitacion = _enviar_invitacion(user, actor)
-    return {**datos_usuario(user, actor), "invitacion": invitacion}
+    return {**datos_usuario(user, actor, rol_actor), "invitacion": invitacion}
 
 
 def _quedaria_sin_superadmin(user) -> bool:
@@ -272,6 +311,8 @@ def actualizar(actor, usuario_id: int, datos: dict) -> dict:
     user = _objetivo(actor, usuario_id)
     rol_actual = rol_usuario(user)
     es_yo = user.pk == actor.pk
+    if not _puede_editar(rol_actor, user) or ("activo" in datos and rol_actor not in EQUIPO):
+        raise UsuarioError(403, SIN_PERMISO)
 
     rol_nuevo = str(datos["rol"]).strip() if "rol" in datos else rol_actual
     activo = datos["activo"] if "activo" in datos else user.is_active
@@ -281,8 +322,8 @@ def actualizar(actor, usuario_id: int, datos: dict) -> dict:
     email = str(datos["email"]).strip() if "email" in datos else user.email
 
     errores = {}
-    if rol_nuevo not in ROLES:
-        errores["rol"] = ["Elige superadmin, administrador o cliente."]
+    if rol_nuevo not in ROLES and rol_nuevo != rol_actual:
+        errores["rol"] = [MENSAJE_ROL]
     elif rol_nuevo != rol_actual and rol_actor != Rol.SUPERADMIN:
         raise UsuarioError(403, {"error": "No puedes cambiar el rol de un usuario.", "motivo": "rol_no_permitido"})
     if es_yo and (rol_nuevo != rol_actual or not activo or email != user.email):
@@ -302,6 +343,12 @@ def actualizar(actor, usuario_id: int, datos: dict) -> dict:
     rol_cambia = rol_nuevo != rol_actual
     se_desactiva = user.is_active and not activo
     with transaction.atomic():
+        if rol_cambia:
+            # Con el usuario bloqueado: `eventos_service` también lo bloquea antes de darle un quinceaños
+            get_user_model().objects.select_for_update().get(pk=user.pk)
+            if Evento.objects.filter(Q(planner=user) | Q(anfitrion=user)).exists():
+                raise UsuarioError(409, {"error": "Este usuario tiene quinceaños a su cargo: asígnalos a otra persona "
+                                                  "antes de cambiar su rol.", "motivo": "usuario_con_eventos"})
         user.first_name, user.last_name, user.email, user.is_active = nombres, apellidos, email, activo
         campos = ["first_name", "last_name", "email", "is_active"]
         if rol_cambia:
@@ -314,10 +361,44 @@ def actualizar(actor, usuario_id: int, datos: dict) -> dict:
             # Enlaces (invitación o recuperación) y códigos enviados al correo anterior dejan de servir
             RecuperacionPassword.objects.filter(usuario=user, usado__isnull=True).update(usado=timezone.now())
             CodigoDosPasos.objects.filter(usuario=user, usado=False).update(usado=True)
-    return datos_usuario(user, actor)
+    return datos_usuario(user, actor, rol_actor)
 
 
 def cerrar_sesiones(actor, usuario_id: int, sid=None) -> dict:
     """Cierra las sesiones del usuario (si es el propio, todas menos la actual)."""
+    if _exigir_gestor(actor) not in EQUIPO:
+        raise UsuarioError(403, SIN_PERMISO)
     user = _objetivo(actor, usuario_id)
     return {"cerradas": _revocar_sesiones(user, excepto_sid=sid if user.pk == actor.pk else None)}
+
+
+# --------------------------------------------------------------------------- Conversión del rol cliente
+
+@transaction.atomic
+def convertir_clientes(aplicar: bool) -> dict:
+    """
+    Pasa el usuario con el rol anterior `cliente` a anfitrión del quinceaños que ya leía. Solo si no hay nada que
+    elegir: un único cliente y un único quinceaños, sin anfitrión. Si no, no cambia nada (siguen leyendo como hasta
+    ahora) y un superadmin lo resuelve en el panel: rol anfitrión en Usuarios y `anfitrion_id` en el quinceaños.
+    Devuelve `{clientes, eventos, convertido: bool, motivo: str | None}`; repetirla es inocuo.
+    """
+    clientes = list(get_user_model().objects.select_for_update(of=("self",))
+                    .filter(is_superuser=False, perfil_seguridad__rol=Rol.CLIENTE).order_by("pk"))
+    eventos = list(Evento.todos.select_for_update().order_by("pk"))
+    motivo = None
+    if not clientes:
+        motivo = "no hay usuarios cliente"
+    elif len(clientes) > 1:
+        motivo = "hay más de un usuario cliente y un quinceaños tiene un solo anfitrión"
+    elif len(eventos) != 1:
+        motivo = "no hay ningún quinceaños" if not eventos else "hay más de un quinceaños"
+    elif eventos[0].eliminado_en is not None:
+        motivo = "el quinceaños está eliminado"
+    elif eventos[0].anfitrion_id is not None:
+        motivo = "el quinceaños ya tiene un anfitrión"
+    if motivo is None and aplicar:
+        PerfilSeguridad.objects.filter(usuario=clientes[0]).update(rol=Rol.ANFITRION)
+        eventos_service.dar_anfitrion(eventos[0], clientes[0])
+        _revocar_sesiones(clientes[0])  # como todo cambio de rol: el panel lo lee al iniciar sesión
+        logger.info("Usuario %s: de cliente a anfitrión del evento %s", clientes[0].pk, eventos[0].pk)
+    return {"clientes": clientes, "eventos": eventos, "convertido": motivo is None and aplicar, "motivo": motivo}

@@ -3,7 +3,7 @@ Invitación pública con verificación OTP (ver `.agents/skills/cambios-backend/
 
 Flujo:
 1. `obtener_invitacion` + `datos_publicos`: abrir la invitación (solo nombres y contactos enmascarados).
-2. `solicitar_otp`: código de 6 dígitos por WhatsApp o correo (guardado como HMAC, 10 min).
+2. `solicitar_otp`: código de 6 dígitos por correo; WhatsApp, solo de respaldo (guardado como HMAC, 5 min).
 3. `verificar_otp`: devuelve un permiso firmado (30 min) y los datos completos.
 4. `validar_permiso` + `registrar_respuesta_publica`: guarda la respuesta (solo el pase del titular).
 
@@ -16,8 +16,7 @@ import hmac
 import logging
 import math
 import secrets
-from datetime import datetime, time, timedelta
-from time import monotonic
+from datetime import timedelta
 
 from django.conf import settings
 from django.core import signing
@@ -31,10 +30,11 @@ from api.models import (
 )
 from invitations.services import plazo_service, respuestas_service
 from common.services.utilidades import enmascarar_correo, enmascarar_telefono
-from invitations.services.enlaces import enlace_confirmar, enlace_invitacion
+from invitations.services.enlaces import enlace_confirmar, es_su_evento
+from invitations.services.salida import bloqueo_de_salida
 from messaging.services.correo_transporte import enviar_correo_simple
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_confirmacion
-from invitations.services.waba_service import enviar_codigo_otp_waba, enviar_confirmacion_waba, nombre_saludo
+from invitations.services.waba_service import enviar_codigo_otp_waba, nombre_saludo
 
 logger = logging.getLogger(__name__)
 
@@ -55,23 +55,44 @@ def _cfg(nombre: str, defecto):
 # --------------------------------------------------------------------------- Invitación
 
 def vencimiento(invitado: Invitado):
-    """`vence` del invitado o, si está vacío, el fin del día del evento (en su zona horaria)."""
-    if invitado.vence:
-        return invitado.vence
-    evento = invitado.evento
-    if evento and evento.fecha:
-        return datetime.combine(evento.fecha, time.max, tzinfo=plazo_service.zona_de(evento))
-    return None
+    """`vence` del invitado o, si está vacío, el de su evento (`plazo_service.expiracion`)."""
+    return invitado.vence or plazo_service.expiracion(invitado.evento)
+
+
+def _no_existe() -> InvitacionError:
+    return InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
+
+
+def _abierta(invitado: Invitado) -> bool:
+    """Ni cancelada o anulada, ni de un quinceaños eliminado."""
+    return invitado.activa and not (invitado.evento and invitado.evento.eliminado_en)
+
+
+def _bloquear_abierta(invitado: Invitado) -> Invitado:
+    """
+    El invitado con la fila bloqueada, dentro de una transacción. 404 si lo cancelaron o eliminaron (a él o a su evento)
+    después de validar el permiso: no se guarda nada y el permiso no se consume.
+    """
+    invitado = Invitado.objects.select_for_update().filter(pk=invitado.pk).first()
+    if invitado is None or not _abierta(invitado):
+        raise _no_existe()
+    return invitado
+
+
+def comprobar_evento(token: str, uuid_evento) -> None:
+    """404 si el invitado no es del evento que dice la llamada (`enlaces.es_su_evento`)."""
+    invitado = Invitado.objects.select_related("evento").filter(token=token).first()
+    if invitado and not es_su_evento(invitado, uuid_evento):
+        raise _no_existe()
 
 
 def obtener_invitacion(token: str) -> Invitado:
-    """404 si no existe o está anulada; 410 si venció."""
+    """404 si no existe, está anulada o su evento fue eliminado; 410 `invitacion_expirada` si venció."""
     invitado = Invitado.objects.select_related("evento").filter(token=token).first()
-    if not invitado or not invitado.activa:
-        raise InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
-    vence = vencimiento(invitado)
-    if vence and timezone.now() > vence:
-        raise InvitacionError(410, {"error": "La invitación ya venció."})
+    if not invitado or not _abierta(invitado):
+        raise _no_existe()
+    if plazo_service.ya_paso(vencimiento(invitado)):
+        raise InvitacionError(410, {"error": "La invitación ya venció.", "motivo": "invitacion_expirada"})
     return invitado
 
 
@@ -93,12 +114,37 @@ def _asistencia(invitado: Invitado):
     return None
 
 
+def evento_publico(evento) -> dict | None:
+    """
+    Datos del quinceaños para la invitación, con lo vacío como null. Lista cerrada a propósito: se ve sin verificar el código, así que nunca lleva ids, dueños
+    (`planner`, `anfitrion`), estado ni el titular del Yape.
+    """
+    if evento is None:
+        return None
+    return {
+        "nombre_quinceanera": evento.nombre_quinceanera.strip() or None,
+        "fecha": evento.fecha,
+        "hora": str(evento.hora) if evento.hora else None,
+        "zona_horaria": plazo_service.nombre_zona(evento),
+        "lugar_nombre": evento.lugar_nombre or None,
+        "lugar_direccion": evento.lugar_direccion or None,
+        "lugar_maps_url": evento.lugar_maps_url or None,
+        "codigo_vestimenta": evento.codigo_vestimenta or None,
+    }
+
+
+def exigidos_si_asiste(invitado: Invitado, config: ConfiguracionPanel) -> list:
+    """Lo que el "sí" de la invitación pública exige (`RespuestaInvitacionSerializer`)."""
+    return config.datos_faltantes_si_asiste(invitado) + config.contacto_faltante(invitado)
+
+
 def datos_publicos(invitado: Invitado) -> dict:
     """Lo que se muestra antes del OTP: sin documento, contactos completos, edad ni mensaje."""
     asistencia = _asistencia(invitado)
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     return {
         "codigo": invitado.token,
+        "evento": evento_publico(invitado.evento),
         "invitado": {
             "nombres": invitado.nombres or None,
             "ap_paterno": invitado.ap_paterno or None,
@@ -118,13 +164,10 @@ def datos_publicos(invitado: Invitado) -> dict:
         "campos_obligatorios": {c: config.respuesta_obligatorio(c) for c in config.CAMPOS_RESPUESTA},
         # Datos obligatorios que la invitación no tiene: el formulario los pide (puede faltar hasta el nombre)
         "datos_faltantes": config.datos_faltantes(invitado),
-        # Lo que se le exigirá si responde "sí" (igual a datos_faltantes salvo para quien dijo que no)
-        "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
+        # Lo que se le exigirá si responde "sí": aunque antes haya dicho que no, y con el contacto que le falte
+        "datos_faltantes_si_asiste": exigidos_si_asiste(invitado, config),
         # Opcionales vacíos: el formulario los pregunta, sin exigirlos
         "datos_opcionales": config.datos_opcionales(invitado),
-        # COMPATIBILIDAD: ya no hay modos; el formulario siempre pide lo que falta. El frontend anterior solo pide
-        # los datos si ve `true`. Se puede quitar cuando el frontend nuevo esté en producción.
-        "modo_formulario": True,
         **estado_bloqueo(invitado, config),
         # Fecha límite para responder (ISO con el desfase del evento, o null) y si ya pasó: el GET sigue en 200
         **plazo_service.estado_plazo(config, invitado.evento),
@@ -132,7 +175,7 @@ def datos_publicos(invitado: Invitado) -> dict:
         # Confirmó con sus datos (un "sí" con edad, hasta la respuesta vigente incluida): un "si" posterior puede
         # llegar sin formulario y se reutilizan. False sin vigente (p. ej. limpiada en el panel)
         "datos_registrados": respuestas_service.confirmacion_reutilizable(invitado) is not None,
-        "canal_preferido": canal_preferido_publico(invitado),
+        "canal_otp": canal_otp(invitado),
     }
 
 
@@ -144,26 +187,13 @@ def estado_bloqueo(invitado: Invitado, config=None) -> dict:
     `{bloqueada, motivo_bloqueo}` de la invitación pública. Bloqueada = tiene el aviso "Faltan datos" del panel
     (`ConfiguracionPanel.invitacion_bloqueada`): no puede responder ni recibir invitaciones; `/datos/` sigue.
     """
-    bloqueada = (config or configuracion_panel()).invitacion_bloqueada(invitado)
+    bloqueada = (config or configuracion_panel(invitado.evento_id)).invitacion_bloqueada(invitado)
     return {"bloqueada": bloqueada, "motivo_bloqueo": ConfiguracionPanel.MOTIVO_BLOQUEO if bloqueada else None}
 
 
 def error_bloqueo(faltantes: list) -> dict:
-    """Cuerpo del 409 para una invitación bloqueada (respuesta o envío)."""
+    """Cuerpo del 409 para una invitación bloqueada (respuesta del invitado; al invitar cambia el texto)."""
     return {"motivo": ConfiguracionPanel.MOTIVO_BLOQUEO, "error": MENSAJE_BLOQUEO, "datos_faltantes": faltantes}
-
-
-def canal_preferido_publico(invitado: Invitado):
-    """
-    Medio por el que el invitado eligió que le escribamos, para que el frontend no vuelva a preguntarlo:
-    su `canal_preferido` o, si respondió antes de que existiera, el canal con el que verificó su respuesta
-    vigente. `None` sin respuesta vigente. Nunca un medio sin dato: si se borró, el otro (o `None`).
-    """
-    vigente = invitado.respuesta_vigente
-    if not vigente:
-        return None
-    canales = canales_para_invitado(invitado, verificado_por=vigente.verificado_por)
-    return canales[0] if canales else None
 
 
 def respuesta_publica(invitado: Invitado, config=None):
@@ -176,7 +206,7 @@ def respuesta_publica(invitado: Invitado, config=None):
     asistencia = _asistencia(invitado)
     if not asistencia:
         return None
-    config = config or configuracion_panel()
+    config = config or configuracion_panel(invitado.evento_id)
     return {
         "asistencia": asistencia,
         "edad": str(invitado.edad) if invitado.edad is not None else None,
@@ -187,7 +217,7 @@ def respuesta_publica(invitado: Invitado, config=None):
 
 def datos_completos(invitado: Invitado) -> dict:
     # Los campos desactivados en el panel no se muestran (siguen guardados)
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     respuesta = respuesta_publica(invitado, config)
     documento = invitado.documento if config.activo("dni") else ""
     return {
@@ -198,7 +228,7 @@ def datos_completos(invitado: Invitado) -> dict:
             "telefono": telefono_local(contacto_invitado(invitado, Canal.WHATSAPP, config)),
         },
         "datos_faltantes": config.datos_faltantes(invitado),
-        "datos_faltantes_si_asiste": config.datos_faltantes_si_asiste(invitado),
+        "datos_faltantes_si_asiste": exigidos_si_asiste(invitado, config),
         "datos_opcionales": config.datos_opcionales(invitado),
         **estado_bloqueo(invitado, config),  # tras completar en /datos/, la invitación sabe que ya se desbloqueó
         **plazo_service.estado_plazo(config, invitado.evento),
@@ -221,6 +251,9 @@ def _destino(invitado: Invitado, canal: str) -> str:
 
 
 def _enviar_codigo(invitado: Invitado, canal: str, codigo: str) -> dict:
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     if canal == Canal.WHATSAPP:
         return enviar_codigo_otp_waba(invitado, codigo)
     contexto = {
@@ -240,15 +273,81 @@ def _enviar_codigo(invitado: Invitado, canal: str, codigo: str) -> dict:
     )
 
 
-def solicitar_otp(invitado: Invitado, canal: str) -> dict:
+def canal_otp(invitado: Invitado):
+    """Por dónde sale su código si no pide otra cosa: correo; WhatsApp si no tiene correo; None sin contacto."""
+    return next((c for c in (Canal.CORREO, Canal.WHATSAPP) if _destino(invitado, c)), None)
+
+
+def _limite_otp(motivo: str, segundos: float, error: str) -> InvitacionError:
+    return InvitacionError(429, {"motivo": motivo, "reenviar_en": max(1, math.ceil(segundos)), "error": error})
+
+
+def _exigir_respaldo(recientes: list, ahora) -> None:
     """
-    Genera y envía un código nuevo (invalida los anteriores de todos los canales: un solo código vigente).
-    429 `{motivo, reenviar_en, error}`:
-    - `espera_reenvio`: pasaron < OTP_REENVIO_SEGUNDOS desde el último código del MISMO canal (cambiar de
-      canal es inmediato, p. ej. tras un 502 de WhatsApp). Un envío fallido cuenta para su canal.
-    - `limite_envios`: OTP_MAX_ENVIOS_HORA en la última hora, sumando ambos canales (por invitado).
+    WhatsApp es solo el respaldo del correo (cada código por ahí cuesta). `recientes`: los códigos de la última hora, del
+    más nuevo al más viejo. Lanza 409 `requiere_correo` si no pidió antes uno por correo, 429 `limite_whatsapp` tras
+    OTP_MAX_WHATSAPP_HORA y 429 `espera_reenvio` si el del correo aún puede estar llegando.
     """
-    if not _destino(invitado, canal):
+    por_correo = next((r for r in recientes if r.canal == Canal.CORREO), None)
+    if por_correo is None:
+        raise InvitacionError(409, {"motivo": "requiere_correo",
+                                    "error": "Primero pide tu código por correo. Si no te llega, pídelo por WhatsApp."})
+    por_whatsapp = [r for r in recientes if r.canal == Canal.WHATSAPP]
+    maximo = _cfg("OTP_MAX_WHATSAPP_HORA", 2)
+    if len(por_whatsapp) >= maximo:
+        libre = por_whatsapp[maximo - 1].creado + timedelta(hours=1) if maximo else ahora + timedelta(hours=1)
+        raise _limite_otp("limite_whatsapp", (libre - ahora).total_seconds(),
+                          "Ya no puedes pedir más códigos por WhatsApp por ahora. Pídelo por correo.")
+    falta = _cfg("OTP_REENVIO_SEGUNDOS", 30) - (ahora - por_correo.creado).total_seconds()
+    if not por_correo.usado and falta > 0:  # usado: no salió, o ya no sirve
+        raise _limite_otp("espera_reenvio", falta, "Espera unos segundos: tu código puede estar llegando al correo.")
+
+
+def _codigos_recientes(invitado: Invitado, ahora) -> list:
+    return list(CodigoVerificacion.objects.filter(invitado=invitado, creado__gte=ahora - timedelta(hours=1))
+                .order_by("-creado", "-pk"))
+
+
+def _exigir_limites(recientes: list, canal: str, con_respaldo: bool, ahora) -> None:
+    """429 (o 409) si ahora no se puede enviar otro código por ese canal. `con_respaldo`: tiene correo."""
+    maximo = _cfg("OTP_MAX_ENVIOS_HORA", 5)
+    if len(recientes) >= maximo:
+        libre = recientes[maximo - 1].creado + timedelta(hours=1)
+        raise _limite_otp("limite_envios", (libre - ahora).total_seconds(),
+                          "Pediste demasiados códigos. Inténtalo más tarde.")
+    if canal == Canal.WHATSAPP and con_respaldo:
+        _exigir_respaldo(recientes, ahora)
+    ultimo = next((r for r in recientes if r.canal == canal), None)
+    if ultimo:
+        falta = _cfg("OTP_REENVIO_SEGUNDOS", 30) - (ahora - ultimo.creado).total_seconds()
+        if falta > 0:
+            raise _limite_otp("espera_reenvio", falta, "Espera unos segundos para pedir otro código.")
+
+
+def _alternativa(invitado: Invitado, canal: str):
+    """`{canal: "whatsapp", disponible_en: segundos}` tras pedir un código por correo, o None si ya no hay respaldo."""
+    if canal != Canal.CORREO or not _destino(invitado, Canal.WHATSAPP):
+        return None
+    ahora = timezone.now()
+    try:
+        _exigir_limites(_codigos_recientes(invitado, ahora), Canal.WHATSAPP, True, ahora)
+    except InvitacionError as e:
+        if e.data["motivo"] != "espera_reenvio":
+            return None
+        return {"canal": Canal.WHATSAPP, "disponible_en": e.data["reenviar_en"]}
+    return {"canal": Canal.WHATSAPP, "disponible_en": 0}
+
+
+def solicitar_otp(invitado: Invitado, canal: str = None) -> dict:
+    """
+    Genera y envía un código nuevo (invalida los anteriores de todos los canales: un solo código vigente). Sin `canal`,
+    por el de `canal_otp`. WhatsApp, para quien tiene correo, es solo el respaldo (`_exigir_respaldo`).
+    429 `{motivo, reenviar_en, error}`: `espera_reenvio` (OTP_REENVIO_SEGUNDOS desde el último del mismo canal; un envío
+    fallido cuenta), `limite_whatsapp` o `limite_envios` (OTP_MAX_ENVIOS_HORA en la última hora, sumando los dos).
+    502 `envio_fallido` si el proveedor no lo aceptó. `alternativa`: ver `_alternativa`.
+    """
+    canal = canal or canal_otp(invitado)
+    if not canal or not _destino(invitado, canal):
         raise InvitacionError(400, {"error": "La invitación no tiene ese medio de contacto."})
     # Plazo vencido y sin respuesta vigente: el código no le serviría para nada (y cuesta un mensaje). Con
     # respuesta vigente sí: ver su confirmación y completar datos
@@ -256,33 +355,12 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
         exigir_plazo(invitado)
 
     ahora = timezone.now()
-    espera_min = _cfg("OTP_REENVIO_SEGUNDOS", 30)
     validez = _cfg("OTP_VALIDEZ_SEGUNDOS", 300)
-    max_hora = _cfg("OTP_MAX_ENVIOS_HORA", 5)
 
     with transaction.atomic():
         # Bloquea al invitado para que dos solicitudes simultáneas no salten los límites
         Invitado.objects.select_for_update().filter(pk=invitado.pk).first()
-        recientes = list(
-            CodigoVerificacion.objects.filter(invitado=invitado, creado__gte=ahora - timedelta(hours=1))
-            .order_by("-creado")
-        )
-        ultimo_del_canal = next((r for r in recientes if r.canal == canal), None)
-        if ultimo_del_canal:
-            desde_ultimo = (ahora - ultimo_del_canal.creado).total_seconds()
-            if desde_ultimo < espera_min:
-                raise InvitacionError(429, {
-                    "motivo": "espera_reenvio",
-                    "reenviar_en": math.ceil(espera_min - desde_ultimo),
-                    "error": "Espera unos segundos para pedir otro código.",
-                })
-        if len(recientes) >= max_hora:
-            mas_antiguo = recientes[max_hora - 1].creado
-            raise InvitacionError(429, {
-                "motivo": "limite_envios",
-                "reenviar_en": max(1, math.ceil((mas_antiguo + timedelta(hours=1) - ahora).total_seconds())),
-                "error": "Pediste demasiados códigos. Inténtalo más tarde.",
-            })
+        _exigir_limites(_codigos_recientes(invitado, ahora), canal, bool(_destino(invitado, Canal.CORREO)), ahora)
 
         codigo = f"{secrets.randbelow(10 ** 6):06d}"
         CodigoVerificacion.objects.filter(invitado=invitado, usado=False).update(usado=True)
@@ -297,9 +375,14 @@ def solicitar_otp(invitado: Invitado, canal: str) -> dict:
         logger.warning("No se pudo enviar el OTP (invitado %s, %s): %s", invitado.pk, canal, resultado.get("error"))
         registro.usado = True
         registro.save(update_fields=["usado"])
-        raise InvitacionError(502, {"error": "No pudimos enviar el código. Inténtalo con el otro medio."})
+        alternativa = _alternativa(invitado, canal)
+        raise InvitacionError(502, {
+            "motivo": "envio_fallido", "alternativa": alternativa,
+            "error": "No pudimos enviar el código a tu correo. Pídelo por WhatsApp." if alternativa
+            else "No pudimos enviar el código. Inténtalo en unos minutos."})
 
-    return {"reenviar_en": espera_min, "expira_en": validez}
+    return {"reenviar_en": _cfg("OTP_REENVIO_SEGUNDOS", 30), "expira_en": validez, "canal": canal,
+            "alternativa": _alternativa(invitado, canal)}
 
 
 def verificar_otp(invitado: Invitado, canal: str, otp: str) -> dict:
@@ -372,7 +455,7 @@ def _sin_permiso(motivo: str, codigo: str = "") -> InvitacionError:
     # `advertencia` es el texto para mostrarle al invitado; `error` se mantiene por compatibilidad
     data = {"error": MOTIVOS_PERMISO[motivo], "advertencia": MOTIVOS_PERMISO[motivo], "motivo": motivo, "pedir_otp": True}
     invitado = Invitado.objects.filter(token=codigo).first() if codigo else None
-    if invitado and invitado.activa:
+    if invitado and _abierta(invitado):
         data["contacto"] = datos_publicos(invitado)["contacto"]
     return InvitacionError(401, data)
 
@@ -426,7 +509,7 @@ def exigir_plazo(invitado: Invitado) -> None:
     respondió. El panel nunca la llama.
     """
     try:
-        plazo_service.exigir_plazo(configuracion_panel(), invitado.evento)
+        plazo_service.exigir_plazo(configuracion_panel(invitado.evento_id), invitado.evento)
     except plazo_service.PlazoVencido as e:
         raise InvitacionError(410, e.data)
 
@@ -444,7 +527,7 @@ def faltantes_tras_responder(invitado: Invitado, datos: dict) -> list:
             setattr(copia, campo, datos[campo])
     if datos["asistencia"] == Asistencia.SI:
         copia.estado = EstadoInvitado.CONFIRMADO
-    return configuracion_panel().datos_faltantes_panel(copia)
+    return configuracion_panel(invitado.evento_id).datos_faltantes_panel(copia)
 
 
 def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=None, user_agent: str = "",
@@ -454,17 +537,14 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
     invitado desde ella (`respuestas_service.aplicar_respuesta_vigente`). Solo toca el pase 1 (titular); los pases
     2..N y `pases_confirmados` se gestionan desde el panel. 409 si confirma cuando ya estaba confirmado.
     Al guardarse, el permiso (`permiso_id`) queda usado: para otra respuesta hace falta un OTP nuevo.
-    `datos["canal_confirmacion"]` (opcional) elige por dónde sale la confirmación y queda como
-    `invitado.canal_preferido`. Devuelve `(respuesta, confirmacion)`, con
+    Devuelve `(respuesta, confirmacion)`, con
     `confirmacion = {"canal", "enviada"}` o `None` si no se intentó enviar nada.
     """
     ahora = timezone.now()
     asiste = datos["asistencia"] == Asistencia.SI
 
     with transaction.atomic():
-        invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
-        if not invitado.activa:  # la cancelaron desde el panel después de validar el permiso
-            raise InvitacionError(404, {"error": "La invitación no existe o fue anulada."})
+        invitado = _bloquear_abierta(invitado)
         # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
@@ -484,8 +564,9 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
         respuesta = guardar_respuesta(invitado, datos, canal, ip=ip, user_agent=user_agent, permiso_id=permiso_id)
 
     # Ya confirmada la transacción: el resultado del envío va en la respuesta HTTP
-    confirmacion = _notificar(invitado, respuesta, canal)
-    return respuesta, confirmacion
+    confirmacion = confirmar_al_invitado(invitado, respuesta)
+    avisar_al_catering(invitado, respuesta)
+    return respuesta, confirmacion and {"canal": confirmacion["canal"], "enviada": confirmacion["enviada"]}
 
 
 def guardar_respuesta(invitado: Invitado, datos: dict, verificado_por: str, ip=None, user_agent: str = "",
@@ -519,14 +600,12 @@ def guardar_respuesta(invitado: Invitado, datos: dict, verificado_por: str, ip=N
             if datos.get(campo):
                 setattr(invitado, campo, datos[campo])
     # La nueva respuesta pasa a ser la vigente: estado, edad, alergias, mensaje, Tutor (consentimiento,
-    # Ley 29733) y pase 1 se recalculan desde ella (nunca borra acompañantes). `canal_preferido`: el medio
-    # elegido manda; si no eligió, se conserva el anterior
+    # Ley 29733) y pase 1 se recalculan desde ella (nunca borra acompañantes). `canal_preferido` no cambia
     canal_anterior = invitado.canal_preferido
     invitado.respuesta_vigente = respuesta
     respuestas_service.aplicar_respuesta_vigente(invitado, desde_panel=False)
-    canal_preferido = datos.get("canal_confirmacion") or canal_anterior
-    if canal_preferido != invitado.canal_preferido:
-        invitado.canal_preferido = canal_preferido
+    if canal_anterior != invitado.canal_preferido:
+        invitado.canal_preferido = canal_anterior
         invitado.save(update_fields=["canal_preferido", "actualizado_en"])
     return respuesta
 
@@ -555,7 +634,7 @@ def completar_datos(invitado: Invitado, limpios: dict) -> dict:
     Devuelve `{"completados": [campos], **datos_completos}`.
     """
     with transaction.atomic():
-        invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+        invitado = _bloquear_abierta(invitado)
         llenados = _aplicar_datos_faltantes(invitado, limpios)
         if llenados:
             invitado.save()
@@ -565,42 +644,11 @@ def completar_datos(invitado: Invitado, limpios: dict) -> dict:
 AVISO_SIN_PASES_EXTRA ="Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes."
 
 
-def tiene_canal(invitado: Invitado, canal: str) -> bool:
-    """Tiene el dato y el campo está activo en el panel (un canal inactivo no se usa para escribirle)."""
-    return bool(contacto_invitado(invitado, canal))
-
-
-def canales_para_invitado(invitado: Invitado, elegido: str = None, verificado_por: str = None) -> list:
-    """
-    Orden de canales para escribirle al invitado: el elegido para este envío, si no su `canal_preferido`,
-    si no el canal con el que verificó (`verificado_por`, o el de su respuesta vigente). Después, el otro
-    canal como respaldo. Solo incluye canales de los que tiene el dato.
-    """
-    if not verificado_por:
-        vigente = invitado.respuesta_vigente
-        verificado_por = vigente.verificado_por if vigente else None
-    if verificado_por not in Canal.values:
-        verificado_por = None  # "panel" (inscripción manual) no es un medio de contacto
-    primero = elegido or invitado.canal_preferido or verificado_por or Canal.WHATSAPP
-    orden = [primero] + [c for c in (Canal.WHATSAPP, Canal.CORREO) if c != primero]
-    return [c for c in orden if tiene_canal(invitado, c)]
-
-
-def _notificar(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
-    """
-    Confirmación al invitado y aviso de alergias al catering. La confirmación sale por el canal elegido
-    en el formulario (o el preferido / el verificado) y, si falla, por el otro. Devuelve
-    {"canal", "enviada"} con el canal por el que salió (o el último intentado), o None si no hubo canal.
-    """
-    confirmacion = _confirmar_al_invitado(invitado, respuesta, canal)
-    avisar_al_catering(invitado, respuesta)
-    return confirmacion
-
-
 def avisar_al_catering(invitado: Invitado, respuesta: RespuestaInvitado) -> None:
     """Correo al catering con las alergias de un "sí" (si hay y están activas en Ajustes). Nunca lanza."""
     if (respuesta.asistencia == Asistencia.SI and respuesta.alergias and _cfg("CATERING_CORREO", "")
-            and configuracion_panel().respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
+            and not bloqueo_de_salida(invitado)
+            and configuracion_panel(invitado.evento_id).respuesta_activo("alergias")):  # alergias desactivadas: sin aviso
         try:
             # La política de privacidad promete enviar solo nombre + alergias
             enviar_correo_simple(
@@ -618,7 +666,7 @@ SIN_DATO = "—"
 
 def pases_extra(invitado: Invitado) -> int:
     """
-    Acompañantes que se le comunican al invitado en la confirmación (correo y WhatsApp):
+    Acompañantes que se le comunican al invitado en la confirmación:
     `pases_asignados` ya son los pases extra (el panel los registra así; el del titular va aparte).
     """
     return invitado.pases_asignados or 0
@@ -626,11 +674,10 @@ def pases_extra(invitado: Invitado) -> int:
 
 def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     """
-    Datos que el invitado registró, listos para la confirmación por correo (`datos`) y por WhatsApp
-    (parámetros de la plantilla `confirmacion_xv`). Ningún valor queda vacío (Meta no acepta parámetros vacíos).
+    Datos que el invitado registró, listos para la confirmación por correo. Ningún valor queda vacío.
     """
     evento = invitado.evento
-    config = configuracion_panel()
+    config = configuracion_panel(invitado.evento_id)
     quinceanera = (evento.nombre_quinceanera if evento else None) or NOMBRE_QUINCEANERA_DEFECTO
     asiste = respuesta.asistencia == Asistencia.SI
     if asiste:
@@ -664,10 +711,9 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
         "mensaje": respuesta.mensaje or SIN_DATO,
         "tutor": tutor,
         "cierre": cierre,
-        "enlace": enlace_confirmar(invitado.token),  # .../i/<token>/confirmar
+        "enlace": enlace_confirmar(invitado),  # .../i/<token>/confirmar
     }
-    # Alergias / palabras desactivadas en el panel: fuera del correo. La plantilla de WhatsApp de Meta tiene
-    # esas líneas fijas (sin condicionales), así que ahí salen con "—" (SIN_DATO).
+    # Alergias / palabras desactivadas en el panel: fuera del correo
     if not config.respuesta_activo("alergias"):
         resumen["alergias"] = SIN_DATO
     if not config.respuesta_activo("mensaje"):
@@ -688,9 +734,10 @@ def resumen_respuesta(invitado: Invitado, respuesta: RespuestaInvitado) -> dict:
     return resumen
 
 
-def _enviar_por(invitado: Invitado, canal: str, resumen: dict) -> dict:
-    if canal == Canal.WHATSAPP:
-        return enviar_confirmacion_waba(invitado, resumen)
+def _enviar_confirmacion(invitado: Invitado, resumen: dict) -> dict:
+    bloqueo = bloqueo_de_salida(invitado)
+    if bloqueo:
+        return bloqueo
     contenido = construir_contenido_confirmacion(invitado, resumen)
     return enviar_correo_simple(
         invitado.correo, contenido["subject"], contenido["text"], html=contenido["html"],
@@ -698,40 +745,26 @@ def _enviar_por(invitado: Invitado, canal: str, resumen: dict) -> dict:
     )
 
 
-def _confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, canal: str):
-    """Confirmación de la respuesta pública: `{"canal", "enviada"}` o None si no hubo canal."""
-    # Si eligió medio en el formulario ya quedó como `canal_preferido`; si no, el preferido o el del permiso
-    confirmacion = confirmar_al_invitado(invitado, respuesta, canales_para_invitado(invitado, verificado_por=canal))
-    return confirmacion and {"canal": confirmacion["canal"], "enviada": confirmacion["enviada"]}
-
-
 ERROR_CONFIRMACION = "No se pudo enviar la confirmación."
-# gunicorn corta la petición a los 60 s y un intento puede tardar ~30 s (ver `avisos_service`): pasados estos
-# segundos no se empieza otro intento
-SEGUNDOS_PARA_INTENTAR = 25
-
-
-def confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado, canales: list):
+def confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado):
     """
-    Envía la confirmación por el primero de `canales` que la acepte y lo anota en la respuesta (`canal_confirmacion`,
-    `confirmacion_enviada`). Devuelve `{"canal", "enviada", "error"}` (`error` None si salió; si falló, el primer
-    canal y el último error) o None sin canales (no se intentó nada). Nunca lanza. Llamar después del commit.
+    Envía la confirmación por correo y lo anota en la respuesta (`canal_confirmacion`, `confirmacion_enviada`). Devuelve
+    `{"canal", "enviada", "error", "code", "dudoso"}` o None si no tiene correo. `error` es None si salió; `code`, también
+    si falló por algo imprevisto del servidor. `dudoso`: no se sabe si llegó (`correo_transporte._post_mailtrap`). Nunca lanza. Llamar después del commit.
     """
-    if not canales:
+    if not _destino(invitado, Canal.CORREO):
         return None
-    confirmacion = {"canal": canales[0], "enviada": False, "error": ERROR_CONFIRMACION}
-    limite = monotonic() + SEGUNDOS_PARA_INTENTAR
+    confirmacion = {"canal": Canal.CORREO, "enviada": False, "error": ERROR_CONFIRMACION, "code": None,
+                    "dudoso": False}
     try:
-        resumen = resumen_respuesta(invitado, respuesta)
-        for medio in canales:
-            if medio != canales[0] and monotonic() > limite:
-                break
-            resultado = _enviar_por(invitado, medio, resumen)
-            if resultado.get("success"):
-                confirmacion = {"canal": medio, "enviada": True, "error": None}
-                break
+        resultado = _enviar_confirmacion(invitado, resumen_respuesta(invitado, respuesta))
+        if resultado.get("success"):
+            confirmacion.update(enviada=True, error=None)
+        else:
             confirmacion["error"] = str(resultado.get("error") or ERROR_CONFIRMACION)
-            logger.info("Confirmación no enviada al invitado %s (%s): %s", invitado.pk, medio, resultado.get("error"))
+            confirmacion["code"] = resultado.get("code") or None
+            confirmacion["dudoso"] = bool(resultado.get("dudoso"))
+            logger.info("Confirmación no enviada al invitado %s: %s", invitado.pk, resultado.get("error"))
     except Exception:
         logger.exception("Falló la confirmación al invitado %s", invitado.pk)
     respuesta.canal_confirmacion = confirmacion["canal"]

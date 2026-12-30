@@ -4,7 +4,7 @@ Guía del backend de XVals (Prime Code S.A.C.): qué hace, cómo está organizad
 30/11/2026.
 
 > **Estado del documento (08/12/2026).** Están al día con el código: la respuesta de `POST /api/respuestas/`, la
-> inscripción manual, "marcar como confirmado", cancelar / reactivar / avisos, `/api/salud/`, `LOG_LEVEL`,
+> inscripción manual, "Mensajes: correo primero", los eventos, "marcar como confirmado", cancelar / reactivar / avisos, `/api/salud/`, `LOG_LEVEL`,
 > "Operación" y "Documentos relacionados". El resto sigue como estaba el 30/11 y tiene partes viejas: el código ya
 > no vive todo en la app `api` (hay `common`, `messaging`, `security` e `invitations`), el código OTP de WhatsApp
 > sale por la plantilla de Meta y no por Prime Code, el panel tiene roles (superadmin, administrador, cliente),
@@ -16,10 +16,10 @@ Guía del backend de XVals (Prime Code S.A.C.): qué hace, cómo está organizad
 XVals gestiona las invitaciones a los XV años de **Amanda Claribel**:
 
 1. El anfitrión registra a los invitados en el panel (uno por uno o importando un Excel).
-2. Les envía la invitación por **WhatsApp** (Meta Cloud API) o por **correo** (Mailtrap).
+2. Les envía la invitación por **correo** (Mailtrap), o la manda él mismo desde su WhatsApp ("Invitar a mano").
 3. Cada invitado abre su enlace personal `https://www.xvals.net/i/<token>`, verifica un **código de un solo uso
-   (OTP)** por WhatsApp o correo y responde si asistirá.
-4. Recibe una **confirmación** con los datos que registró, por el medio que eligió.
+   (OTP)** que le llega por correo (WhatsApp es el respaldo) y responde si asistirá.
+4. Recibe por correo una **confirmación** con los datos que registró.
 
 ## Tecnología
 
@@ -28,9 +28,8 @@ XVals gestiona las invitaciones a los XV años de **Amanda Claribel**:
 | Django 6 + Django REST Framework | API REST, todo en la app `api`, montada en `/api/` |
 | PostgreSQL en Railway | Base de datos (SQLite solo para tests) |
 | JWT HS256 (`JWT_SECRET`) | Sesiones del panel y clientes de la API |
-| Meta WhatsApp Cloud API | Invitaciones y confirmaciones con plantilla |
-| API de WhatsApp de Prime Code | Código OTP |
-| Mailtrap (HTTP) | Correos: invitación, OTP, confirmación |
+| Mailtrap (HTTP) | Todos los mensajes: invitación, OTP, confirmación, avisos, pedir datos |
+| Meta WhatsApp Cloud API | Solo el código OTP de respaldo (y el chat, apagado) |
 | openpyxl | Exportar e importar participantes en Excel |
 | gunicorn + whitenoise | Servidor y archivos estáticos en Railway |
 
@@ -62,9 +61,11 @@ convierte en respuesta HTTP.
 |---|---|
 | `auth_service.py` | Login del panel (JWT + refresh), clientes de la API |
 | `invitacion_service.py` | Invitación pública: datos enmascarados, OTP, permiso de un solo uso, respuesta, confirmación |
-| `waba_service.py` | WhatsApp: invitación y confirmación por Meta, OTP por Prime Code |
+| `waba_service.py` | WhatsApp por Meta: código de respaldo y chat (apagado) |
+| `invitacion_manual_service.py` | Invitar a mano: mensaje y enlace `wa.me`, y la marca |
 | `mailtrap_service.py` | Correos |
-| `enlaces.py` | Arma todos los enlaces públicos (`https://www.xvals.net/i/<token>`) |
+| `enlaces.py` | Arma todos los enlaces públicos, según el formato de cada quinceaños |
+| `salida.py` | Si se le puede escribir a un invitado: se consulta antes de cada mensaje |
 | `exportacion_service.py` | Excel de participantes |
 | `importacion_service.py` | Importación de participantes desde Excel |
 | `confirmacion_service.py` | Confirmación de asistencia desde el panel |
@@ -72,14 +73,16 @@ convierte en respuesta HTTP.
 ## Modelo de datos
 
 ```
-Evento ─┬─< Invitado ─┬─< Pase              (pase 1 = titular)
+Evento ─┬── ConfiguracionPanel (1 a 1)     campos y fecha límite de ese evento
+        ├─< Invitado ─┬─< Pase              (pase 1 = titular)
         │             ├── Tutor (1 a 1)     consentimiento Ley 29733 y tutor del menor de 14
         │             ├─< RespuestaInvitado historial de respuestas desde la invitación
         │             ├─< CodigoVerificacion  OTP (guardado como HMAC)
         │             ├─< Envio             cada intento de envío por canal
+        │             ├─< InvitacionManual  marca de que se le invitó a mano desde WhatsApp
         │             └─< MensajeChat
         └─< Mesa ─< Invitado                (`Invitado.mesa`, opcional: una sola mesa por invitado)
-LoteEnvio ─< Envio
+Evento ─< LoteEnvio ─< Envio
 ConfiguracionWABA, ConfiguracionCorreo     filas únicas editadas desde el panel
 SesionPanel, ClienteApi                    autenticación
 ```
@@ -92,7 +95,7 @@ Campos de `Invitado` que conviene conocer:
 | `nombres`, `ap_paterno`, `ap_materno` | Nombre separado; `nombre_completo` es una propiedad |
 | `tipo_doc` + `documento` | Documento; `dni` es una propiedad |
 | `estado` | `pendiente`, `confirmado`, `rechazado`, `cancelado` |
-| `canal_preferido` | Medio que eligió el invitado (`whatsapp` / `correo`); la última elección manda |
+| `canal_preferido` | Canal por el que salió la última confirmación. Informativo: no decide ningún envío |
 | `activa` | `False` = enlace de la invitación anulado (responde 404) |
 | `registro_activo` | `False` = eliminado desde el panel (borrado lógico, ver abajo) |
 | `origen` | `manual` o `importacion` |
@@ -103,7 +106,8 @@ Campos de `Invitado` que conviene conocer:
 Eliminar un participante (uno o varios) solo pone `registro_activo = False` y guarda `eliminado_en`. El manager por
 defecto `Invitado.objects` **oculta los eliminados** en todo el sistema: lista del panel, exportación, envíos,
 estadísticas y la invitación pública (404). Para verlos se usa `Invitado.todos`. El historial (envíos, respuestas)
-se conserva. Un invitado eliminado deja su mesa (su asiento queda libre).
+se conserva. Un invitado eliminado deja su mesa (su asiento queda libre). También guarda quién lo eliminó y el número de la
+mesa que tenía. El equipo puede verlos y restaurarlos: ver "Invitados eliminados".
 
 ## Autenticación
 
@@ -126,8 +130,9 @@ navegador es público.
 
 | Método y ruta | Qué hace |
 |---|---|
-| `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_preferido`, `fecha_limite_respuesta` y `respuestas_cerradas`. 404 si no existe, está anulada o eliminada; 410 si venció. Pasada la fecha límite sigue en 200 (ver "Fecha límite para responder la invitación") |
-| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos por `canal` (5 min). Espera de 30 s **por canal** (cambiar de canal, p. ej. tras un 502 de WhatsApp, es inmediato) y tope de 5 por hora **por invitado, sumando ambos canales**. 429 `{motivo, reenviar_en, error}` con `motivo` `espera_reenvio` (solo ese canal) o `limite_envios` (los dos). Un código nuevo anula el anterior de cualquier canal. 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
+| `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_otp`, `fecha_limite_respuesta` y `respuestas_cerradas`. 404 si no existe, está anulada o eliminada; 410 si venció. Pasada la fecha límite sigue en 200 (ver "Fecha límite para responder la invitación") |
+| ↳ clave `evento` (29/12/2026) | `{nombre_quinceanera, fecha, hora, zona_horaria, lugar_nombre, lugar_direccion, lugar_maps_url, codigo_vestimenta}` del quinceaños del invitado. `fecha` es `YYYY-MM-DD` y `hora`, `HH:MM:SS` en la zona del evento. Lo que no esté registrado va en null. No viene en los 404 ni en el 410 |
+| `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos (5 min) por correo; WhatsApp solo de respaldo. Reglas y errores en "Pedir el código". 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
 | `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
 | `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). 410 `plazo_vencido` pasada la fecha límite. |
@@ -142,52 +147,96 @@ abrir enlace → GET invitacion → POST otp → POST otp/verificar → (permiso
   `401 {motivo, advertencia, pedir_otp: true}` y hay que pedir otro código.
 - **"Sí" sin formulario:** si el invitado ya confirmó antes con sus datos, un `"si"` sin edad ni consentimiento
   reutiliza esa confirmación. Si no hay ninguna, responde 400.
-- **Canal de la confirmación:** `canal_confirmacion` del cuerpo → `canal_preferido` → canal del código. Si falla,
-  se intenta el otro medio.
+- **El contacto que falta:** si al invitado le falta el correo o el celular, `datos_faltantes_si_asiste` lo incluye
+  (`correo`, `telefono`) y el "sí" con formulario lo exige: 400 `errores.correo` / `errores.telefono`, sin gastar el
+  permiso. El "no", el "sí" sin formulario y `/datos/` lo aceptan sin exigirlo. El contacto ya registrado nunca se
+  cambia desde aquí. Siempre hace falta el permiso del código: con solo el enlace no se puede poner un correo.
 
-#### Confirmación al invitado: qué significa `confirmacion` (cambio del 08/12/2026, afecta a `xvals-frontend`)
+#### Pedir el código (29/12/2026)
 
-`POST /api/respuestas/` responde 201 con la respuesta ya guardada y envía la confirmación después, en la misma
-petición. La clave `confirmacion` dice qué pasó con ese envío:
+`POST /api/invitacion/<token>/otp/` con `{"canal"?: "correo" | "whatsapp"}`. Sin `canal` usa el de `canal_otp` del GET:
+`correo`; `whatsapp` si no tiene correo; `null` si no tiene ninguno.
+
+WhatsApp es solo el respaldo, porque cada código cuesta. Para quien tiene correo se habilita después de haberlo pedido por
+correo. Quien no tiene correo lo pide por WhatsApp directamente, sin el tope de 2.
+
+200: `{"reenviar_en": 30, "expira_en": 300, "canal": "correo", "alternativa": {"canal": "whatsapp", "disponible_en": 30} | null}`.
+`alternativa` dice si se puede ofrecer WhatsApp y en cuántos segundos; `null`: no ofrecerlo.
+
+| Status | `motivo` | Cuándo |
+|---|---|---|
+| 400 | (ninguno) | La invitación no tiene ese medio, o `canal` no existe |
+| 409 | `requiere_correo` | Pidió WhatsApp sin haber pedido por correo en la última hora |
+| 429 | `espera_reenvio` | Menos de 30 s desde el último de ese canal, o desde el del correo si pide WhatsApp |
+| 429 | `limite_whatsapp` | Más de `OTP_MAX_WHATSAPP_HORA` (2) por WhatsApp en una hora; el correo sigue |
+| 429 | `limite_envios` | Más de 5 en una hora, sumando los dos canales |
+| 502 | `envio_fallido` | El proveedor no lo aceptó. Trae `alternativa`; si falló el correo, WhatsApp está disponible ya |
+
+Los 429 traen `reenviar_en` (segundos). Un código nuevo anula el anterior, sea del canal que sea: `otp/verificar/` lleva
+`{canal, otp}` con el `canal` del último pedido.
+
+#### Confirmación al invitado: qué significa `confirmacion`
+
+`POST /api/respuestas/` guarda la respuesta y después, en la misma petición, envía la confirmación **por correo**. No hay
+otro canal ni se puede elegir (`canal_confirmacion` se ignora).
 
 | Valor | Significa |
 |---|---|
-| `{"canal": "whatsapp", "enviada": true}` | Salió por ese canal (puede ser el segundo que se intentó) |
-| `{"canal": "whatsapp", "enviada": false}` | Se intentó y no salió. `canal` es el primero que se intentó |
-| `null` | No se intentó: el invitado no tiene dato de ningún canal |
+| `{"canal": "correo", "enviada": true}` | Salió |
+| `{"canal": "correo", "enviada": false}` | Se intentó y no salió |
+| `null` | No se intentó: no tiene correo |
 
-Dos cosas cambiaron respecto a lo desplegado antes:
+La respuesta del invitado **nunca** se pierde ni se revierte por un fallo de envío: el 201 llega igual.
 
-1. **Un envío que falla con una excepción ya no devuelve `null`**: devuelve `{canal, enviada: false}`, igual que un
-   envío rechazado por el proveedor. Antes `null` mezclaba "no se intentó" con "falló de forma inesperada". Si el
-   frontend trataba `confirmacion == null` como "no pudimos enviarte la confirmación", ahora debe mirar
-   `enviada === false`; `null` queda solo para "no hay a dónde enviarla".
-2. **El segundo canal no se intenta si el primero tardó más de 25 s.** gunicorn corta la petición a los 60 s y un
-   intento puede tardar unos 30 s; un segundo intento podía dejar al invitado sin respuesta del servidor aunque su
-   asistencia ya estaba guardada. En ese caso la respuesta es `{canal: <el primero>, enviada: false}`.
+#### Qué se rompe para la landing antigua (29/12/2026)
 
-La respuesta del invitado **nunca** se pierde ni se revierte por un fallo de envío: el 201 llega igual. Las claves
-y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta pública no hay clave `error`.
+El sitio que atiende hoy `/i/<token>` no es compatible con este backend. **No desplegarlo en producción antes de adaptar
+el sitio:** quien pida su código por WhatsApp no podría entrar.
+
+1. **Pedir el código por WhatsApp de entrada** → 409 `requiere_correo`. Hay que pedirlo sin `canal` (o con `canal_otp`) y
+   ofrecer WhatsApp solo cuando `alternativa` lo diga.
+2. **El GET ya no trae `canal_preferido`**: usar `canal_otp`.
+3. **El GET ya no trae `modo_formulario`**: el formulario pide siempre lo que digan `datos_faltantes_si_asiste` y
+   `datos_opcionales`. Un sitio que solo los muestre con `modo_formulario: true` dejaría de pedirlos y el "sí" daría 400.
+4. **`datos_faltantes_si_asiste` puede traer `correo` y `telefono`**, y el "sí" los exige (`errores.correo`,
+   `errores.telefono`): hacen falta esos dos campos en el formulario.
+5. **No se elige el medio de la confirmación**: quitar esa pregunta; `confirmacion.canal` es siempre `correo`.
+6. **Errores nuevos al pedir el código**: 409 `requiere_correo`, 429 `limite_whatsapp` y `motivo` + `alternativa` en el 502.
+7. **Quinceaños con enlace `uuid`**: su ruta es `/<uuid>/i/<token>` y todas las llamadas a `/api/invitacion/…` llevan
+   `?evento=<uuid>` (ver "Enlaces de la invitación").
+
+No cambian: la verificación del código, el permiso de un solo uso y sus 401, `/permiso/`, `/datos/`, el cuerpo de
+`/respuestas/` en lo demás, los 404, los 410 ni el 409 por datos incompletos.
 
 ### Panel
 
 | Método y ruta | Qué hace |
 |---|---|
+| `GET/POST /api/eventos/` | Quinceaños que ve quien llama, y alta de uno (ver "Eventos") |
+| `GET/PATCH/DELETE /api/eventos/<id>/` | Detalle, edición y eliminación (lógica) de un quinceaños |
+| `POST /api/eventos/<id>/desvincular/` | Separa al planner y al anfitrión eligiendo quién lo conserva (ver "Roles") |
+| `POST /api/eventos/<id>/solicitar-desvinculacion/`, `/rechazar-desvinculacion/`, `/reportar-desvinculacion/` | El anfitrión pide separarse de su planner (ver "Solicitud de desvinculación") |
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
-| `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"?, "canal"? }`; con `avisar` les avisa que su invitación se canceló |
+| `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"? }`; con `avisar` les avisa que su invitación se canceló |
+| `GET /api/invitados/eliminados/`, `POST /api/invitados/restaurar/` | Ver y restaurar eliminados; solo superadmin y administrador (ver "Invitados eliminados") |
 | `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: mesa, estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado. Si sale PASES EXTRA, trae además la hoja "Balance" (ver "Exportación a Excel") |
 | `GET /api/invitados/exportar/columnas/` | Columnas que quien llama puede elegir al exportar (ver "Exportación a Excel") |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
-| `POST /api/invitados/<id>/enviar-waba/` y `/enviar-correo/` | Invitación a un invitado |
-| `POST /api/invitados/enviar-masivo-waba/` y `/enviar-masivo-correo/` | Envío masivo |
+| `POST /api/invitados/<id>/enviar-correo/` | Invitación por correo a un invitado (409 `sin_correo` si no tiene) |
+| `POST /api/invitados/enviar-masivo-correo/` | Envío masivo por correo, por tandas (ver "Envíos a varios, por tandas") |
+| `POST /api/invitados/pedir-datos/` | Pide por correo los datos que faltan, por tandas |
+| `GET /api/envios/lotes/`, `POST /api/envios/lotes/<id>/continuar/` | Envíos a medias y su siguiente tanda |
+| `GET/POST /api/invitados/<id>/invitacion-manual/` | Invitar a mano desde el WhatsApp de quien opera el panel (ver "Mensajes: correo primero") |
+| `POST /api/invitados/<id>/enviar-waba/` y `/enviar-masivo-waba/` | Retiradas: 410 `canal_retirado` |
 | `GET /api/envios/` | Historial de envíos |
-| `GET/POST /api/invitados/<id>/mensajes/` | Chat de WhatsApp con el invitado |
-| `GET/POST /api/invitados/token/<token>/` | Confirmación desde el panel (409 `sin_inscripcion` si no tiene inscripción) |
+| `GET/POST /api/invitados/<id>/mensajes/` | Chat de WhatsApp con el invitado. Apagado: 409 `chat_desactivado` |
+| `GET/POST /api/invitados/token/<token>/` | Retirada: 410 `ruta_retirada` |
 | `GET /api/invitados/<id>/inscripcion/` | Lo que debe pedir el formulario de inscripción manual |
+| `PUT /api/invitados/<id>/acompanantes/` | Reemplaza la lista de acompañantes de un invitado (ver "Acompañantes") |
 | `POST /api/invitados/<id>/inscribir/` | Inscripción manual: el anfitrión registra el "sí" por el invitado, sin código |
 | `POST /api/invitados/<id>/cancelar/` y `/reactivar/` | Cancela la invitación (cierra su enlace) o la abre otra vez |
-| `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales |
+| `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales, por tandas |
 | `GET/POST /api/mesas/` | Mesas del evento con su ocupación, y alta de una mesa (ver "Mesas") |
 | `GET/PATCH/DELETE /api/mesas/<id>/` | Detalle, edición y eliminación de una mesa (sus invitados quedan sin mesa) |
 | `POST /api/mesas/asignar/` | Sienta a varios invitados en una mesa, los mueve o les quita la mesa |
@@ -200,15 +249,15 @@ y sus tipos no cambian (`canal` texto, `enviada` booleano); en esta respuesta p�
 | `GET /api/salud/` | Healthcheck público: 503 si la base no responde o faltan migraciones (ver "Salud") |
 
 **Datos del evento en `/api/configuracion/`** (09/12/2026). La respuesta de `GET` (y la de `PATCH`/`POST`) trae
-dos claves de solo lectura, tomadas del `Evento` (hay uno solo, `Evento.objects.first()`); si se envían, se
-ignoran. Las lee quien puede leer el endpoint: superadmin, administrador, el rol cliente y un `ClienteApi` con
+claves de solo lectura, tomadas del evento de la petición (`?evento=<id>`, ver "Eventos"); si se envían, se
+ignoran. Sin ningún evento visible responde 404 `sin_evento`. Las lee quien puede leer el endpoint: superadmin, administrador, el rol cliente y un `ClienteApi` con
 `acceso=panel`.
 
 | Clave | Tipo | Valor |
 |---|---|---|
-| `nombre_quinceanera` | string, nunca null ni vacío | `Evento.nombre_quinceanera` tal como está guardado (nombre completo, p. ej. "Amanda Claribel"; no hay campo corto). Sin evento o con el nombre en blanco: "Amanda Claribel" (`NOMBRE_QUINCEANERA_DEFECTO`, el respaldo de los correos) |
-| `fecha_evento` | string `YYYY-MM-DD` o null | `Evento.fecha` (la misma columna que `evento.fecha` en `/api/invitados/token/<token>/`). null sin evento o sin fecha; no hay fecha de respaldo |
-| `zona_horaria` | string (IANA) | `Evento.zona_horaria` (p. ej. "America/Lima"; sin evento o inválida, "America/Lima"). Es la zona en la que van `fecha_limite_respuesta` y la hora del texto del 410 |
+| `nombre_quinceanera` | string, nunca null ni vacío | `Evento.nombre_quinceanera` tal como está guardado (nombre completo, p. ej. "Amanda Claribel"; no hay campo corto). Con el nombre en blanco: "la quinceañera" (`NOMBRE_QUINCEANERA_DEFECTO`, el respaldo de los correos) |
+| `fecha_evento` | string `YYYY-MM-DD` o null | `Evento.fecha` (la misma que `evento.fecha` en la invitación pública). null sin fecha; no hay fecha de respaldo |
+| `zona_horaria` | string (IANA) | `Evento.zona_horaria` (p. ej. "America/Lima"; inválida, "America/Lima"). Es la zona en la que van `fecha_limite_respuesta` y la hora del texto del 410 |
 
 ### Fecha límite para responder la invitación (11/12/2026)
 
@@ -234,9 +283,8 @@ antes. Permisos: los de siempre (escriben superadmin, administrador y `ClienteAp
 
 **B) Invitación pública.** `GET /api/invitacion/<token>/` y `datos_completos` (`otp/verificar/`, `…/datos/`) traen
 `fecha_limite_respuesta` (mismo formato, o `null`) y `respuestas_cerradas` (bool: hay fecha y ya pasó, con la hora
-del servidor). El GET sigue respondiendo 200 después de la fecha, para todos. El 410 de antes no cambia: `vence` del
-invitado o el fin del día del evento cierran el enlace entero (`{"error": "La invitación ya venció."}`, sin
-`motivo`).
+del servidor). El GET sigue respondiendo 200 después de la fecha, para todos. Es distinto del 410 `invitacion_expirada`,
+que cierra el enlace entero pasado el evento (ver "Eventos").
 
 **C) `POST /api/respuestas/` con la fecha vencida** → 410, sea cual sea la respuesta ("sí" con formulario, "sí"
 reutilizado, "no") o el estado del invitado. No guarda nada, no consume el permiso y no envía confirmación:
@@ -258,7 +306,7 @@ no el 409.
 respondió o el panel la limpió) → el mismo 410, sin crear ni enviar código. Con respuesta vigente funciona como
 siempre (ver su confirmación, completar datos). `otp/verificar/`, `permiso/` y `…/datos/` no cambian.
 
-**E) El panel no se cierra.** Inscripción manual, `PATCH` de estado, confirmación por token, limpiar / revertir /
+**E) El panel no se cierra.** Inscripción manual, `PATCH` de estado, limpiar / revertir /
 restaurar respuesta, `simular-respuesta`, cancelar / reactivar y todos los envíos funcionan igual después de la
 fecha.
 
@@ -285,7 +333,7 @@ cliente de la API con acceso `invitacion` reciben 403; sin Bearer, 401. Vale par
 }
 ```
 
-Son las mismas listas que usa la invitación pública, calculadas con lo que hoy diga Ajustes: `campos` (qué campos
+Son las mismas listas que usa la invitación pública (salvo `correo` y `telefono`, que aquí nunca aparecen), calculadas con lo que hoy diga Ajustes: `campos` (qué campos
 están activos), `campos_obligatorios` (alergias y mensaje), `datos_faltantes_si_asiste` (vacíos y obligatorios: el
 formulario debe pedirlos) y `datos_opcionales` (vacíos y no obligatorios: se ofrecen). `puede_inscribir` es `false`
 si la invitación está cancelada o si ya está inscrito.
@@ -302,8 +350,7 @@ si la invitación está cancelada o si ya está inscrito.
   "dni": "45678912",
   "alergias": "Mariscos",
   "mensaje": "¡Felices XV!",
-  "avisar": true,
-  "canal": "auto"
+  "avisar": true
 }
 ```
 
@@ -316,7 +363,7 @@ si la invitación está cancelada o si ya está inscrito.
 | `dni` | Obligatorio u opcional según Ajustes. Solo se guarda si el invitado no tiene documento |
 | `alergias` (120), `mensaje` (150) | Según Ajustes: desactivado se ignora; activo y obligatorio se exige |
 | `avisar` | Opcional. Con `true` se envía al invitado la confirmación con sus datos |
-| `canal` | Opcional: `auto` (por defecto), `correo` o `whatsapp`. Solo cuenta con `avisar` |
+| `canal` | Opcional: `auto` o `correo`, sin diferencia: la confirmación sale por correo |
 | `correo`, `telefono`, `tutor_*` | Se aceptan y se ignoran |
 
 Siempre es un "sí" con formulario: nunca reutiliza una confirmación anterior, aunque exista.
@@ -326,16 +373,15 @@ su pase de titular; los pases de acompañantes no se tocan. `confirmacion`:
 
 | Valor | Significa |
 |---|---|
-| `null` | No se intentó enviar: no se pidió `avisar`, el invitado no tiene dato del canal pedido, o su invitación está anulada (el enlace no abriría) |
-| `{"canal": "whatsapp", "enviada": true, "error": null}` | Salió por ese canal |
-| `{"canal": "whatsapp", "enviada": false, "error": "Buzón lleno"}` | Se intentó y no salió: `canal` es el primero intentado y `error` el último motivo |
+| `null` | No se intentó enviar: no se pidió `avisar`, el invitado no tiene correo, o su invitación está anulada (el enlace no abriría) |
+| `{"canal": "correo", "enviada": true, "error": null, "code": null}` | Salió |
+| `{"canal": "correo", "enviada": false, "error": "Buzón lleno", "code": "422"}` | Se intentó y no salió. `code`: ver "Por qué no salió un correo" |
 
-Un fallo de envío no revierte la inscripción: sigue siendo 200. Con `canal: "auto"` se intenta el medio preferido
-del invitado (o WhatsApp si no tiene) y después el otro; un canal elegido va solo. Pasados 25 s no se empieza un
-segundo intento.
+Un fallo de envío no revierte la inscripción: sigue siendo 200.
 
 **400** `{"error": "Revisa los datos del formulario.", "errores": {"<campo>": ["…"]}}`. Las claves de `errores`
-son los campos del formulario, y también `canal` si su valor no es válido. Nada se guarda.
+son los campos del formulario, y también `canal` si no es `auto` ni `correo` (con `motivo`, ver "Mensajes: correo
+primero"). Nada se guarda.
 
 **409** `{"motivo", "error"}`:
 
@@ -362,6 +408,40 @@ consentimiento. Además se anulan los códigos OTP y permisos pendientes del inv
 **Correo al catering.** Si hay alergias y `CATERING_CORREO` está definido, el aviso al catering sale siempre, con
 o sin `avisar`: no es un mensaje al invitado.
 
+### Acompañantes
+
+`PUT /api/invitados/<id>/acompanantes/` con `{"acompanantes": [{"id"?, "nombres"?, "apellidos"?, "dni"?,
+"fecha_nacimiento"?}]}`. La lista es la que queda; todos los datos son opcionales. Responde 200 con el invitado, como en
+el detalle. Puede quien tiene `permisos.gestionar_invitados`, también el anfitrión.
+
+- Con `id` (el de cada elemento de `pases`) se edita; sin él se crea; quien existe y no viene se quita. `[]` los quita a
+  todos. `numero` no identifica a nadie: al quitar a alguien no se renumera a los demás, pero ese número se reutiliza.
+- Un campo ausente no cambia. `dni` y `fecha_nacimiento` se borran con `""` o null; `nombres` y `apellidos`, solo con `""`.
+- Una fila sin datos es válida: un pase extra sin nombre. Si después la puerta corrige a menos sus ingresos, ese pase
+  puede desaparecer (ver "Asistencia").
+- El tope es `pases_asignados`, sea cual sea el estado. Bajar los pases del invitado no borra acompañantes: con sobrantes
+  se puede editar y quitar, no añadir.
+- No cambia `pases_asignados`, `pases_confirmados`, el estado, la respuesta ni el consentimiento. Limpiar la respuesta o
+  volver a un "no" desde el historial sigue borrando a los acompañantes que no ingresaron.
+- Si dos personas editan a la vez, queda lo que guardó la última.
+
+En `pases`, `nombres` y `apellidos` salen null en el titular (los suyos están en el invitado) y en los acompañantes
+registrados antes del 30/12/2026, que solo tienen `nombre_completo`. Reenviar esos null no cambia nada; para separar el
+nombre hay que enviar los dos.
+
+`dni`: 8 dígitos; con el DNI inactivo en Ajustes sale null y lo que llegue se ignora. Repetirlo no es un error.
+`fecha_nacimiento`: `AAAA-MM-DD`, no futura; al cambiarla se recalcula `edad`.
+
+| Error | Cuándo |
+|---|---|
+| 400 `{error, errores: {acompanantes: [{}, {"dni": ["…"]}]}}` | Datos no válidos: un objeto por fila enviada, en su orden (`{}` = sin error). Sin `errores` si no llegó una lista |
+| 409 `cancelado` | La invitación está cancelada |
+| 409 `acompanante_no_encontrado` | Un `id` ya no existe o no es de este invitado: hay que volver a cargarlo |
+| 409 `ingreso_registrado` | Falta en la lista alguien que ya ingresó. Sus datos sí se corrigen |
+| 409 `excede_pases` | Más acompañantes que pases extra; trae `pases_asignados` |
+
+La puerta registra cuántos pases extra entran, no quiénes: `ingreso_en` cae en los primeros libres.
+
 ### "Marcar como confirmado" exige la inscripción
 
 Pasar a `estado = "confirmado"` a un invitado que **no está confirmado** y no tiene inscripción responde:
@@ -371,10 +451,9 @@ Pasar a `estado = "confirmado"` a un invitado que **no está confirmado** y no t
  "error": "Este invitado aún no tiene su inscripción: regístrala con «Inscribir» antes de marcarlo como confirmado."}
 ```
 
-con estado **409**, y no guarda nada de lo enviado en esa petición. Aplica en tres sitios:
+con estado **409**, y no guarda nada de lo enviado en esa petición. Aplica en dos sitios:
 
 - `PATCH /api/invitados/<id>/` con `estado: "confirmado"`;
-- `POST /api/invitados/token/<token>/` (confirmación desde el panel);
 - `POST /api/invitados/` creando un invitado ya confirmado (no se crea).
 
 "Tiene inscripción" significa que en su historial hay un "sí" con edad que todavía cuenta (del invitado o del
@@ -419,7 +498,7 @@ directo en el invitado y se perdía en la siguiente acción sobre el historial.
 
 ### Cancelar, reactivar y avisos al invitado
 
-**`POST /api/invitados/<id>/cancelar/ {avisar?, canal?}`** → 200 `{"invitado": {…}, "aviso": … | null}`. Pone
+**`POST /api/invitados/<id>/cancelar/ {avisar?}`** → 200 `{"invitado": {…}, "aviso": … | null}`. Pone
 `estado = "cancelado"` y cierra el enlace (la invitación pública responde 404). Conserva respuestas, pases y
 acompañantes, y anula los códigos y permisos pendientes. 409 `ya_cancelado` o `ingreso_registrado` (ya entró a la
 fiesta).
@@ -430,24 +509,24 @@ antes de cancelar. No toca los pases. 409 `no_cancelado`.
 Mientras está cancelado:
 
 - un `PATCH` ignora `estado` y `activa` (solo `reactivar` lo trae de vuelta);
-- la confirmación por token, la inscripción manual y las acciones del historial responden 409 `cancelado`;
+- la inscripción manual y las acciones del historial responden 409 `cancelado`;
 - los envíos individuales responden 409 `{motivo: "cancelado"}`; los masivos, "pedir datos" y "avisar datos" lo
   dejan fuera (con `invitado_ids` se cuenta en `omitidos_cancelados`);
 - una respuesta pública que llega con un permiso ya validado recibe 404.
 
 **Avisos.** `avisar: true` al cancelar o al eliminar varios (`POST /api/invitados/eliminar/`) envía "tu invitación
-fue cancelada"; `POST /api/invitados/avisar-datos/ {invitado_ids, canal?}` envía a cada uno sus datos actuales.
-`canal`: `auto` (el preferido del invitado o WhatsApp, y después el otro), `correo` o `whatsapp` (solo ese). 400
-`{canal}` o `{invitado_ids}` si el valor no es válido. El resultado tiene siempre estas claves:
+fue cancelada"; `POST /api/invitados/avisar-datos/ {invitado_ids}` envía a cada uno sus datos actuales.
+Salen solo por correo; quien no tiene cuenta en `omitidos_sin_contacto`. 400 `{error, invitado_ids}` si no es válido. El resultado
+tiene siempre estas claves (a varios, además las de "Envíos a varios, por tandas"):
 
 ```json
 {"total_procesados": 1, "enviados_exitosos": 1, "fallidos": 0, "omitidos_sin_contacto": 0,
- "omitidos_sin_invitacion": 0, "omitidos_cancelados": 0, "canal": "auto", "detalles": [ … ]}
+ "omitidos_sin_invitacion": 0, "omitidos_cancelados": 0, "canal": "correo", "detalles": [ … ]}
 ```
 
 - Salen después de guardar: un envío que falla cuenta en `fallidos` y no revierte la cancelación.
 - No crean filas de envío (`Envio`).
-- El aviso de cancelación solo va a quien recibió la invitación o respondió (el resto: `omitidos_sin_invitacion`),
+- El aviso de cancelación solo va a quien recibió la invitación (por correo o a mano) o respondió (el resto: `omitidos_sin_invitacion`),
   nunca dos veces al mismo, y no lleva enlace.
 - El aviso de datos enlaza a `/confirmar`, o a `/datos` si la invitación está bloqueada por datos incompletos; el
   documento va enmascarado.
@@ -459,6 +538,279 @@ no asistirá; solo un invitado **confirmado** puede tener el aviso. Al reactivar
 invitación anulada (`activa = false`) con otro estado conserva su aviso. En `/api/status/` y en los totales del
 chat, `total_invitados` no cuenta a los cancelados; la lista `/api/invitados/` y la exportación sin filtro sí los
 incluyen.
+
+### Eventos (29/12/2026)
+
+Cada invitado, mesa, envío y configuración pertenece a un quinceaños (`Evento`). Reglas en
+`invitations/services/eventos_service.py`; migraciones `0034_eventos_con_dueno` y `0035_datos_por_evento`.
+
+**Qué evento usa cada petición del panel.** Todas aceptan `?evento=<id>`, también los `POST` (va en la URL, no en el
+cuerpo):
+
+| Caso | Respuesta |
+|---|---|
+| Con `?evento=<id>` visible | Trabaja con ese evento |
+| Sin el parámetro y con un solo evento visible | Usa ese |
+| Sin el parámetro y con varios visibles | 400 `evento_requerido` |
+| Id inexistente, mal escrito o de un evento ajeno | 404 `evento_no_encontrado` |
+| Quien llama no ve ningún evento | 404 `sin_evento` (`/api/status/` responde 200 con las estadísticas en cero) |
+
+En las rutas con el id de un recurso (`/invitados/<id>/…`, `/envios/lotes/<id>/…`, `/mesas/<id>/`) el parámetro
+es opcional: sin él se busca entre todos los eventos visibles; con él, un recurso de otro evento es 404. En las
+acciones con listas (`ids`, `invitado_ids`) los ids de otro evento se ignoran, salvo al sentar en una mesa: 400
+`invitados_no_encontrados`. La importación busca repetidos solo dentro del evento.
+
+**Quién ve qué** (`eventos_visibles`): superadmin, administrador y un `ClienteApi` con acceso `panel`, todos; planner, los
+que organiza; anfitrión, el suyo. El rol anterior `cliente` ve el más antiguo mientras no tenga dueño. Qué puede hacer
+cada uno: ver "Roles".
+
+**`GET /api/eventos/`** → 200, lista (el más reciente primero). **`POST`** → 201. **`PATCH /<id>/`** → 200.
+**`DELETE /<id>/`** → 204, con o sin datos: ver "Eliminar y restaurar".
+Error de validación: 400 `{error, errores: {campo: [...]}}`.
+
+| Clave | Tipo | Notas |
+|---|---|---|
+| `id` | entero | |
+| `nombre_quinceanera` | texto | Obligatorio, máximo 150 |
+| `fecha` / `hora` | `YYYY-MM-DD` / `HH:MM[:SS]` o null | |
+| `zona_horaria` | IANA | Por defecto `America/Lima` |
+| `lugar_nombre`, `lugar_direccion`, `lugar_maps_url`, `codigo_vestimenta` | texto | Máximo 150, 255, 500 (URL válida) y 150. Pueden ir vacíos |
+| `estado` | `activo` \| `finalizado` | Por defecto `activo`. No depende de la fecha |
+| `planner`, `anfitrion` | `{id, name}` o null | Solo lectura; si se envían, se ignoran |
+| `planner_id`, `anfitrion_id` | id o null | Solo de entrada: cambian a los de arriba (ver "Roles") |
+| `invitacion_expira_en`, `invitacion_expirada` | ISO con desfase o null, bool | Solo lectura. Las 23:59:59 de `fecha`, en su zona; null y false sin fecha. No dependen de `estado` |
+| `uuid_publico` | UUID | Solo lectura. Va en los enlaces de los invitados; nunca cambia |
+| `formato_enlace` | `token` \| `uuid` | Solo lectura. Ver "Enlaces de la invitación" |
+| `enlace_disponible` | bool | Solo lectura. False si todavía no hay un sitio que abra los enlaces de ese formato. No bloquea nada |
+| `permisos` | objeto de bool | Solo lectura. Lo que puede quien llama en ese evento (ver "Roles") |
+| `total_invitados` | entero | Solo lectura, sin los eliminados |
+| `creado_en`, `actualizado_en` | fecha y hora | Solo lectura |
+
+Un planner tiene como máximo `EVENTOS_POR_PLANNER` (5) eventos, activos o finalizados: crear o recibir uno más da 409
+`limite_eventos`. Finalizar no libera lugar; eliminar el evento o quitárselo (`planner_id`), sí. Reabrir no revisa el cupo. Un anfitrión tiene un solo evento (409 `anfitrion_con_evento`), también si está finalizado.
+
+**La invitación expira** al terminar el día del evento (23:59:59 en su zona; `plazo_service.expiracion`, con
+`MARGEN_DE_EXPIRACION` en cero). El ingreso en la puerta no depende del enlace. `vence` de un invitado (se escribe con
+`PATCH /api/invitados/<id>/`, quien pueda editar invitados) es el cierre de su enlace y reemplaza a esa fecha, sea
+anterior o posterior. Pasada la hora, las rutas públicas de la invitación (`/api/invitacion/<token>/…` y `POST /api/respuestas/`) responden 410 `{"error": "La invitación ya venció.", "motivo": "invitacion_expirada"}`. El panel no se cierra.
+Finalizar un evento es solo una etiqueta: no cierra sus invitaciones, no impide editarlo ni libera cupo.
+
+**La fecha límite para responder** (`fecha_limite_respuesta` de `/api/configuracion/`) es otra cosa: cierra las respuestas,
+no el enlace, y solo tiene efecto si es anterior a la expiración.
+
+`/api/configuracion/` es la del evento elegido. Siguen siendo globales las credenciales de WhatsApp y de correo, las
+plantillas y las imágenes de cabecera.
+
+### Eliminar y restaurar un quinceaños (29/12/2026)
+
+Borrado lógico (pedido del dueño): nada se borra, tampoco si está vacío. Reglas en `eventos_service.eliminar` y
+`restaurar`; migración `0038_evento_borrado_logico`. Elimina quien puede editarlo, aunque la
+fiesta no haya pasado, salvo el planner con una solicitud de desvinculación viva (ver "Solicitud de desvinculación"); los eliminados solo los ven y restauran superadmin y administrador.
+
+- Para todos, equipo incluido, el evento y sus recursos responden 404 y desaparecen de las listas. `Evento.objects` no lo
+  ve; `Evento.todos`, sí. Código nuevo que parta de `Invitado` sin pasar por el evento debe tenerlo en cuenta.
+- Deja de contar para el cupo de su planner. Su anfitrión queda libre; quién era queda en `anfitrion_al_eliminar`.
+- Los enlaces de sus invitados dan el mismo 404 que un token inexistente, y vuelven a abrir al restaurarlo.
+- Nada sale de él: `salida.bloqueo_de_salida` se consulta antes de cada mensaje. Si se elimina a mitad de un lote, el
+  resto sale como fallido con `code: "EVENTO_ELIMINADO"` y sin `Envio`. Un mensaje nuevo tiene que consultarlo también.
+
+**`GET /api/eventos/eliminados/`** → 200, del más reciente al más antiguo: `{id, uuid_publico, nombre_quinceanera, fecha,
+estado, total_invitados, planner, anfitrion, eliminado_en, eliminado_por}`. `anfitrion` es el que tenía; `eliminado_por`,
+null si fue una aplicación.
+
+**`POST /api/eventos/<id>/restaurar/`** `{planner_id?, anfitrion_id?}` → 200 el evento. Lo que no se envía vuelve como
+estaba; null lo deja sin esa persona. Un error no cambia nada:
+
+| Caso | Respuesta |
+|---|---|
+| La persona enviada no existe, no tiene ese rol o está desactivada | 400 `errores.<campo>` |
+| La que tenía está desactivada o cambió de rol | 409 `planner_no_disponible` \| `anfitrion_no_disponible` |
+| El planner ya tiene su máximo | 409 `limite_eventos` |
+| El anfitrión ya tiene otro evento | 409 `anfitrion_con_evento` |
+| No existe o no está eliminado | 404 `evento_no_encontrado` |
+
+**No hay purga:** los datos personales de los invitados (contacto, documento, consentimiento) siguen guardados. Si alguien
+pide su eliminación, hay que borrarlos aparte.
+
+**No volver al código anterior** después de haber eliminado un evento: ese código no conoce `eliminado_en`, lo mostraría
+como vigente y sus enlaces abrirían.
+
+### Enlaces de la invitación (29/12/2026)
+
+Los arma solo el backend (`enlaces.py`), con el dominio de `INVITACION_BASE_URL` y según `Evento.formato_enlace`
+(migración `0037_enlace_por_evento`):
+
+| `formato_enlace` | Enlace | Qué eventos |
+|---|---|---|
+| `token` | `/i/<token>` | Los que existían al migrar: sus enlaces ya se enviaron |
+| `uuid` | `/<uuid_publico>/i/<token>` | Los que se crean con `POST /api/eventos/` |
+
+Los derivados agregan `/confirmar` o `/datos`. El formato no se cambia por la API. `enlace_invitacion` viene en toda
+respuesta que devuelve un invitado y en el Excel; el `base_url` que se envíe se ignora.
+El token es el mismo de siempre y sigue siendo el secreto: el UUID es público y ningún endpoint devuelve nada solo con él.
+
+**API pública:** las rutas `/api/invitacion/<token>/…` aceptan `?evento=<uuid_publico>`. Si no es el evento de ese
+invitado, 404, igual que un token inexistente. En un evento `uuid` es obligatorio: así el sitio de `/i/<token>`, que
+lleva datos fijos de una familia, no abre la invitación de otra. `POST /api/respuestas/` no lo lleva.
+
+**Pendiente para invitar desde un evento `uuid`:**
+
+- Un sitio que atienda `/<uuid>/i/<token>`. Hoy no existe: `enlace_disponible` es false, pero los envíos no se bloquean.
+- Solo si algún día se vuelve a invitar por la API de WhatsApp (hoy ninguna plantilla con enlace se envía): plantillas
+  nuevas aprobadas por Meta. La URL del botón queda fija al aprobarlas, y las actuales dicen
+  `https://www.xvals.net/i/{{1}}`: el texto llevaría el enlace correcto y el botón, uno que da "no se encontró". Hacen
+  falta la de invitación, las dos de confirmación y `datos_actualizados_xv`, con el botón `https://www.xvals.net/{{1}}` y
+  `{{1}}` = `<uuid>/i/<token>` (más `/confirmar` o `/datos`), y el cambio que mande ese valor.
+
+**Quién tiene el token** abre los datos enmascarados y puede pedir el código, que llega al contacto del invitado. El panel
+entrega el token a todos los roles que ven al invitado, también al `cliente` de solo lectura.
+
+### Invitados eliminados (30/12/2026)
+
+Pedido del dueño; `eliminados_service.py`, migración `0043_quien_elimino_invitado`. Solo superadmin y administrador
+(`permisos.restaurar_invitados` del evento); los demás roles y toda aplicación, 403. Las dos rutas usan `?evento=<id>`; con el
+evento eliminado dan 404 `evento_no_encontrado` (se restaura primero) y con uno finalizado funcionan igual.
+
+**`GET /api/invitados/eliminados/`** → 200 `{total, invitados}`, del más reciente al más antiguo. Trae hasta 2000; `total` los
+cuenta todos. Cada uno: `{id, nombre_completo, correo, telefono, tipo_doc, documento, estado, activa, pases_asignados,
+eliminado_en, eliminado_por, eliminado_por_tipo, mesa_anterior, aviso_cancelacion}`.
+
+- `eliminado_por_tipo`: `usuario` (con `eliminado_por: {id, name}`), `aplicacion` o `desconocido` (eliminado antes de esta
+  migración); en los dos últimos, `eliminado_por` es null.
+- `mesa_anterior`: el número de la mesa que tenía, o null si no tenía o no se sabe.
+- `aviso_cancelacion`, si el invitado cree que su invitación se canceló por un aviso enviado al eliminarlo: `enviado`, `dudoso`
+  (pudo llegar), `pendiente` (espera en un lote a medias) o null (no salió, o después se le volvió a invitar). Cuenta también
+  el de una eliminación anterior. El de `cancelar/` a uno solo no queda registrado: se nota en `estado: "cancelado"`.
+- Con el documento inactivo en Ajustes, `tipo_doc` y `documento` salen null.
+
+**`POST /api/invitados/restaurar/`** `{ids, confirmar_duplicado?}` → 200, aunque alguno no entre. Hasta 2000 (400 `errores.ids`):
+
+- `restaurados`: `{id, nombre_completo, estado, mesa_anterior, aviso_cancelacion, envios_pendientes}`. `envios_pendientes`: los
+  envíos a medias que lo incluyen (`invitacion`, `pedir_datos`, `avisar_datos`); le llegarán si alguien los continúa.
+- `no_restaurados`: `{id, nombre_completo, motivo, error, duplicados}`. `motivo`: `posible_duplicado`, `no_eliminado` (ya está
+  activo) o `no_encontrado` (no existe o es de otro evento).
+- `posible_duplicado`: ya hay otro con los mismos nombres, apellidos, correo y celular (`coincide: "datos"`) o el mismo
+  documento, si está activo en Ajustes (`"documento"`). `duplicados`: `[{id, nombre, coincide}]`. Se comparan también entre sí.
+  Con `confirmar_duplicado: true` entran igual.
+
+Vuelve con sus datos, estado, respuestas, pases y acompañantes, **sin mesa**, y se borra el rastro de la eliminación (quién lo
+restauró queda en el log). Su enlace abre otra vez con el mismo token; los códigos y permisos de antes no sirven. No sale ningún
+correo, y si el aviso de cancelación aún esperaba en un lote, ya no sale. Un lote terminado no se reabre.
+
+Solo `restaurar/` lo devuelve: guardar una edición (`PATCH /api/invitados/<id>/`) de quien otro acaba de eliminar da 404 y no
+guarda nada (igual cualquier otra acción sobre él, y su respuesta pública, que no gasta el permiso), y la importación con `modo=completar` lo cuenta en `omitidos`.
+
+### Roles (29/12/2026)
+
+`rol`: `superadmin`, `administrador`, `planner`, `anfitrion` y `cliente` (el anterior: solo lectura, ya no se asigna). La
+matriz está en un solo lugar, `security/permissions.py` (`MATRIZ`, `ASIGNABLES`, `DUENOS_EDITABLES`); cada vista declara
+su `area`. Donde este documento dice "el rol `cliente` solo lee", planner y anfitrión siguen esta tabla:
+
+| | planner (sus eventos) | anfitrión (el suyo) |
+|---|---|---|
+| Invitados, importación, inscripción manual | escribe | escribe |
+| Mesas, asistencia, exportación | escribe | escribe |
+| Datos del evento y `/configuracion/` | escribe | escribe solo si el evento no tiene planner; si lo tiene, lee (403 `evento_con_planner`) |
+| Envíos (masivos, individuales, pedir y avisar datos) y `avisar: true` en cancelar, eliminar e inscribir | sí | no (403 `sin_permiso`, sin hacer nada); lee `/envios/` |
+| Invitar a mano (`invitacion-manual/`) | sí | sí |
+| Chat (con `CHAT_ACTIVO`) y asistente | sí | no |
+| Crear un evento | hasta su cupo; queda como planner | uno, si no tiene otro; queda como anfitrión, sin planner. No importa quién dio de alta su cuenta |
+| Usuarios | crea al anfitrión de un evento suyo que no lo tenga | no |
+| WhatsApp, Mailtrap, diagnóstico, `/api/invitacion/…` | no | no |
+
+El administrador hace todo en todos los eventos, menos las credenciales, el diagnóstico y cambiar roles.
+
+**`permisos` de un evento:** `editar` (incluye finalizar y reabrir), `eliminar`, `configurar`, `gestionar_invitados`, `restaurar_invitados` (ver y restaurar los eliminados: solo el equipo),
+`gestionar_mesas`, `registrar_asistencia`, `exportar`, `ver_envios`, `enviar`, `invitar_manual`, `chat` (false con el chat apagado), `asistente`, `asignar_planner`,
+`asignar_anfitrion`, `desvincular_anfitrion` (quitarlo con `PATCH`), `desvincular` (true solo si tiene planner y anfitrión), `conservar_planner` (si ahora puede desvincular con `conserva: "planner"`),
+`crear_anfitrion` (false si ya tiene), y `solicitar_desvinculacion`, `reportar_desvinculacion`, `rechazar_desvinculacion` (lo que
+quien llama puede hacer ahora mismo con la solicitud).
+
+**Planner y anfitrión de un evento** (`planner_id`, `anfitrion_id` en `POST` y `PATCH`): los cambian superadmin y
+administrador; el planner dueño solo puede enviar `anfitrion_id: null`. Otro cambio → 403 `asignacion_no_permitida` (el anfitrión de
+un evento con planner recibe antes `evento_con_planner`). Reenviar el valor que ya tiene no es un cambio: 200. La
+id se acepta como texto (la forma en que sale en `/usuarios/`) o número; vale quien aún no acepta su invitación. La
+cuenta no existe, no tiene ese rol o está desactivada → 400 `errores.<campo>`. Además 409 `anfitrion_con_evento` y
+`limite_eventos`. Si el evento cambia de dueño mientras se guarda, se elimina o se crea a su anfitrión, vale el nuevo: 404
+`evento_no_encontrado` a quien dejó de verlo, 403 `evento_con_planner` al anfitrión que acaba de recibir un planner.
+
+**`/api/cuenta/`** agrega `chat_activo`, `roles_asignables` (vacía = no gestiona usuarios), `puede_crear_anfitrion_sin_evento`, `puede_restaurar_eventos` y `eventos: {puede_crear, motivo, total,
+limite}`; `motivo` es el del error que daría el alta (`limite_eventos`, `anfitrion_con_evento`, `sin_permiso`) o null.
+`total` (activos y finalizados) y `limite` solo para un planner; null para los demás.
+
+**`/api/usuarios/`**: superadmin ve a todos; administrador, a planners, anfitriones y `cliente`; planner, a los
+anfitriones de sus eventos. Cada usuario trae `evento: {id, nombre_quinceanera} | null`, `puede_editar`, `puede_desactivar` y
+`puede_cerrar_sesiones`. `POST` acepta `evento` (id), solo
+con `rol: anfitrion` y obligatorio si crea un planner: 400 `errores.evento`, 404 `evento_no_encontrado`, 409
+`evento_con_anfitrion`. El planner corrige nombres y correo solo mientras el anfitrión no haya creado su contraseña
+(`puede_editar`); no desactiva ni cierra sesiones. Cambiar el rol de quien tiene eventos → 409 `usuario_con_eventos`.
+Al crear, un rol que no existe o que ya no se asigna (`cliente`) → 400 `errores.rol`; uno válido que quien llama no puede
+dar → 403 `rol_no_permitido`.
+
+**Desvincular** (`POST /api/eventos/<id>/desvincular/ {conserva: "planner" | "anfitrion"}`): separa a los dos y elige quién se
+queda el quinceaños. Pueden el planner dueño, administrador y superadmin (`DUENOS_EDITABLES`); el
+anfitrión no, pero puede solicitarlo (abajo). No acepta a un tercero: eso es `planner_id` / `anfitrion_id`, del equipo.
+
+- 200 `{conserva, evento}`; `evento` es null si quien llama deja de verlo (el planner que lo entrega).
+- `planner`: el anfitrión queda sin evento y puede crear el suyo. `anfitrion`: el planner lo pierde y recupera un lugar de su
+  cupo; el anfitrión ya puede editarlo, configurarlo y eliminarlo, pero no enviar por correo.
+- Finalizado, igual. Eliminado, 404. Las dos cuentas siguen activas. No toca invitados, mesas ni envíos.
+- 400 `errores.conserva`; 403 `asignacion_no_permitida`; 409 `sin_vinculo` (no tiene a los dos) o `anfitrion_no_disponible` (su
+  cuenta está desactivada o cambió de rol: nadie podría abrirlo).
+- Si lo pidió el anfitrión, solo vale `conserva: "anfitrion"`: con `planner`, 409 `solicitud_del_anfitrion` (abajo).
+- El planner no puede deshacerlo: ni volver a vincular a ese anfitrión ni recuperar el evento. Lo hace el equipo.
+
+**Solicitud de desvinculación** (30/12/2026, pedido del dueño; `desvinculacion_service.py`, migración
+`0042_solicitud_desvinculacion`). El anfitrión pide separarse y, si el planner no lo atiende o lo rechaza, lo reporta a
+los administradores. Las tres rutas son `POST` bajo `/api/eventos/<id>/` y responden 200 con el evento:
+
+| Ruta | Quién | Cuerpo | 409 |
+|---|---|---|---|
+| `solicitar-desvinculacion/` | su anfitrión | `{motivo?}` | `sin_vinculo` (no tiene planner), `solicitud_abierta` (pendiente o reportada) |
+| `rechazar-desvinculacion/` | su planner; reportada, superadmin y administrador | `{respuesta}` obligatoria | `sin_solicitud`, `solicitud_reportada` (al planner), `solicitud_sin_reportar` (al equipo) |
+| `reportar-desvinculacion/` | su anfitrión | `{reporte?}` | `sin_solicitud`, `ya_reportada` |
+
+- Textos de hasta 500 caracteres (400 `errores.<campo>`). Otro rol, 403 `sin_permiso`; evento ajeno, 404.
+- **Aceptarla es desvincular** con la ruta de siempre, y **el quinceaños se queda con el anfitrión** (decisión del dueño),
+  la acepte el planner o el equipo: `conserva: "planner"` → 409 `solicitud_del_anfitrion`. Rige mientras la solicitud esté
+  viva (`eventos_service.solicitud_viva`): pendiente, reportada, o rechazada por el planner y aún sin reportar. El planner
+  tampoco puede quitarlo con `PATCH {anfitrion_id: null}` (mismo 409; `permisos.desvincular_anfitrion` en false).
+  Cuando el equipo rechaza el reporte se vuelve a elegir, hasta que el anfitrión pida otra.
+- **Mientras esté viva, el planner tampoco puede eliminar el evento** (decisión del dueño): `DELETE /api/eventos/<id>/` → 409
+  `solicitud_del_anfitrion` y `permisos.eliminar` en false. Superadmin y administrador sí pueden.
+- La solicitud viva se cierra sola al separarse, también si el equipo cambia al planner o al anfitrión con `PATCH` (eso no
+  se le limita). La que el equipo rechazó no se cierra ni avisa: desvincular después es como sin solicitud. Reportada, el planner ya no puede rechazarla, pero sí desvincular.
+- Se puede reportar en cualquier momento, sin plazo, una vez por solicitud. Rechazada, el anfitrión puede pedir otra.
+- `solicitud_desvinculacion` en cada evento (lista y detalle): `{id, estado: "pendiente" | "rechazada" | "reportada", motivo,
+  respuesta, reporte, respuesta_equipo, creado_en, respondida_en, reportada_en}`, o null si no hay o ya se atendió.
+  `respuesta` es la del planner y `respuesta_equipo`, la de los administradores. Al planner `reporte` le llega null. Los
+  administradores encuentran las reportadas en `GET /api/eventos/` (`estado: "reportada"`).
+- Solo viaja la última solicitud: al pedir otra tras un rechazo, la anterior deja de verse (queda en la base).
+- Eliminar el evento no avisa a nadie y las tres rutas dan 404; restaurado con los mismos dueños, la solicitud sigue igual.
+- El botón de los correos abre `{PANEL_BASE_URL}/quinceanos/<id>`, o `PANEL_BASE_URL` sin ruta si quien lo recibe ya no ve el
+  evento (el anfitrión, si el equipo lo quita con `PATCH`).
+- Correos, en segundo plano: la solicitud al planner, el reporte a superadmin y administradores activos, y el resultado
+  (rechazada o atendida) al anfitrión. Si uno falla, solo queda en el log.
+
+Lo que puede cada uno según el estado (`permisos.<acción>_desvinculacion`). `permisos.desvincular` no depende de la solicitud:
+true para el planner y el equipo mientras haya planner y anfitrión; false para el anfitrión.
+
+| Estado | Anfitrión | Planner | superadmin y administrador | `conservar_planner` (planner y equipo) | `eliminar` del planner (el equipo, siempre true) |
+|---|---|---|---|---|---|
+| null (sin solicitud) | solicitar | — | — | true | true |
+| `pendiente` | reportar | rechazar | — | false | false |
+| `rechazada` por el planner (`reportada_en` null) | solicitar, reportar | — | — | false | false |
+| `reportada` | — | — | rechazar | false | false |
+| `rechazada` por el equipo (`reportada_en` con fecha) | solicitar | — | — | true | true |
+
+**Orden de despliegue:** backend (migraciones 0034 a 0043), panel de administración, `convertir_clientes`, invitación
+pública sin datos fijos de un evento y, recién entonces, un segundo quinceaños. Con el panel anterior, un usuario ya
+convertido no podría iniciar sesión: no conoce el rol `anfitrion`.
+
+**Pasar los `cliente` a anfitrión** (después de desplegar el panel nuevo): `python manage.py convertir_clientes` muestra qué
+haría y `--aplicar` lo guarda. Solo actúa con un único `cliente` y un único evento sin anfitrión; si no, lista los
+usuarios y eventos, no cambia nada y un superadmin lo resuelve en el panel. No es una migración porque correría antes de
+cambiar de contenedor, y el código anterior niega todo al rol `anfitrion`.
 
 ### Mesas (20/12/2026)
 
@@ -667,6 +1019,8 @@ hoja "Participantes". La API no cambia: misma URL, parámetros, tipo y nombre de
   `Formatos/Formato lista de invitados.xlsx`.
 - PASES EXTRA (`pases_asignados`): entero de 0 a 19; vacío o sin columna = 0. `PASES` a secas no se reconoce (podría
   ser el total). No cambia los pases de un participante ya registrado y `modo=completar` la ignora.
+- CORREO y TELEFONO son columnas obligatorias, y cada fila necesita los dos (si no, va a `errores`). Con
+  `modo=completar`, ninguna lo es.
 - Las filas válidas se registran al momento. La respuesta resume `importados`, `omitidos` (DNI ya registrado: no se
   duplica ni se sobrescribe) y `errores` (fila, datos y error por campo).
 - El panel muestra solo las filas con error en una tabla editable y las reenvía como `{filas: [...]}`.
@@ -674,19 +1028,147 @@ hoja "Participantes". La API no cambia: misma URL, parámetros, tipo y nombre de
 
 ## Mensajes
 
-### WhatsApp
+### Mensajes: correo primero (29/12/2026)
+
+Pedido del dueño: todo mensaje al invitado sale por correo. WhatsApp por la API de Meta queda para el código de respaldo.
 
 | Mensaje | Cómo sale |
 |---|---|
-| Invitación | Plantilla de Meta en `ConfiguracionWABA.template_name` (imagen, texto y botón "Confirmar asistencia" con el token) |
-| Confirmación | **Siempre por la API oficial de Meta**: `plantilla_confirmacion` o, si está vacía, `confirmacion_si_xv` / `confirmacion_no_xv`. Si Meta falla, sale por correo (nunca por Prime Code) |
-| Código OTP | Texto por la API de Prime Code (no usa Meta) |
+| Invitación (individual y masiva), pedir datos, avisos, cancelación, confirmación | Solo correo |
+| Código para entrar a la invitación | Correo; WhatsApp de respaldo ("Pedir el código") |
+| Código y enlaces de acceso al panel | Correo (los usuarios del panel no tienen celular registrado) |
+| Invitación desde el WhatsApp de quien opera el panel | A mano, sin API ni costo ("Invitar a mano") |
+| Chat | Apagado (`CHAT_ACTIVO`) |
+
+**`canal`** en pedir datos, avisar datos, cancelar, eliminar e inscribir: `auto` o `correo`, y se puede omitir. Otro valor →
+400 `{error, motivo, canal: "<texto>"}` sin hacer nada, con `motivo` `canal_no_disponible` (`whatsapp`) o `canal_no_valido`.
+En `/inscribir/` el texto va en `errores.canal`. En las respuestas, `canal` es siempre `correo`.
+
+**Contacto obligatorio.** Correo y celular son obligatorios al crear, editar e importar, y no se configuran
+(`correo_obligatorio` y `telefono_obligatorio` son de solo lectura, siempre `true`).
+
+- `POST /api/invitados/`: 400 `{correo: […], telefono: […]}` con lo que falte, junto con los demás errores.
+- `PATCH`: solo se revisa si llega `correo` o `telefono`; entonces los dos deben quedar con valor. Un `PATCH` sin ellos,
+  también `{}`, no lo revisa.
+- `contacto_faltante` en cada invitado: lista con `correo` y/o `telefono`. Es solo una señal para los registrados antes de
+  la regla: no bloquea la invitación ni entra en `datos_faltantes` ni en `?incompletos=1`.
+- Sin correo, un envío masivo lo cuenta en `omitidos_sin_dato`.
+
+**Invitado idéntico.** `POST /api/invitados/` responde 409 `{error, motivo: "posible_duplicado", duplicados: [{id, nombre}]}`
+si ya hay uno en el mismo quinceaños con los mismos nombres, apellidos, correo y celular (sin mirar mayúsculas ni espacios
+de más; cuentan los cancelados, no los eliminados). Con `confirmar_duplicado: true` se crea igual. Editar no avisa. La
+importación no cambia: omite a quien ya está (por DNI, o por nombre, apellido paterno y correo **o** celular) y pone como
+error la fila repetida dentro del archivo.
+
+**Invitar a mano** (`/api/invitados/<id>/invitacion-manual/`, permiso `invitar_manual`; el rol `cliente` recibe 403):
+
+- `GET` → `{telefono: "51987654321", texto, enlace, url: "https://wa.me/51987654321?text=…"}`. No registra nada.
+- `POST` sin cuerpo → 200 con el invitado. Deja la marca; repetirlo agrega otra y no se puede deshacer.
+- 409 `cancelado` (también anulada), `datos_incompletos` (con `datos_faltantes`) o `sin_telefono`, en los dos.
+- Cada invitado trae `invitacion_manual: {registrada_en, registrada_por, total} | null` (la última; `registrada_por` es el
+  nombre, o null si fue una aplicación). El sistema no sabe si el mensaje llegó a salir.
+- No es un envío: no aparece en `/envios/` ni en las estadísticas, y `omitir_enviados` no lo cuenta.
+
+**Invitar por correo a uno** (`POST /api/invitados/<id>/enviar-correo/`): 200 `{success: true, envio_id, message_id, sandbox,
+message}`. No usa 502 (ese es solo del código de la invitación pública).
+
+- 409 `{motivo, error}`: `cancelado`, `datos_incompletos` (con `datos_faltantes`) o `sin_correo`. No se intentó.
+- 400 `{success: false, error, code, envio_id}`, sin `motivo`: no salió y quedó como fallido en el historial, o `dudoso: true` si no se sabe
+  (ver "Dudoso").
+
+**Por qué no salió un correo.** `error` es el texto y `code`, uno de estos valores. El mismo valor se guarda en `error_codigo`
+del historial.
+
+| `code` | Significa | Dónde puede salir |
+|---|---|---|
+| `CONFIG_MISSING` | Faltan las credenciales de Mailtrap | todos |
+| `INVALID_EMAIL` | El correo guardado no es válido | todos |
+| `NETWORK_ERROR` | No se pudo contactar a Mailtrap o no respondió en 15 s (10 en un envío a varios). Con `dudoso: true` si pudo salir | todos |
+| Un número como texto (`"401"`, `"429"`, `"500"`…) | El status HTTP con el que Mailtrap no lo aceptó | todos |
+| `EVENTO_ELIMINADO` | Eliminaron el quinceaños justo antes de enviar. No queda en el historial ni trae `envio_id` | todos |
+| `ERROR_INTERNO` | Fallo imprevisto del servidor al preparar un envío a varios; el detalle queda en su log | envíos a varios |
+| Sin `code` (`null` en `confirmacion`) | Fallo imprevisto del servidor; el detalle queda en su log | avisos y confirmación |
+
+El número lo decide Mailtrap: tratar cualquier otro valor como un fallo genérico.
+
+| Envío | Dónde viene |
+|---|---|
+| Individual (`enviar-correo/`) | `code` del 400 |
+| Masivo, pedir datos y avisos | `detalles[].resultado.code` |
+| Confirmación de `/inscribir/` | `confirmacion.code`. La respuesta pública (`/respuestas/`) no lo trae |
+| Historial (`/envios/`) y `ultimo_envio_correo` del invitado | `error_codigo`, vacío si no falló; y `dudoso`. Solo la invitación, individual o masiva: lo demás no deja historial |
+
+**Envíos a varios, por tandas.** Invitación masiva, pedir datos, avisar datos y el aviso al eliminar varios abren un lote
+(`lotes_service.py`, migración `0040_envios_por_tandas`). Cada petición envía unos 15 s (peor caso, unos 30), responde, y el
+panel pide la siguiente hasta `terminado: true`. No hay cola: si nadie la pide, el lote queda abierto.
+
+- Empezar: las rutas de siempre, con `omitir_enviados?` (true por defecto en las tres primeras, también con `invitado_ids`) y
+  `clave?`. En `eliminar/` todos se eliminan en la primera petición y lo del lote va dentro de `aviso`.
+- Seguir: `POST /api/envios/lotes/<id>/continuar/`, sin cuerpo → 200 con la forma de la respuesta que lo inició (en eliminar,
+  la de `aviso`). Si ya terminó, 200 sin enviar nada. 404 si es ajeno.
+- A medias: `GET /api/envios/lotes/` → `[{id, tipo, creado_en, pendientes, en_curso, acumulado}]`, los del evento de las últimas 24 h
+  con alguien pendiente (máximo 20). Como toda lista del panel, usa `?evento=`. 403 `sin_permiso` a quien no puede enviar.
+
+| Clave de la respuesta | Qué es |
+|---|---|
+| `lote`, `tipo` | Su id, y `invitacion`, `pedir_datos`, `avisar_datos` o `cancelacion` |
+| `terminado`, `pendientes`, `retomado` | Si no queda nadie; cuántos faltan, incluidos los `en_curso`; si el lote ya existía |
+| `en_curso` | De los `pendientes`, a cuántos les está enviando otra petición ahora mismo. Con `pendientes` = `en_curso`, esperar y volver a pedir: `terminado` es false y `detenido`, null |
+| `acumulado` | `{enviados, fallidos, dudosos}` de todo el lote. Total para el avance: su suma + `pendientes`, sin los omitidos |
+| `detenido` | null, o `{motivo, error, reintentar_en}`: la tanda paró y los que faltan siguen pendientes |
+| `total_procesados`, `enviados_exitosos`, `fallidos`, `dudosos`, `detalles` | Solo de esta tanda |
+| `omitidos_*` | De todo el lote, recalculados en cada respuesta: no se suman. `omitidos_ya_enviados` y `omitidos_dudosos` están siempre |
+
+`detenido.motivo`: `limite_proveedor` (429; `reintentar_en` sale de `Retry-After` o es 60), `proveedor_no_responde` (sin
+conexión, sin respuesta o 5xx; 60), y con `reintentar_en` null `credenciales_rechazadas` (401 o 403), `correo_sin_configurar` y
+`evento_eliminado`.
+
+**Nadie recibe dos veces lo mismo:**
+
+- Lanzar otra vez lo mismo (mismo evento, tipo y selección) retoma el lote abierto de las últimas 24 h. Dos `continuar` a la
+  vez, o uno mientras trabaja la petición que lo abrió, se reparten a los pendientes: las dos reciben un 200 normal.
+- `clave`: texto de hasta 64 caracteres que genera el panel al pulsar el botón. Repetirla devuelve el mismo lote aunque ya
+  haya terminado (se perdió la respuesta). 409 `clave_usada` si era de otro envío; 400 `errores.clave`.
+- `omitir_enviados` salta a quien ya recibió una invitación por correo (a mano no cuenta), a quien ya se le pidieron esos
+  mismos datos en ese correo y a quien ya recibió el aviso con los datos que tiene ahora. `false` repite a propósito.
+- Un fallido no se reintenta dentro de su lote; al lanzar lo mismo cuando terminó, sí.
+
+**En curso:** reservado por una petición hace menos de 60 s (`SEGUNDOS_EN_CURSO`, el corte de gunicorn). No es dudoso en
+ninguna parte. Pasado ese plazo sin resultado, el proceso murió: cuenta como dudoso y el `continuar` siguiente cierra el lote.
+
+**Dudoso:** el correo salió hacia Mailtrap sin respuesta (o con un 5xx que no es 503), o el proceso murió a mitad. No se sabe si
+llegó: ningún envío a varios lo repite, salvo con `omitir_enviados: false`. Su `estado` es `en_cola`, sin valores nuevos.
+`dudoso` (bool, siempre presente) lo dice en `/envios/`, `ultimo_envio`, `ultimo_envio_correo` y `confirmacion` de `/inscribir/`. En
+`detalles[].resultado` y en el 400 de `enviar-correo/` solo viene cuando es `true`. En `cancelar/` cuenta en `fallidos`.
+
+**Un panel sin actualizar** no falla: envía la primera tanda y muestra ese resumen sin decir que faltan. Lanzarlo otra vez
+sigue donde quedó. Reenviar a seleccionados ya invitados le da 0 procesados.
+
+**Rutas retiradas:** `/invitados/<id>/enviar-waba/` y `/invitados/enviar-masivo-waba/` → 410 `canal_retirado`;
+`/invitados/token/<token>/` (`GET` y `POST`, la página `/i/<token>` del panel) → 410 `ruta_retirada`.
+
+**Chat apagado** (`CHAT_ACTIVO=False`, por defecto). `GET/POST /invitados/<id>/mensajes/` y `POST …/simular-respuesta/`
+responden 409 `chat_desactivado`; `chat_activo` (en `/api/cuenta/`) y `permisos.chat` son false, y el asistente no sugiere
+nada del chat. El historial se conserva. El webhook tiene su propio interruptor (`META_WEBHOOK_ACTIVO`): encendido, guarda lo que llega, y
+nada lo muestra ni lo responde.
+
+> **Antes de encender el chat:** el botón del panel que envía la plantilla usa `/enviar-waba/`, que ahora da 410. WhatsApp
+> solo deja escribir libremente dentro de las 24 h desde el último mensaje del invitado; hay que decidir con qué se
+> inicia la conversación.
+
+**Despliegue:** backend y, enseguida, el panel nuevo. Mientras siga el panel anterior, su envío por WhatsApp y su página
+`/i/<token>` dan 410, no muestra los campos nuevos y un envío a muchos se queda en la primera tanda. La invitación pública, ver "Qué se rompe para la landing antigua".
+
+### Plantillas de WhatsApp
+
+Ninguna de estas se envía hoy. No se tocó nada en Meta y el comando sirve para administrarlas. La única en uso es la del
+código, `codigo_verificacion` (`ConfiguracionWABA.plantilla_otp`), que se creó en WhatsApp Manager.
 
 Plantillas definidas en `plantilla_waba`:
 
 | Plantilla | Formato | Uso |
 |---|---|---|
-| `invitacion_xv_oficial` | `oficial` | Invitación activa hoy |
+| `invitacion_xv_oficial` | `oficial` | Invitación (la última activa) |
 | `invitacion_xv_corona` | `corona` | Invitación con el diseño del cliente (en revisión en Meta) |
 | `confirmacion_si_xv` | `confirmacion_asiste` | Confirmación de "Asistiré" (en revisión) |
 | `confirmacion_no_xv` | `confirmacion_no_asiste` | Confirmación de "No podré asistir" (en revisión) |
@@ -720,11 +1202,13 @@ Variables principales (todas en `.env.example`):
 | `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS` | Django |
 | `DATABASE_URL` | Base de datos. `DB_NAME/USER/PASSWORD/HOST/PORT` solo se usan si está vacía |
 | `JWT_SECRET`, `JWT_*` | Firma y duración de los tokens |
-| `OTP_*`, `PERMISO_INVITACION_MINUTOS` | Vigencia del código y del permiso |
+| `OTP_*`, `PERMISO_INVITACION_MINUTOS` | Vigencia y límites del código (`OTP_MAX_WHATSAPP_HORA`: 2) y vigencia del permiso |
+| `CHAT_ACTIVO` | Chat por WhatsApp del panel; apagado por defecto |
 | `INVITACION_BASE_URL` | Dominio de los enlaces (`https://www.xvals.net`) |
-| `WHATSAPP_API_URL/KEY/INSTANCE` | API de WhatsApp de Prime Code |
+| `WHATSAPP_API_URL/KEY/INSTANCE` | API de WhatsApp de Prime Code (sin uso) |
 | `MAILTRAP_*` | Correo (si el panel no tiene credenciales) |
 | `CATERING_CORREO` | Recibe las alergias de quienes confirman |
+| `EVENTOS_POR_PLANNER` | Quinceaños que puede tener un planner, activos o finalizados (5) |
 | `CORS_*`, `THROTTLE_*` | Orígenes permitidos y límites por IP |
 | `LOG_LEVEL` | Nivel del registro a consola: `DEBUG`, `INFO` (por defecto), `WARNING`, `ERROR`, `CRITICAL` |
 

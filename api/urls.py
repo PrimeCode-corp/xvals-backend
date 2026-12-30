@@ -27,8 +27,8 @@ from messaging.views import (
     ConfiguracionCorreoView, ConfiguracionWABAView, CorreoTestView, MetaWebhookView, WABATestConnectionView,
 )
 from invitations.views.panel import (
+    AcompanantesView,
     api_status,
-    AvisarDatosView,
     CancelarInvitadoView,
     ChatAssistantView,
     ConfiguracionPanelView,
@@ -39,25 +39,34 @@ from invitations.views.panel import (
     InvitadoByTokenView,
     InvitadoDetailView,
     InvitadoListCreateView,
+    InvitadosEliminadosView,
     LimpiarRespuestaView,
     ReactivarInvitadoView,
     InscripcionInvitadoView,
     InscribirInvitadoView,
     RespuestasInvitadoView,
+    RestaurarInvitadosView,
     RestaurarRespuestaView,
     RevertirRespuestaView,
 )
 from invitations.views.envios import (
+    AvisarDatosView,
+    ContinuarLoteView,
     EnviarInvitacionCorreoView,
-    EnviarInvitacionWABAView,
+    EnvioWhatsappRetiradoView,
+    InvitacionManualView,
     EnviarMasivoCorreoView,
-    EnviarMasivoWABAView,
     EnvioListView,
     InvitadoMensajesView,
+    LoteListView,
     PedirDatosFaltantesView,
     SimularRespuestaInvitadoView,
 )
 from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
+from invitations.views.eventos import (
+    DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView, RechazarDesvinculacionView,
+    ReportarDesvinculacionView, RestaurarEventoView, SolicitarDesvinculacionView,
+)
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
     InvitacionDatosView,
@@ -119,6 +128,19 @@ urlpatterns = [
     path('waba/config/', ConfiguracionWABAView.as_view(), name='waba-config'),
     path('waba/test/', WABATestConnectionView.as_view(), name='waba-test'),
 
+    # Quinceaños que ve quien llama; el resto del panel elige con cuál trabaja con `?evento=<id>`
+    path('eventos/', EventoListCreateView.as_view(), name='eventos-list-create'),
+    path('eventos/<int:pk>/', EventoDetailView.as_view(), name='evento-detail'),
+    path('eventos/eliminados/', EventosEliminadosView.as_view(), name='eventos-eliminados'),
+    path('eventos/<int:pk>/desvincular/', DesvincularEventoView.as_view(), name='evento-desvincular'),
+    path('eventos/<int:pk>/solicitar-desvinculacion/', SolicitarDesvinculacionView.as_view(),
+         name='evento-solicitar-desvinculacion'),
+    path('eventos/<int:pk>/rechazar-desvinculacion/', RechazarDesvinculacionView.as_view(),
+         name='evento-rechazar-desvinculacion'),
+    path('eventos/<int:pk>/reportar-desvinculacion/', ReportarDesvinculacionView.as_view(),
+         name='evento-reportar-desvinculacion'),
+    path('eventos/<int:pk>/restaurar/', RestaurarEventoView.as_view(), name='evento-restaurar'),
+
     # Opciones del registro de participantes (p. ej. pedir o no el DNI)
     path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),
 
@@ -128,6 +150,8 @@ urlpatterns = [
     path('invitados/exportar/columnas/', ColumnasExportacionView.as_view(), name='invitados-exportar-columnas'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
+    path('invitados/eliminados/', InvitadosEliminadosView.as_view(), name='invitados-eliminados'),
+    path('invitados/restaurar/', RestaurarInvitadosView.as_view(), name='invitados-restaurar'),
     path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
     path('invitados/avisar-datos/', AvisarDatosView.as_view(), name='invitados-avisar-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),
@@ -137,15 +161,18 @@ urlpatterns = [
     # Inscripción manual: el anfitrión llena el formulario del "sí" por el invitado (sin código)
     path('invitados/<int:pk>/inscripcion/', InscripcionInvitadoView.as_view(), name='invitado-inscripcion'),
     path('invitados/<int:pk>/inscribir/', InscribirInvitadoView.as_view(), name='invitado-inscribir'),
+    path('invitados/<int:pk>/acompanantes/', AcompanantesView.as_view(), name='invitado-acompanantes'),
     path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
     path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
          name='invitado-respuesta-restaurar'),
     path('invitados/<int:pk>/limpiar-respuesta/', LimpiarRespuestaView.as_view(), name='invitado-limpiar-respuesta'),
     path('invitados/<int:pk>/revertir-respuesta/', RevertirRespuestaView.as_view(), name='invitado-revertir-respuesta'),
-    # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
+    # Retirada: 410
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
-    path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),
-    path('invitados/enviar-masivo-waba/', EnviarMasivoWABAView.as_view(), name='invitados-enviar-masivo-waba'),
+    path('invitados/<int:pk>/invitacion-manual/', InvitacionManualView.as_view(), name='invitado-invitacion-manual'),
+    # Retiradas: 410 `canal_retirado`
+    path('invitados/<int:pk>/enviar-waba/', EnvioWhatsappRetiradoView.as_view(), name='invitado-enviar-waba'),
+    path('invitados/enviar-masivo-waba/', EnvioWhatsappRetiradoView.as_view(), name='invitados-enviar-masivo-waba'),
 
     # Mesas del evento: cada invitado ocupa un asiento en una sola mesa (los pases extra no cuentan)
     path('mesas/', MesaListCreateView.as_view(), name='mesas-list-create'),
@@ -170,6 +197,8 @@ urlpatterns = [
 
     # Historial de Envíos
     path('envios/', EnvioListView.as_view(), name='envios-list'),
+    path('envios/lotes/', LoteListView.as_view(), name='lotes-list'),
+    path('envios/lotes/<int:pk>/continuar/', ContinuarLoteView.as_view(), name='lote-continuar'),
 
     # Webhook Oficial de Meta
     path('webhook/whatsapp/', MetaWebhookView.as_view(), name='meta-webhook-whatsapp'),

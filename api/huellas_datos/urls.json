@@ -1,9 +1,9 @@
 [
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -21,10 +21,10 @@
   "vista": "InvitacionPublicaView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -42,10 +42,10 @@
   "vista": "InvitacionOtpView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -63,8 +63,8 @@
   "vista": "InvitacionOtpVerificarView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -82,8 +82,8 @@
   "vista": "InvitacionPermisoView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -101,8 +101,8 @@
   "vista": "InvitacionDatosView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -120,8 +120,8 @@
   "vista": "RespuestaInvitacionView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -139,10 +139,10 @@
   "vista": "LoginView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerOpcionalAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -158,8 +158,8 @@
   "vista": "LogoutView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -177,8 +177,8 @@
   "vista": "RefreshView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -196,8 +196,8 @@
   "vista": "Verificar2FAView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -215,8 +215,8 @@
   "vista": "Reenviar2FAView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -234,8 +234,8 @@
   "vista": "OlvidePasswordView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -253,8 +253,8 @@
   "vista": "ValidarRecuperacionView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -272,8 +272,8 @@
   "vista": "RestablecerPasswordView"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -291,10 +291,10 @@
   "vista": "TokenClienteView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET",
    "PATCH"
@@ -311,10 +311,10 @@
   "vista": "CuentaView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -330,10 +330,10 @@
   "vista": "CuentaPasswordView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -349,10 +349,10 @@
   "vista": "CuentaDosPasosSolicitarView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -368,10 +368,10 @@
   "vista": "CuentaDosPasosConfirmarView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -387,10 +387,10 @@
   "vista": "CuentaDosPasosDesactivarView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -406,10 +406,10 @@
   "vista": "CuentaSesionesView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -425,10 +425,10 @@
   "vista": "CuentaCerrarOtrasSesionesView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "DELETE"
   ],
@@ -444,10 +444,10 @@
   "vista": "CuentaSesionDetalleView"
  },
  {
+  "area": "usuarios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET",
    "POST"
@@ -465,10 +465,10 @@
   "vista": "UsuariosView"
  },
  {
+  "area": "usuarios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "PATCH"
   ],
@@ -485,10 +485,10 @@
   "vista": "UsuarioDetalleView"
  },
  {
+  "area": "usuarios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -505,10 +505,10 @@
   "vista": "UsuarioReenviarInvitacionView"
  },
  {
+  "area": "usuarios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -525,10 +525,10 @@
   "vista": "UsuarioCerrarSesionesView"
  },
  {
+  "area": "estado",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET"
   ],
@@ -544,8 +544,8 @@
   "vista": "api_status"
  },
  {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -561,10 +561,10 @@
   "vista": "SaludView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -580,10 +580,10 @@
   "vista": "DiagnosticoRedView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET",
    "POST"
@@ -600,10 +600,10 @@
   "vista": "ConfiguracionWABAView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -619,10 +619,165 @@
   "vista": "WABATestConnectionView"
  },
  {
+  "area": "eventos",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "eventos-list-create",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EventoListCreateView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "DELETE",
+   "GET",
+   "PATCH"
+  ],
+  "name": "evento-detail",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EventoDetailView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET"
+  ],
+  "name": "eventos-eliminados",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/eliminados/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "EventosEliminadosView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-desvincular",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/desvincular/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "DesvincularEventoView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-solicitar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/solicitar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "SolicitarDesvinculacionView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-rechazar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/rechazar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RechazarDesvinculacionView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-reportar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/reportar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ReportarDesvinculacionView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-restaurar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/restaurar/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RestaurarEventoView"
+ },
+ {
+  "area": "configuracion",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "metodos": [
    "GET",
    "PATCH",
@@ -640,10 +795,10 @@
   "vista": "ConfiguracionPanelView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET",
    "POST"
@@ -660,10 +815,10 @@
   "vista": "InvitadoListCreateView"
  },
  {
+  "area": "exportacion",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -679,10 +834,10 @@
   "vista": "ExportarInvitadosExcelView"
  },
  {
+  "area": "exportacion",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -698,10 +853,10 @@
   "vista": "ColumnasExportacionView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -717,10 +872,10 @@
   "vista": "ImportarInvitadosExcelView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -736,10 +891,48 @@
   "vista": "EliminarInvitadosView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitados-eliminados",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/eliminados/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadosEliminadosView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-restaurar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/restaurar/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RestaurarInvitadosView"
+ },
+ {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "metodos": [
    "POST"
   ],
@@ -755,10 +948,10 @@
   "vista": "PedirDatosFaltantesView"
  },
  {
+  "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -774,10 +967,10 @@
   "vista": "AvisarDatosView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "DELETE",
    "GET",
@@ -795,10 +988,10 @@
   "vista": "InvitadoDetailView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -814,10 +1007,10 @@
   "vista": "CancelarInvitadoView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -833,10 +1026,10 @@
   "vista": "ReactivarInvitadoView"
  },
  {
+  "area": "inscripcion",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET"
   ],
@@ -852,10 +1045,10 @@
   "vista": "InscripcionInvitadoView"
  },
  {
+  "area": "inscripcion",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -871,10 +1064,29 @@
   "vista": "InscribirInvitadoView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
+  "metodos": [
+   "PUT"
+  ],
+  "name": "invitado-acompanantes",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/acompanantes/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "AcompanantesView"
+ },
+ {
+  "area": "invitados",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "metodos": [
    "GET"
   ],
@@ -890,10 +1102,10 @@
   "vista": "RespuestasInvitadoView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -909,10 +1121,10 @@
   "vista": "RestaurarRespuestaView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -928,10 +1140,10 @@
   "vista": "LimpiarRespuestaView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -947,10 +1159,10 @@
   "vista": "RevertirRespuestaView"
  },
  {
+  "area": "invitados",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET",
    "POST"
@@ -967,10 +1179,30 @@
   "vista": "InvitadoByTokenView"
  },
  {
+  "area": "invitacion_manual",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "invitado-invitacion-manual",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/invitacion-manual/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitacionManualView"
+ },
+ {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
   "metodos": [
    "POST"
   ],
@@ -983,13 +1215,13 @@
   "solo_usuarios": false,
   "throttle_scope": null,
   "throttles": [],
-  "vista": "EnviarInvitacionWABAView"
+  "vista": "EnvioWhatsappRetiradoView"
  },
  {
+  "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1002,13 +1234,13 @@
   "solo_usuarios": false,
   "throttle_scope": null,
   "throttles": [],
-  "vista": "EnviarMasivoWABAView"
+  "vista": "EnvioWhatsappRetiradoView"
  },
  {
+  "area": "mesas",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET",
    "POST"
@@ -1025,10 +1257,10 @@
   "vista": "MesaListCreateView"
  },
  {
+  "area": "mesas",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1044,10 +1276,10 @@
   "vista": "AsignarMesaView"
  },
  {
+  "area": "mesas",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "DELETE",
    "GET",
@@ -1065,10 +1297,10 @@
   "vista": "MesaDetailView"
  },
  {
+  "area": "asistencia",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET"
   ],
@@ -1084,10 +1316,10 @@
   "vista": "AsistenciaView"
  },
  {
+  "area": "asistencia",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1103,10 +1335,10 @@
   "vista": "IngresoInvitadoView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "DELETE",
    "GET",
@@ -1124,10 +1356,10 @@
   "vista": "ConfiguracionCorreoView"
  },
  {
+  "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1143,10 +1375,10 @@
   "vista": "CorreoTestView"
  },
  {
+  "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1162,10 +1394,10 @@
   "vista": "EnviarInvitacionCorreoView"
  },
  {
+  "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1181,10 +1413,10 @@
   "vista": "EnviarMasivoCorreoView"
  },
  {
+  "area": "chat",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "GET",
    "POST"
@@ -1201,10 +1433,10 @@
   "vista": "InvitadoMensajesView"
  },
  {
+  "area": "chat",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],
@@ -1220,10 +1452,10 @@
   "vista": "SimularRespuestaInvitadoView"
  },
  {
+  "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": true,
   "metodos": [
    "GET"
   ],
@@ -1239,8 +1471,46 @@
   "vista": "EnvioListView"
  },
  {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET"
+  ],
+  "name": "lotes-list",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/envios/lotes/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "LoteListView"
+ },
+ {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "lote-continuar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/envios/lotes/<int:pk>/continuar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ContinuarLoteView"
+ },
+ {
+  "area": null,
   "autenticacion": [],
-  "lectura_cliente": false,
   "metodos": [
    "GET",
    "POST"
@@ -1257,10 +1527,10 @@
   "vista": "MetaWebhookView"
  },
  {
+  "area": "asistente",
   "autenticacion": [
    "BearerTokenAuthentication"
   ],
-  "lectura_cliente": false,
   "metodos": [
    "POST"
   ],

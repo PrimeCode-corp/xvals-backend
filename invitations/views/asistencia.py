@@ -1,12 +1,14 @@
 """Vistas de la asistencia en la puerta del evento (`asistencia_service`)."""
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from invitations.services import asistencia_service
+from invitations.views.base import VistaDeEvento
+from security.permissions import Area
 
 
-class VistaAsistencia(APIView):
+class VistaAsistencia(VistaDeEvento):
     """Base: los `AsistenciaError` del servicio salen como su `status` y `data` (`{error, motivo?, errores?}`)."""
+    area = Area.ASISTENCIA
 
     def handle_exception(self, exc):
         if isinstance(exc, asistencia_service.AsistenciaError):
@@ -16,14 +18,13 @@ class VistaAsistencia(APIView):
 
 class AsistenciaView(VistaAsistencia):
     """
-    `GET /api/asistencia/` → 200 `{resumen, invitados}`: todos los invitados no eliminados, por nombre, cada uno con
+    `GET /api/asistencia/` → 200 `{resumen, invitados}`: todos los del evento no eliminados, por nombre, cada uno con
     `{id, nombre_completo, telefono, estado, puede_ingresar, pases_extra, mesa, ingreso_en, extras_ingresados}`.
     `resumen`: `{invitados, invitados_ingresados, personas, personas_ingresadas}` (personas = titular + pases extra).
     """
-    lectura_cliente = True  # el rol cliente puede leer (GET)
 
     def get(self, request):
-        return Response(asistencia_service.listar())
+        return Response(asistencia_service.listar(self.evento))
 
 
 class IngresoInvitadoView(VistaAsistencia):
@@ -36,4 +37,4 @@ class IngresoInvitadoView(VistaAsistencia):
 
     def post(self, request, pk):
         ingreso, extras = asistencia_service.validar(request.data)
-        return Response(asistencia_service.registrar(pk, ingreso, extras))
+        return Response(asistencia_service.registrar(self.invitados(), pk, ingreso, extras))

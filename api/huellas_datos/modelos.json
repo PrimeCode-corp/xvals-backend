@@ -634,6 +634,22 @@
     "unique": true
    },
    {
+    "columna": "evento_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "evento",
+    "max_length": null,
+    "nombre": "evento",
+    "null": true,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "configuracion_panel",
+    "tipo": "OneToOneField",
+    "unique": true
+   },
+   {
     "columna": "dni_activo",
     "db_default": null,
     "db_index": false,
@@ -1301,7 +1317,7 @@
   "unique_together": []
  },
  "evento": {
-  "base_manager_name": null,
+  "base_manager_name": "todos",
   "campos": [
    {
     "columna": "id",
@@ -1319,7 +1335,7 @@
     "columna": "slug",
     "db_default": null,
     "db_index": true,
-    "default": "'xv-amanda'",
+    "default": null,
     "max_length": 80,
     "nombre": "slug",
     "null": false,
@@ -1331,9 +1347,53 @@
     "columna": "nombre_quinceanera",
     "db_default": null,
     "db_index": false,
-    "default": "'Amanda'",
+    "default": null,
     "max_length": 150,
     "nombre": "nombre_quinceanera",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "planner_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "planner",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "eventos_planificados",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "anfitrion_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "anfitrion",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "evento_propio",
+    "tipo": "OneToOneField",
+    "unique": true
+   },
+   {
+    "columna": "estado",
+    "db_default": "EstadoEvento.ACTIVO",
+    "db_index": false,
+    "default": "EstadoEvento.ACTIVO",
+    "max_length": 12,
+    "nombre": "estado",
     "null": false,
     "primary_key": false,
     "tipo": "CharField",
@@ -1383,7 +1443,7 @@
     "columna": "lugar_nombre",
     "db_default": null,
     "db_index": false,
-    "default": "'Local Principal'",
+    "default": null,
     "max_length": 150,
     "nombre": "lugar_nombre",
     "null": false,
@@ -1488,6 +1548,76 @@
     "unique": false
    },
    {
+    "columna": "uuid_publico",
+    "db_default": "UUID4()",
+    "db_index": false,
+    "default": "callable:uuid4",
+    "max_length": 32,
+    "nombre": "uuid_publico",
+    "null": false,
+    "primary_key": false,
+    "tipo": "UUIDField",
+    "unique": true
+   },
+   {
+    "columna": "formato_enlace",
+    "db_default": "FormatoEnlace.TOKEN",
+    "db_index": false,
+    "default": "FormatoEnlace.TOKEN",
+    "max_length": 8,
+    "nombre": "formato_enlace",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": false,
+    "columna": "eliminado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "eliminado_en",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "columna": "eliminado_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "eliminado_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "anfitrion_al_eliminar_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "anfitrion_al_eliminar",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
     "auto_now": false,
     "auto_now_add": true,
     "columna": "creado_en",
@@ -1521,11 +1651,88 @@
   "indices": [],
   "m2m": [],
   "managers": [
-   "objects"
+   "objects",
+   "todos"
   ],
   "modelo": "Evento",
   "ordering": [
    "fecha"
+  ],
+  "unique_together": []
+ },
+ "invitacion_manual": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "invitado_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "invitado",
+    "max_length": null,
+    "nombre": "invitado",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "invitaciones_manuales",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "registrada_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "registrada_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "InvitacionManual",
+  "ordering": [
+   "-creado_en",
+   "-id"
   ],
   "unique_together": []
  },
@@ -1903,6 +2110,46 @@
     "unique": false
    },
    {
+    "columna": "eliminado_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "eliminado_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "eliminado_por_aplicacion",
+    "db_default": "False",
+    "db_index": false,
+    "default": "False",
+    "max_length": null,
+    "nombre": "eliminado_por_aplicacion",
+    "null": false,
+    "primary_key": false,
+    "tipo": "BooleanField",
+    "unique": false
+   },
+   {
+    "columna": "mesa_al_eliminar",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "mesa_al_eliminar",
+    "null": true,
+    "primary_key": false,
+    "tipo": "PositiveSmallIntegerField",
+    "unique": false
+   },
+   {
     "auto_now": false,
     "auto_now_add": true,
     "columna": "creado_en",
@@ -2077,6 +2324,42 @@
     "primary_key": false,
     "tipo": "DateTimeField",
     "unique": false
+   },
+   {
+    "columna": "parametros",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "parametros",
+    "null": true,
+    "primary_key": false,
+    "tipo": "JSONField",
+    "unique": false
+   },
+   {
+    "columna": "huella",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "huella",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "clave",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "clave",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
    }
   ],
   "constraints": [],
@@ -2220,6 +2503,140 @@
   "modelo": "MensajeChat",
   "ordering": [
    "creado_en"
+  ],
+  "unique_together": []
+ },
+ "mensaje_lote": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "lote_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "lote_envio",
+    "max_length": null,
+    "nombre": "lote",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "mensajes",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "invitado_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "invitado",
+    "max_length": null,
+    "nombre": "invitado",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "mensajes_lote",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "estado",
+    "db_default": null,
+    "db_index": false,
+    "default": "EstadoMensajeLote.ENVIANDO",
+    "max_length": 10,
+    "nombre": "estado",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "clave",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "clave",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "error_codigo",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 50,
+    "nombre": "error_codigo",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": true,
+    "auto_now_add": false,
+    "columna": "actualizado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "actualizado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [
+   {
+    "fields": [
+     "lote",
+     "invitado"
+    ],
+    "name": "mensaje_lote_uno_por_invitado",
+    "tipo": "UniqueConstraint"
+   }
+  ],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "MensajeLote",
+  "ordering": [
+   "pk"
   ],
   "unique_together": []
  },
@@ -2409,6 +2826,18 @@
     "unique": false
    },
    {
+    "columna": "apellidos",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 150,
+    "nombre": "apellidos",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "columna": "dni",
     "db_default": null,
     "db_index": false,
@@ -2550,7 +2979,7 @@
     "columna": "rol",
     "db_default": null,
     "db_index": false,
-    "default": "Rol.ADMINISTRADOR",
+    "default": "Rol.ANFITRION",
     "max_length": 15,
     "nombre": "rol",
     "null": false,
@@ -3087,6 +3516,201 @@
   "modelo": "SesionPanel",
   "ordering": [
    "-creado"
+  ],
+  "unique_together": []
+ },
+ "solicitud_desvinculacion": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "evento_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "evento",
+    "max_length": null,
+    "nombre": "evento",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "solicitudes_desvinculacion",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "anfitrion_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "anfitrion",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "planner_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "planner",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "estado",
+    "db_default": null,
+    "db_index": false,
+    "default": "EstadoSolicitud.PENDIENTE",
+    "max_length": 10,
+    "nombre": "estado",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "motivo",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 500,
+    "nombre": "motivo",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "respuesta",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 500,
+    "nombre": "respuesta",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "reporte",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 500,
+    "nombre": "reporte",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "respuesta_equipo",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 500,
+    "nombre": "respuesta_equipo",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "respondida_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "respondida_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": false,
+    "columna": "respondida_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "respondida_en",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": false,
+    "columna": "reportada_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "reportada_en",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "SolicitudDesvinculacion",
+  "ordering": [
+   "-pk"
   ],
   "unique_together": []
  },

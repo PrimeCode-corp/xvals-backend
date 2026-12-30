@@ -11,6 +11,7 @@ from api.models import Invitado
 from common.pruebas import IP_CF, IP_DIRECTA, IP_RAILWAY, IP_VISITANTE
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
+from invitations.pruebas import evento_de_prueba
 
 
 @override_settings(API_REQUIERE_TOKEN=True)
@@ -19,7 +20,7 @@ class ClienteApiTests(TestCase):
         cache.clear()
         self.client = APIClient()
         self.cliente, self.auth, self.secret = auth_service.crear_cliente("invitacion")
-        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        self.inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
 
     def test_canje_y_secret_hasheado(self):
         from api.models import ClienteApi
@@ -47,6 +48,9 @@ class ClienteApiTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True)
 class AccesoClienteTests(TestCase):
+    def setUp(self):
+        evento_de_prueba()
+
     def bearer(self, acceso):
         cache.clear()
         _, auth, secret = auth_service.crear_cliente(f"front-{acceso}", acceso)
@@ -60,7 +64,7 @@ class AccesoClienteTests(TestCase):
         c = self.bearer("panel")
         self.assertEqual(c.get("/api/invitados/").status_code, 200)
         self.assertEqual(c.get("/api/envios/").status_code, 200)
-        inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz")
+        inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
         self.assertEqual(c.get(f"/api/invitacion/{inv.token}/").status_code, 200)
         # Las credenciales de WABA / Mailtrap siempre piden usuario
         self.assertEqual(c.get("/api/waba/config/").status_code, 403)
@@ -85,7 +89,8 @@ class AccesoClienteTests(TestCase):
 class RolesPermisosTests(TestCase):
     def setUp(self):
         cache.clear()
-        self.inv = Invitado.objects.create(nombres="Ana", ap_paterno="Ruiz", correo="ana@correo.com")
+        self.inv = Invitado.objects.create(evento=evento_de_prueba(),
+                                           nombres="Ana", ap_paterno="Ruiz", correo="ana@correo.com")
 
     def test_rol_en_login_y_cuenta(self):
         _usuario_con_rol("lucia", "cliente")
@@ -102,7 +107,7 @@ class RolesPermisosTests(TestCase):
         _usuario_con_rol("lucia", "cliente")
         c, _ = _cliente_http("lucia")
         for url in ("/api/invitados/", f"/api/invitados/{self.inv.pk}/", f"/api/invitados/{self.inv.pk}/respuestas/",
-                    "/api/envios/", "/api/configuracion/", "/api/status/", f"/api/invitados/token/{self.inv.token}/",
+                    "/api/envios/", "/api/configuracion/", "/api/status/",
                     "/api/cuenta/", "/api/cuenta/sesiones/", "/api/salud/"):
             self.assertEqual(c.get(url).status_code, 200, url)
         # Los datos son los mismos que ve un administrador
@@ -117,8 +122,16 @@ class RolesPermisosTests(TestCase):
             ("post", f"/api/invitados/{self.inv.pk}/enviar-waba/", {}),
             ("post", f"/api/invitados/{self.inv.pk}/enviar-correo/", {}),
             ("post", "/api/invitados/enviar-masivo-waba/", {}),
+            ("get", f"/api/invitados/{self.inv.pk}/invitacion-manual/", None),
+            ("post", f"/api/invitados/{self.inv.pk}/invitacion-manual/", {}),
             ("post", "/api/invitados/enviar-masivo-correo/", {}),
             ("post", "/api/invitados/pedir-datos/", {}),
+            ("get", "/api/envios/lotes/", None),
+            ("post", "/api/envios/lotes/1/continuar/", {}),
+            ("post", f"/api/eventos/{self.inv.evento_id}/desvincular/", {"conserva": "planner"}),
+            ("post", f"/api/eventos/{self.inv.evento_id}/solicitar-desvinculacion/", {}),
+            ("post", f"/api/eventos/{self.inv.evento_id}/rechazar-desvinculacion/", {"respuesta": "No"}),
+            ("post", f"/api/eventos/{self.inv.evento_id}/reportar-desvinculacion/", {}),
             ("post", f"/api/invitados/{self.inv.pk}/limpiar-respuesta/", {}),
             ("get", f"/api/invitados/{self.inv.pk}/mensajes/", None),
             ("post", f"/api/invitados/{self.inv.pk}/mensajes/", {"texto": "hola"}),

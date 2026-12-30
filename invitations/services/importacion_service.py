@@ -8,7 +8,7 @@ demás). Las que fallan vuelven con sus datos y el error por campo para corregir
 reenviarlas como JSON (`importar_filas`). Las reglas son las del registro manual (`InvitadoSerializer`)
 con la configuración del panel (`ConfiguracionPanel`):
 
-- Columnas obligatorias: solo CORREO o TELEFONO (como en el panel, lo único obligatorio es un contacto; los
+- Columnas obligatorias: CORREO y TELEFONO (como en el panel, lo único obligatorio es el contacto; los
   "obligatorios" de Ajustes los pide el formulario público). Un campo inactivo se ignora aunque venga.
 - Repetidos: un DNI ya registrado se omite (no se duplica ni se sobrescribe). Si la fila no trae DNI (o el
   DNI está inactivo), se reconoce por nombres + apellido paterno + correo o celular; y un invitado SIN nombre,
@@ -22,8 +22,8 @@ from io import BytesIO
 from django.db import transaction
 from openpyxl import load_workbook
 
-from api.models import ConfiguracionPanel, Evento, Invitado, OrigenInvitado
-from invitations.serializers import MENSAJE_CONTACTO, InvitadoSerializer
+from api.models import ConfiguracionPanel, Invitado, OrigenInvitado, configuracion_panel
+from invitations.serializers import InvitadoSerializer
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services.exportacion_service import COLUMNAS
 
@@ -59,14 +59,6 @@ class ImportacionError(Exception):
         self.mensaje = mensaje
 
 
-def evento_por_defecto() -> Evento:
-    """Evento al que se asignan los invitados nuevos (se crea si aún no hay ninguno)."""
-    evento = Evento.objects.first()
-    if not evento:
-        evento = Evento.objects.create(slug="xv-amanda", nombre_quinceanera="Amanda", lugar_nombre="Local Principal")
-    return evento
-
-
 def campos_activos(config: ConfiguracionPanel) -> list:
     """Campos de la importación/exportación que aplican con esta configuración (en el orden de COLUMNAS)."""
     return [c for c in CAMPOS if config.activo(c)]
@@ -89,14 +81,13 @@ def _texto_celda(valor, campo: str) -> str:
     return texto
 
 
-def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: bool = False) -> list:
+def leer_excel(contenido: bytes, config: ConfiguracionPanel, completar: bool = False) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
-    Al registrar solo exige una columna CORREO o TELEFONO. Para completar datos (`completar`) ninguna: el archivo
+    Al registrar exige las columnas CORREO y TELEFONO. Para completar datos (`completar`) ninguna: el archivo
     puede traer solo las columnas que identifican (DNI, o NOMBRE + APELLIDO PATERNO + CORREO o TELEFONO, o solo
     CORREO / TELEFONO) y las que se llenan.
     """
-    config = config or ConfiguracionPanel.actual()
     if len(contenido) > MAX_BYTES:
         raise ImportacionError("El archivo pesa más de 5 MB.")
     try:
@@ -111,13 +102,14 @@ def leer_excel(contenido: bytes, config: ConfiguracionPanel = None, completar: b
         campo = ENCABEZADOS.get(_normalizar_encabezado(valor))
         if campo and campo not in indices:
             indices[campo] = indice
-    # Al registrar, cada invitado necesita correo o celular. Para completar no: el invitado ya existe (ya tiene
-    # uno) y se le reconoce también por DNI; una fila que no corresponda a nadie se omite.
-    if not completar and not {"correo", "telefono"} & indices.keys():
+    # Al registrar, cada invitado necesita correo y celular. Para completar no: el invitado ya existe y se le reconoce
+    # también por DNI; una fila que no corresponda a nadie se omite.
+    ausentes = [c for c in ("correo", "telefono") if c not in indices]
+    if not completar and ausentes:
         libro.close()
         formato = [COLUMNAS[CAMPOS.index(c)] for c in campos_activos(config)]
         raise ImportacionError(
-            f"Al archivo le faltan columnas: CORREO o TELEFONO. Usa el formato de la exportación: "
+            f"Al archivo le faltan columnas: {' y '.join(c.upper() for c in ausentes)}. Usa el formato de la exportación: "
             f"{', '.join(formato)}."
         )
 
@@ -145,20 +137,8 @@ def _plano(errores) -> dict:
     for campo, mensajes in errores.items():
         mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
         plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
-    return plano
-
-
-def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
-    """
-    Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa el contacto si otro campo ya
-    falló, así que se agrega aquí para mostrar todo lo que hay que corregir de una vez.
-    """
-    plano = _plano(errores)
     if "pases_asignados" in plano:  # un solo mensaje: texto, decimal, negativo o mayor que 19
         plano["pases_asignados"] = MENSAJE_PASES
-    if not (datos.get("correo") or datos.get("telefono")):  # lo único obligatorio: correo o celular
-        for campo in ("correo", "telefono"):
-            plano.setdefault(campo, MENSAJE_CONTACTO)
     return plano
 
 
@@ -182,13 +162,30 @@ def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionP
     return claves
 
 
-class _Registrados:
-    """Participantes ya registrados, por DNI y por nombre + contacto (se actualiza al importar)."""
+def identidad(nombres, ap_paterno, ap_materno, correo, telefono) -> tuple:
+    """Lo que hace iguales a dos invitados al crear uno a mano (`identicos`) y al restaurar (`eliminados_service`)."""
+    return *(_normalizar(p) for p in (nombres, ap_paterno, ap_materno, correo)), telefono or ""
 
-    def __init__(self, config: ConfiguracionPanel):
+
+def identicos(evento, datos: dict) -> list:
+    """
+    Los ya registrados en el evento con los mismos nombres, apellidos, correo y celular que `datos` (validados por
+    `InvitadoSerializer`), para avisar al crear uno a mano. Más estricto que la importación a propósito: en una familia es
+    normal compartir correo o celular.
+    """
+    campos = ("nombres", "ap_paterno", "ap_materno", "correo", "telefono")
+    buscado = identidad(*(datos.get(c) for c in campos))
+    mismos = Invitado.objects.filter(evento=evento, correo__iexact=datos["correo"], telefono=datos["telefono"])
+    return [i for i in mismos.order_by("id") if identidad(*(getattr(i, c) for c in campos)) == buscado]
+
+
+class _Registrados:
+    """Participantes ya registrados en el evento, por DNI y por nombre + contacto (se actualiza al importar)."""
+
+    def __init__(self, evento, config: ConfiguracionPanel):
         self.config = config
         self.por_dni, self.por_persona = {}, {}
-        for invitado in Invitado.objects.all():
+        for invitado in Invitado.objects.filter(evento=evento):
             self.agregar(invitado)
 
     def agregar(self, invitado):
@@ -218,29 +215,34 @@ class _Registrados:
         return None, None
 
 
-def _completar(invitado, datos: dict, activos: list, config: ConfiguracionPanel):
+@transaction.atomic
+def _completar(pk: int, datos: dict, activos: list, config: ConfiguracionPanel):
     """
-    Llena solo los datos vacíos del participante con los de la fila. Devuelve (campos completados, errores):
-    `([], None)` si no había nada que completar. Los pases extra no entran: 0 es un valor válido, no un vacío.
+    Llena solo los datos vacíos del participante con los de la fila. Devuelve (invitado, campos completados, errores):
+    sin campos ni errores si no había nada que completar; `(None, [], None)` si lo eliminaron desde que se leyó la
+    lista (se vuelve a leer, bloqueado: guardar reescribe la fila entera y lo devolvería).
+    Los pases extra no entran: 0 es un valor válido, no un vacío.
     """
+    invitado = Invitado.objects.select_for_update().filter(pk=pk).first()
+    if invitado is None:
+        return None, [], None
     vacios = {}
     for campo in ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono"):
         actual = invitado.documento if campo == "dni" else getattr(invitado, campo)
         if campo in activos and datos[campo] and not str(actual or "").strip():
             vacios[campo] = datos[campo]
     if not vacios:
-        return [], None
+        return invitado, [], None
     serializer = InvitadoSerializer(invitado, data=vacios, partial=True, context={"config": config})
     if not serializer.is_valid():
-        return [], _plano(serializer.errors)  # solo errores de formato (DNI, correo o celular inválidos)
-    with transaction.atomic():
-        serializer.save()
-    return list(vacios), None
+        return invitado, [], _plano(serializer.errors)  # solo errores de formato (DNI, correo o celular inválidos)
+    serializer.save()
+    return invitado, list(vacios), None
 
 
-def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bool = False) -> dict:
+def importar_filas(evento, filas: list, completar: bool = False) -> dict:
     """
-    Registra cada fila con las reglas del panel. Devuelve el resumen:
+    Registra cada fila en el evento con las reglas del panel; los repetidos se buscan solo en él. Devuelve el resumen:
     `{total, importados, completados: [{fila, id, campos}], omitidos: [{fila, datos, motivo}],
     errores: [{fila, datos, errores: {campo: msg}}]}`.
     `completar=True`: solo completa. Si el participante ya existe (por DNI, o nombre + correo/celular), se le
@@ -249,10 +251,9 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
     """
     if len(filas) > MAX_FILAS:
         raise ImportacionError(f"Se pueden importar hasta {MAX_FILAS} participantes por vez.")
-    config = config or ConfiguracionPanel.actual()
+    config = configuracion_panel(evento.pk)
     activos = campos_activos(config)
-    evento = evento_por_defecto()
-    registrados = _Registrados(config)
+    registrados = _Registrados(evento, config)
     vistos = {}  # clave → fila del archivo donde apareció primero
     importados, completados, omitidos, errores = [], [], [], []
 
@@ -274,9 +275,11 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
             continue
 
         existente, por = registrados.buscar(datos)
+        campos = error = None
+        if existente and completar:
+            existente, campos, error = _completar(existente.pk, datos, activos, config)
         if existente:
             if completar:
-                campos, error = _completar(existente, datos, activos, config)
                 if error:
                     errores.append({"fila": numero, "datos": datos, "errores": error})
                     continue
@@ -304,7 +307,7 @@ def importar_filas(filas: list, config: ConfiguracionPanel = None, completar: bo
         serializer = InvitadoSerializer(data=envio, context={"config": config})
         if not serializer.is_valid():
             errores.append({"fila": numero, "datos": datos,
-                            "errores": _errores_fila(serializer.errors, datos, config)})
+                            "errores": _plano(serializer.errors)})
             continue
         with transaction.atomic():
             invitado = serializer.save(evento=evento, origen=OrigenInvitado.IMPORTACION)

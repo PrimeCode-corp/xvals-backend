@@ -61,6 +61,8 @@ ENTORNO_FIJO = {
     "PERMISO_INVITACION_SEGUNDOS": 30 * 60,
     "MAILTRAP_REPLY_TO": "",
     "WABA_OTP_IDIOMA": "es_PE",
+    "OTP_MAX_WHATSAPP_HORA": 2,
+    "CHAT_ACTIVO": True,  # apagado por defecto: sus tests siguen corriendo
 }
 LIMITES_FIJOS = {"invitacion": "30/min", "login": "10/min", "recuperacion": "10/min"}
 HANDLER_CONSOLA = "consola"  # nombre del handler en `LOGGING`

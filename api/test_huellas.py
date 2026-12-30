@@ -75,7 +75,7 @@ def huella_urls() -> list:
                 "throttle_scope": getattr(vista, "throttle_scope", None),
                 "solo_superadmin": bool(getattr(vista, "solo_superadmin", False)),
                 "solo_usuarios": bool(getattr(vista, "solo_usuarios", False)),
-                "lectura_cliente": bool(getattr(vista, "lectura_cliente", False)),
+                "area": getattr(vista, "area", None),
             })
         else:
             fila["vista"] = getattr(patron.callback, "__name__", repr(patron.callback))

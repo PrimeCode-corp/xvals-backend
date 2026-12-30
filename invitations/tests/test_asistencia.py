@@ -5,9 +5,10 @@ from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
-from api.models import ConfiguracionPanel, EstadoInvitado, Evento, Invitado, Mesa, Pase
+from api.models import EstadoInvitado, Evento, Invitado, Mesa, Pase
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
+from invitations.pruebas import config_de_prueba
 
 URL = "/api/asistencia/"
 CLAVES_FILA = {"id", "nombre_completo", "telefono", "estado", "puede_ingresar", "pases_extra", "mesa", "ingreso_en",
@@ -88,7 +89,7 @@ class ListaAsistenciaTests(BaseAsistencia):
     def test_el_nombre_omite_el_apellido_materno_inactivo(self):
         ana = self.invitado(ap_materno="Soto")
         self.assertEqual(self.fila(ana)["nombre_completo"], "Ana Ruiz Soto")
-        config = ConfiguracionPanel.actual()
+        config = config_de_prueba()
         config.ap_materno_activo = False
         config.save()
         cache.clear()

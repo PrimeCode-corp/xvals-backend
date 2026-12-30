@@ -14,7 +14,6 @@ from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from api.models import EstadoInvitado, Invitado, Mesa
-from invitations.services.importacion_service import evento_por_defecto
 
 MAX_MESAS = 300  # tope de la lista (`GET /api/mesas/` no pagina)
 MAX_CAPACIDAD = 500
@@ -38,21 +37,21 @@ def _invalido(errores: dict) -> MesaError:
     return MesaError(400, {"error": "Revisa los datos de la mesa.", "errores": errores})
 
 
-def con_ocupacion(queryset=None):
+def con_ocupacion(mesas):
     """
     Mesas con `ocupados` (invitados sentados, sin pases extra) y `confirmados` (los que asistirán), en una sola
     consulta. Los invitados eliminados no cuentan.
     """
-    queryset = Mesa.objects.all() if queryset is None else queryset
     sentados = Q(invitados__registro_activo=True)
-    return queryset.annotate(
+    return mesas.annotate(
         ocupados=Count("invitados", filter=sentados),
         confirmados=Count("invitados", filter=sentados & Q(invitados__estado=EstadoInvitado.CONFIRMADO)),
     ).order_by("numero")
 
 
-def obtener(pk: int) -> Mesa:
-    mesa = con_ocupacion().filter(pk=pk).first()
+# `mesas`: el queryset de las que puede tocar quien llama (`eventos_service`); fuera de él, 404
+def obtener(mesas, pk: int) -> Mesa:
+    mesa = con_ocupacion(mesas).filter(pk=pk).first()
     if mesa is None:
         raise MesaError(404, {"error": "La mesa no existe.", "motivo": "mesa_no_encontrada"})
     return mesa
@@ -66,9 +65,8 @@ def _error_numero(numero: int) -> MesaError:
     return _invalido({"numero": [f"Ya existe la mesa {numero}."]})
 
 
-def crear(datos: dict) -> Mesa:
+def crear(evento, datos: dict) -> Mesa:
     """`datos`: `{numero?, nombre?, capacidad?}` ya validados. Sin `numero`, el siguiente al mayor que exista."""
-    evento = evento_por_defecto()
     try:
         with transaction.atomic():
             if Mesa.objects.filter(evento=evento).count() >= MAX_MESAS:
@@ -85,14 +83,14 @@ def crear(datos: dict) -> Mesa:
                 campo: datos[campo] for campo in ("nombre", "capacidad") if campo in datos})
     except IntegrityError:  # otra petición creó ese número a la vez (restricción única)
         raise _error_numero(numero)
-    return obtener(mesa.pk)
+    return obtener(evento.mesas, mesa.pk)
 
 
-def editar(pk: int, datos: dict) -> Mesa:
+def editar(mesas, pk: int, datos: dict) -> Mesa:
     """`datos`: `{numero?, nombre?, capacidad?}` ya validados. La capacidad no baja de los invitados ya sentados."""
     try:
         with transaction.atomic():
-            mesa = Mesa.objects.select_for_update().filter(pk=pk).first()
+            mesa = mesas.select_for_update().filter(pk=pk).first()
             if mesa is None:
                 raise MesaError(404, {"error": "La mesa no existe.", "motivo": "mesa_no_encontrada"})
             numero = datos.get("numero", mesa.numero)
@@ -110,13 +108,13 @@ def editar(pk: int, datos: dict) -> Mesa:
                 mesa.save(update_fields=[*campos, "actualizado_en"])
     except IntegrityError:
         raise _error_numero(datos.get("numero"))
-    return obtener(pk)
+    return obtener(mesas, pk)
 
 
-def eliminar(pk: int) -> int:
+def eliminar(mesas, pk: int) -> int:
     """Elimina la mesa. Sus invitados quedan sin mesa. Devuelve cuántos invitados quedaron libres."""
     with transaction.atomic():
-        mesa = Mesa.objects.select_for_update().filter(pk=pk).first()
+        mesa = mesas.select_for_update().filter(pk=pk).first()
         if mesa is None:
             raise MesaError(404, {"error": "La mesa no existe.", "motivo": "mesa_no_encontrada"})
         # Explícito (y no solo por el SET_NULL de la relación) para dejar la fecha de cambio en cada invitado
@@ -145,10 +143,10 @@ def validar_mesa(valor):
     return valor
 
 
-def asignar(mesa_id, ids: list) -> dict:
+def asignar(evento, mesa_id, ids: list) -> dict:
     """
     Sienta a esos invitados en la mesa (`mesa_id`) o les quita la mesa (`mesa_id=None`). Un invitado que estaba en
-    otra mesa se mueve. Todo o nada: si no caben todos → 409 `mesa_llena` y no se sienta a ninguno.
+    otra mesa se mueve. La mesa y los invitados son del `evento`. Todo o nada: si no caben todos → 409 `mesa_llena` y no se sienta a ninguno.
 
     Devuelve `{mesa: <id | None>, asignados, movidos, sin_cambio}`: `asignados` cambiaron de mesa en esta llamada
     (`movidos`: los que venían de otra); `sin_cambio` ya estaban así.
@@ -157,10 +155,10 @@ def asignar(mesa_id, ids: list) -> dict:
         mesa = None
         if mesa_id is not None:
             # El bloqueo de la mesa pone en fila a quienes la llenan a la vez: la capacidad nunca se pasa
-            mesa = Mesa.objects.select_for_update().filter(pk=mesa_id).first()
+            mesa = evento.mesas.select_for_update().filter(pk=mesa_id).first()
             if mesa is None:
                 raise MesaError(404, {"error": "La mesa no existe.", "motivo": "mesa_no_encontrada"})
-        actuales = dict(Invitado.objects.filter(pk__in=ids).values_list("pk", "mesa_id"))
+        actuales = dict(Invitado.objects.filter(evento=evento, pk__in=ids).values_list("pk", "mesa_id"))
         faltan = [i for i in ids if i not in actuales]
         if faltan:
             mensaje = f"{len(faltan)} participante(s) ya no existen. Actualiza la lista e inténtalo de nuevo."
@@ -178,8 +176,13 @@ def asignar(mesa_id, ids: list) -> dict:
                               f"{len(por_cambiar)} participante(s)."),
                     "capacidad": mesa.capacidad, "ocupados": ocupados, "disponibles": libres,
                 })
+        sin_cambio = len(actuales) - len(por_cambiar)
         if por_cambiar:
+            # A quien eliminaron desde que se leyó no se le sienta ni se le cuenta
+            quedan = set(Invitado.objects.select_for_update().filter(pk__in=por_cambiar).order_by("pk")
+                         .values_list("pk", flat=True))
+            por_cambiar = [pk for pk in por_cambiar if pk in quedan]
             Invitado.objects.filter(pk__in=por_cambiar).update(mesa=mesa, actualizado_en=timezone.now())
     movidos = sum(1 for pk in por_cambiar if actuales[pk] is not None) if mesa_id is not None else 0
     return {"mesa": mesa_id, "asignados": len(por_cambiar), "movidos": movidos,
-            "sin_cambio": len(actuales) - len(por_cambiar)}
+            "sin_cambio": sin_cambio}

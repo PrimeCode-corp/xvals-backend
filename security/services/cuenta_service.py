@@ -31,6 +31,8 @@ from api.models import (
     CodigoDosPasos, DesafioLogin, RecuperacionPassword, SesionPanel, TipoBloqueo, perfil_seguridad_de,
     rol_usuario,
 )
+from invitations.services import eventos_service
+from security.permissions import ASIGNABLES, EQUIPO
 from security.services import login_service
 from common.services.utilidades import enmascarar_correo
 from messaging.services.correo_transporte import enviar_correo_simple
@@ -75,7 +77,7 @@ def dos_pasos(user) -> dict:
 
 
 def datos_cuenta(user) -> dict:
-    estado = dos_pasos(user)
+    estado, rol = dos_pasos(user), rol_usuario(user)
     return {
         "id": str(user.pk),
         "username": user.get_username(),
@@ -84,7 +86,12 @@ def datos_cuenta(user) -> dict:
         "name": user.get_full_name() or user.get_username(),
         "email": user.email,
         "es_superusuario": user.is_superuser,
-        "rol": rol_usuario(user),
+        "rol": rol,
+        "roles_asignables": list(ASIGNABLES.get(rol, ())),  # al crear usuarios; vacía = no gestiona usuarios
+        "puede_crear_anfitrion_sin_evento": rol in EQUIPO,
+        "puede_restaurar_eventos": rol in EQUIPO,
+        "chat_activo": settings.CHAT_ACTIVO,
+        "eventos": eventos_service.cuenta(user),
         "fecha_registro": _iso(user.date_joined),
         "ultimo_acceso": _iso(user.last_login),
         "password_cambiada_en": _iso(perfil_seguridad_de(user).password_cambiada_en),

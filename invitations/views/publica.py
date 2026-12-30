@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.models import ConfiguracionPanel
+from api.models import configuracion_panel
 from common.red import _ip_cliente
 from common.throttling import ThrottlePorIp
 from invitations.serializers import (
@@ -28,10 +28,18 @@ class InvitacionPublicaBaseView(APIView):
     """
     Base de los endpoints de la invitación: exigen un Bearer de cliente de la API (o de usuario),
     con límite por IP (`DEFAULT_THROTTLE_RATES["invitacion"]`) y `InvitacionError` → respuesta HTTP.
+    Las rutas con el token en la dirección aceptan `?evento=<uuid_publico>`: 404 si el invitado no es de ese evento. Es
+    obligatorio en los eventos con formato de enlace `uuid`. `POST /api/respuestas/` no lo lleva: su permiso, que solo se
+    obtiene por esas rutas, ya es de un invitado.
     """
     permission_classes = [PermisoCliente]
     throttle_classes = [ThrottlePorIp]
     throttle_scope = "invitacion"
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)  # primero el Bearer y el límite por IP
+        if "token" in kwargs:
+            invitacion_service.comprobar_evento(kwargs["token"], request.query_params.get("evento"))
 
     def throttled(self, request, wait):
         espera = math.ceil(wait) if wait else 60
@@ -52,14 +60,14 @@ class InvitacionPublicaView(InvitacionPublicaBaseView):
 
 
 class InvitacionOtpView(InvitacionPublicaBaseView):
-    """`POST /api/invitacion/<token>/otp/` con {canal}: envía el código de 6 dígitos."""
+    """`POST /api/invitacion/<token>/otp/` con {canal?}: envía el código de 6 dígitos (`invitacion_service.solicitar_otp`)."""
 
     def post(self, request, token):
         invitado = invitacion_service.obtener_invitacion(token)
         serializer = SolicitudOtpSerializer(data=request.data)
         if not serializer.is_valid():
             return Response({"error": "Canal no válido.", "errores": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(invitacion_service.solicitar_otp(invitado, serializer.validated_data["canal"]))
+        return Response(invitacion_service.solicitar_otp(invitado, serializer.validated_data.get("canal")))
 
 
 class InvitacionOtpVerificarView(InvitacionPublicaBaseView):
@@ -95,9 +103,9 @@ class InvitacionPermisoView(InvitacionPublicaBaseView):
 class InvitacionDatosView(InvitacionPublicaBaseView):
     """
     `POST /api/invitacion/<token>/datos/` con `Authorization: Bearer <permiso>` y {nombres, ap_paterno,
-    ap_materno, dni}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes_si_asiste`;
+    ap_materno, dni, correo, telefono}: el invitado completa los datos obligatorios que le faltan (`datos_faltantes_si_asiste`;
     a quien no asistirá no se le exige nada) y, si quiere, los opcionales vacíos (`datos_opcionales`). Solo
-    llena campos vacíos; correo y celular (`CAMPOS_CONTACTO`) se aceptan y se ignoran. 400
+    llena campos vacíos; correo y celular, si le faltan, se aceptan sin exigirlos. 400
     `{error, errores: {campo: [msg]}}`. No consume el permiso ni cambia la respuesta: sirve también a quien ya
     confirmó. 200 `{completados, ...datos_completos}` (`datos`, `datos_faltantes`, `datos_faltantes_si_asiste`,
     `datos_opcionales`, `bloqueada`, `motivo_bloqueo`, `respuesta`).
@@ -108,7 +116,7 @@ class InvitacionDatosView(InvitacionPublicaBaseView):
     def post(self, request, token):
         invitado, _, _, _ = invitacion_service.validar_permiso(_permiso_de(request), token)
         serializer = DatosFaltantesSerializer(
-            data=request.data, context={"invitado": invitado, "config": ConfiguracionPanel.actual()})
+            data=request.data, context={"invitado": invitado, "config": configuracion_panel(invitado.evento_id)})
         if not serializer.is_valid():
             return Response({"error": "Revisa los datos del formulario.", "errores": serializer.errors},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -145,7 +153,7 @@ class RespuestaInvitacionView(InvitacionPublicaBaseView):
             permiso_id=permiso_id,
         )
         # El permiso ya no sirve: otra respuesta necesita un OTP nuevo.
-        # `confirmacion`: {"canal", "enviada"} por dónde salió la confirmación, o null si no se intentó.
+        # `confirmacion`: {"canal", "enviada"} si salió la confirmación por correo, o null si no tiene correo.
         # `respuesta`: lo que quedó vigente, para mostrarlo sin volver a verificar
         invitado.refresh_from_db()
         return Response({"success": True, "otp_vigente": False, "confirmacion": confirmacion,

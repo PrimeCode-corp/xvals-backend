@@ -1,14 +1,16 @@
 """Vistas de las mesas del evento (`mesas_service`): lista, alta, edición, baja y asignación de invitados."""
 from rest_framework import status
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from invitations.serializers import MesaSerializer
 from invitations.services import mesas_service
+from invitations.views.base import VistaDeEvento
+from security.permissions import Area
 
 
-class VistaMesas(APIView):
+class VistaMesas(VistaDeEvento):
     """Base: los `MesaError` del servicio salen como su `status` y `data` (`{error, motivo?, errores?}`)."""
+    area = Area.MESAS
 
     def handle_exception(self, exc):
         if isinstance(exc, mesas_service.MesaError):
@@ -31,13 +33,12 @@ class MesaListCreateView(VistaMesas):
     `POST /api/mesas/ {numero?, nombre?, capacidad?}` → 201; sin `numero`, el siguiente; `capacidad` 10 por defecto.
     400 `{error, errores}`; 409 `limite_mesas`.
     """
-    lectura_cliente = True  # el rol cliente puede leer (GET)
 
     def get(self, request):
-        return Response(MesaSerializer(mesas_service.con_ocupacion(), many=True).data)
+        return Response(MesaSerializer(mesas_service.con_ocupacion(self.evento.mesas), many=True).data)
 
     def post(self, request):
-        mesa = mesas_service.crear(self.validar(request))
+        mesa = mesas_service.crear(self.evento, self.validar(request))
         return Response(MesaSerializer(mesa).data, status=status.HTTP_201_CREATED)
 
 
@@ -47,16 +48,16 @@ class MesaDetailView(VistaMesas):
     por debajo de los invitados ya sentados (400 `errores.capacidad`). `DELETE` → 200 `{liberados}`: la mesa se
     elimina y sus invitados quedan sin mesa. 404 `mesa_no_encontrada`.
     """
-    lectura_cliente = True  # el rol cliente puede leer (GET)
 
     def get(self, request, pk):
-        return Response(MesaSerializer(mesas_service.obtener(pk)).data)
+        return Response(MesaSerializer(mesas_service.obtener(self.mesas(), pk)).data)
 
     def patch(self, request, pk):
-        return Response(MesaSerializer(mesas_service.editar(pk, self.validar(request, parcial=True))).data)
+        mesa = mesas_service.editar(self.mesas(), pk, self.validar(request, parcial=True))
+        return Response(MesaSerializer(mesa).data)
 
     def delete(self, request, pk):
-        return Response({"liberados": mesas_service.eliminar(pk)})
+        return Response({"liberados": mesas_service.eliminar(self.mesas(), pk)})
 
 
 class AsignarMesaView(VistaMesas):
@@ -72,4 +73,5 @@ class AsignarMesaView(VistaMesas):
         if "mesa" not in request.data:
             raise mesas_service.MesaError(400, {"error": mesas_service.MENSAJE_MESA,
                                                "errores": {"mesa": [mesas_service.MENSAJE_MESA]}})
-        return Response(mesas_service.asignar(mesas_service.validar_mesa(request.data.get("mesa")), ids))
+        mesa = mesas_service.validar_mesa(request.data.get("mesa"))
+        return Response(mesas_service.asignar(self.evento, mesa, ids))
