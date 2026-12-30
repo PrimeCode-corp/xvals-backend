@@ -16,8 +16,10 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone
 
 from api.models import ConfiguracionPanel
-from invitations.services.waba_service import DIAS_SEMANA, MESES
 
+DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+         "octubre", "noviembre", "diciembre")
 ZONA_DEFECTO = "America/Lima"
 # La invitación expira al terminar el día del evento, más este margen. El ingreso a la fiesta no depende del enlace
 MARGEN_DE_EXPIRACION = timedelta(0)

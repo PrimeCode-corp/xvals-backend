@@ -24,7 +24,7 @@ from api.models import (
     EDAD_CONSENTIMIENTO_PROPIO, CodigoVerificacion, EstadoInvitado, Invitado, Pase, VerificadoPor,
     configuracion_panel,
 )
-from invitations.services import avisos_service, invitacion_service, respuestas_service
+from invitations.services import invitacion_service, respuestas_service
 from invitations.services.respuestas_service import (
     MENSAJE_CANCELADO, MENSAJE_YA_INSCRITO, RespuestasError, _bloquear,
 )
@@ -51,11 +51,10 @@ def datos_formulario(invitado: Invitado) -> dict:
     }
 
 
-def inscribir(invitado: Invitado, datos: dict, usuario=None, ip=None, user_agent: str = "", avisar: bool = False,
-              canal: str = avisos_service.AUTO) -> tuple:
+def inscribir(invitado: Invitado, datos: dict, usuario=None, ip=None, user_agent: str = "", avisar: bool = False) -> tuple:
     """
     Devuelve `(invitado, confirmacion)`. `confirmacion`: `{"canal", "enviada", "error"}` o None si no se intentó
-    (sin `avisar`, sin dato del canal pedido o invitación anulada: su enlace no abre). 409 `cancelado` (hay que
+    (sin `avisar`, sin correo o invitación anulada: su enlace no abre). 409 `cancelado` (hay que
     reactivarla antes) o `ya_inscrito`. `usuario`: el del panel, o None si llama un cliente de la API.
     """
     with transaction.atomic():
@@ -74,8 +73,7 @@ def inscribir(invitado: Invitado, datos: dict, usuario=None, ip=None, user_agent
     # Ya confirmada la transacción: un fallo de envío no revierte la inscripción
     confirmacion = None
     if avisar and invitado.activa:
-        confirmacion = invitacion_service.confirmar_al_invitado(
-            invitado, respuesta, avisos_service.canales_aviso(invitado, canal))
+        confirmacion = invitacion_service.confirmar_al_invitado(invitado, respuesta)
     invitacion_service.avisar_al_catering(invitado, respuesta)  # no es un aviso al invitado: sale siempre
     return Invitado.objects.get(pk=invitado.pk), confirmacion  # sin el `tutor` en caché
 

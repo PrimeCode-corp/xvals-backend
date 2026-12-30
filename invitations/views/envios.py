@@ -1,103 +1,67 @@
-"""Vistas de envíos a los participantes: invitación por WhatsApp y correo (individual y masiva), pedir datos
-faltantes, historial de envíos y chat directo por WhatsApp."""
+"""Vistas de envíos a los participantes: invitación por correo (individual y masiva) y a mano, pedir datos faltantes, historial de envíos y chat directo por WhatsApp."""
+from django.conf import settings
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
 from api.models import (
-    EstadoInvitado, EstadoEnvio, MensajeChat, RemitenteMensaje, Canal, configuracion_panel,
+    EstadoInvitado, EstadoEnvio, MensajeChat, RemitenteMensaje,
 )
-from invitations.serializers import EnvioSerializer, MensajeChatSerializer
-from invitations.services import invitacion_service, pedir_datos_service, respuestas_service
+from invitations.serializers import EnvioSerializer, InvitadoSerializer, MensajeChatSerializer
+from invitations.services import invitacion_manual_service, pedir_datos_service, respuestas_service
 from invitations.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
+from invitations.services.invitacion_manual_service import NoInvitableError
 from invitations.services.mailtrap_service import enviar_invitacion_correo
-from invitations.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
+from invitations.services.salida import CanalNoDisponible
+from invitations.services.waba_service import enviar_mensaje_texto_directo
 from invitations.views.base import VistaDeEvento
 from security.permissions import Area
 
 
 def _bloqueo_de_envio(invitado):
-    """
-    409 si la invitación está cancelada o anulada, o bloqueada por datos incompletos (aviso "Faltan datos"): no se le envían
-    invitaciones hasta que los complete (sí "Pedir datos faltantes"). Sin `Envio`. None si se puede enviar.
-    """
-    if not invitado.activa or invitado.estado == EstadoInvitado.CANCELADO:
-        return Response({"motivo": "cancelado", "error": "La invitación está cancelada: reactívala para enviarla."},
-                        status=status.HTTP_409_CONFLICT)
-    faltantes = configuracion_panel(invitado.evento_id).datos_faltantes_panel(invitado)
-    if not faltantes:
-        return None
-    return Response(invitacion_service.error_bloqueo(faltantes), status=status.HTTP_409_CONFLICT)
+    """409 si no se le puede invitar (`invitacion_manual_service.exigir_invitable`); sin `Envio`. None si se puede."""
+    try:
+        invitacion_manual_service.exigir_invitable(invitado)
+    except NoInvitableError as e:
+        return Response(e.data, status=status.HTTP_409_CONFLICT)
+    return None
 
 
-class EnviarInvitacionWABAView(VistaDeEvento):
-    """
-    Envía la invitación a un participante específico por WhatsApp Business Cloud API.
-    """
+class EnvioWhatsappRetiradoView(VistaDeEvento):
+    """Invitar por la API de WhatsApp, a uno o en lote: retirado (pedido del dueño). 410 a quien podía hacerlo."""
     area = Area.ENVIOS
+
+    def post(self, request, pk=None):
+        self.invitado(pk=pk) if pk else self.evento  # 404 si no es suyo, como en las demás
+        return Response({"motivo": "canal_retirado", "error": "Las invitaciones ya no se envían por WhatsApp desde el "
+                         "sistema: envíalas por correo o a mano desde tu WhatsApp."}, status=status.HTTP_410_GONE)
+
+
+class InvitacionManualView(VistaDeEvento):
+    """
+    `/api/invitados/<id>/invitacion-manual/`. `GET`: el mensaje y el enlace para abrir WhatsApp; no registra nada.
+    `POST`: marca que se invitó a mano; 200 con el invitado. 409 `cancelado|datos_incompletos|sin_telefono`.
+    """
+    area = Area.INVITACION_MANUAL
+
+    def get(self, request, pk):
+        return Response(invitacion_manual_service.mensaje(self.invitado(pk=pk)))
+
     def post(self, request, pk):
         invitado = self.invitado(pk=pk)
-        use_text_fallback = request.data.get('use_text_fallback', False)
-        bloqueo = _bloqueo_de_envio(invitado)
-        if bloqueo:
-            return bloqueo
+        es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
+        invitacion_manual_service.registrar(invitado, request.user if es_usuario else None)
+        return Response(InvitadoSerializer(invitado).data)
 
-        resultado = enviar_invitacion_waba(
-            invitado=invitado,
-            use_text_fallback=use_text_fallback
-        )
-
-        http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
-        return Response(resultado, status=http_status)
-
-
-class EnviarMasivoWABAView(VistaDeEvento):
-    """
-    Envía invitaciones por WhatsApp en lote. Destinatarios: `invitado_ids`, o los filtros
-    `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
-    """
-    area = Area.ENVIOS
-    def post(self, request):
-        use_text_fallback = request.data.get('use_text_fallback', False)
-        try:
-            invitados, filtros = invitados_para_envio_masivo(self.evento, Canal.WHATSAPP, request.data)
-        except EnvioMasivoError as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-
-        resultados = []
-        enviados_count = 0
-        fallidos_count = 0
-
-        for inv in invitados:
-            res = enviar_invitacion_waba(
-                invitado=inv,
-                use_text_fallback=use_text_fallback
-            )
-            if res.get("success"):
-                enviados_count += 1
-            else:
-                fallidos_count += 1
-            resultados.append({
-                "invitado_id": inv.id,
-                "nombre": inv.nombre_completo,
-                "telefono": inv.telefono,
-                "resultado": res
-            })
-
-        return Response({
-            "total_procesados": len(resultados),
-            "enviados_exitosos": enviados_count,
-            "fallidos": fallidos_count,
-            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin celular: no se intentó
-            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
-            "omitidos_cancelados": filtros["omitidos_cancelados"],
-            "filtros": filtros,
-            "detalles": resultados
-        }, status=status.HTTP_200_OK)
+    def handle_exception(self, exc):
+        if isinstance(exc, NoInvitableError):
+            return Response(exc.data, status=status.HTTP_409_CONFLICT)
+        return super().handle_exception(exc)
 
 
 class EnviarInvitacionCorreoView(VistaDeEvento):
     """
-    Envía la invitación a un participante específico por correo (Mailtrap).
+    Envía la invitación a un participante específico por correo (Mailtrap). 409 `sin_correo` si no tiene.
     """
     area = Area.ENVIOS
     def post(self, request, pk):
@@ -105,6 +69,9 @@ class EnviarInvitacionCorreoView(VistaDeEvento):
         bloqueo = _bloqueo_de_envio(invitado)
         if bloqueo:
             return bloqueo
+        if not (invitado.correo or "").strip():
+            return Response({"motivo": "sin_correo", "error": "El invitado no tiene correo registrado."},
+                            status=status.HTTP_409_CONFLICT)
         resultado = enviar_invitacion_correo(invitado=invitado)
         http_status = status.HTTP_200_OK if resultado.get("success") else status.HTTP_400_BAD_REQUEST
         return Response(resultado, status=http_status)
@@ -118,7 +85,7 @@ class EnviarMasivoCorreoView(VistaDeEvento):
     area = Area.ENVIOS
     def post(self, request):
         try:
-            invitados, filtros = invitados_para_envio_masivo(self.evento, Canal.CORREO, request.data)
+            invitados, filtros = invitados_para_envio_masivo(self.evento, request.data)
         except EnvioMasivoError as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
 
@@ -149,14 +116,14 @@ class EnviarMasivoCorreoView(VistaDeEvento):
 
 class PedirDatosFaltantesView(VistaDeEvento):
     """
-    `POST /api/invitados/pedir-datos/` {invitado_ids?, canal?: auto|correo|whatsapp}: envía a los participantes
-    con datos faltantes el enlace para completarlos (ver `pedir_datos_service`).
+    `POST /api/invitados/pedir-datos/` {invitado_ids?}: envía por correo a los participantes con datos faltantes
+    el enlace para completarlos (ver `pedir_datos_service`).
     """
     area = Area.ENVIOS
     def post(self, request):
         try:
             return Response(pedir_datos_service.pedir_datos_faltantes(self.evento, request.data))
-        except pedir_datos_service.PedirDatosError as e:
+        except CanalNoDisponible as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -171,11 +138,24 @@ class EnvioListView(VistaDeEvento):
         return Response(serializer.data)
 
 
-class InvitadoMensajesView(VistaDeEvento):
+class ChatDesactivado(APIException):
+    status_code = status.HTTP_409_CONFLICT
+
+
+class VistaDeChat(VistaDeEvento):
+    """Con `CHAT_ACTIVO` apagado: 409 `chat_desactivado` a quien podría usarlo."""
+    area = Area.CHAT
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not settings.CHAT_ACTIVO:
+            raise ChatDesactivado({"error": "El chat por WhatsApp está desactivado.", "motivo": "chat_desactivado"})
+
+
+class InvitadoMensajesView(VistaDeChat):
     """
     Gestiona el historial de chat y envío de mensajes individuales de WhatsApp a un participante.
     """
-    area = Area.CHAT
     def get(self, request, pk):
         invitado = self.invitado(pk=pk)
         mensajes = invitado.mensajes_chat.all().order_by('creado_en')
@@ -193,11 +173,10 @@ class InvitadoMensajesView(VistaDeEvento):
         return Response(resultado, status=http_code)
 
 
-class SimularRespuestaInvitadoView(VistaDeEvento):
+class SimularRespuestaInvitadoView(VistaDeChat):
     """
     Permite simular la recepción de un mensaje de WhatsApp enviado por el invitado para probar la conversación.
     """
-    area = Area.CHAT
     def post(self, request, pk):
         invitado = self.invitado(pk=pk)
         texto = request.data.get('texto', '').strip()

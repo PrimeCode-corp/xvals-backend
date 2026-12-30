@@ -1,17 +1,18 @@
 """Tests de WhatsApp: OTP por la plantilla de autenticación de Meta, plantillas de invitación (completa, breve, oficial, corona) y
 de confirmación."""
-from datetime import date
 from unittest.mock import patch, MagicMock
 
 from django.test import TestCase, override_settings
 
-from api.models import Evento, Invitado, Canal, RespuestaInvitado
+from api.models import Invitado, Canal, RespuestaInvitado
 from invitations.services import invitacion_service
 from invitations.pruebas import evento_de_prueba
 
 
 @override_settings(WHATSAPP_API_URL="https://api-whatsapp.test", WHATSAPP_API_KEY="clave",
                    WHATSAPP_INSTANCE="inst123")
+
+
 class WhatsAppOtpTests(TestCase):
     """El OTP va por la API oficial de Meta con la plantilla de autenticación `codigo_verificacion` (es_PE)."""
 
@@ -85,59 +86,6 @@ class WhatsAppOtpTests(TestCase):
         self.assertRegex(codigo, r"^\d{6}$")
 
 
-@override_settings(INVITACION_BASE_URL="https://xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
-class PlantillaWhatsAppTests(TestCase):
-    def setUp(self):
-        from datetime import date, time as hora
-        from api.models import ConfiguracionWABA
-        ConfiguracionWABA.objects.create(phone_number_id="111", access_token="tok", template_name="invitacion_xv",
-                                         language_code="es")
-        evento = Evento.objects.create(slug="xv-amanda", nombre_quinceanera="Amanda Claribel",
-                                       fecha=date(2026, 12, 20), hora=hora(17, 0),
-                                       lugar_nombre="Villa Paliperro", lugar_direccion="Tarapoto",
-                                       codigo_vestimenta="Elegante")
-        self.inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
-                                           telefono="+51965938082")
-
-    @patch("invitations.services.waba_service.requests.post")
-    def test_envia_las_6_variables_y_el_boton_con_el_token(self, mock_post):
-        from invitations.services.waba_service import enviar_invitacion_waba
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
-        # el base_url que manda el panel ya no cambia el dominio
-        res = enviar_invitacion_waba(self.inv)
-        self.assertTrue(res["success"], res)
-
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual((plantilla["name"], plantilla["language"]["code"]), ("invitacion_xv", "es"))
-        cabecera, cuerpo, boton = plantilla["components"]
-        self.assertEqual(cabecera["parameters"][0]["image"]["link"], "https://cdn.test/wsp.jpg")
-        self.assertEqual([p["text"] for p in cuerpo["parameters"]], [
-            "Jhosep Gómez",
-            "Amanda Claribel",
-            "domingo 20 de diciembre de 2026, 5:00 p. m.",
-            "Villa Paliperro, Tarapoto",
-            "Elegante",
-            f"https://xvals.net/i/{self.inv.token}",
-        ])
-        self.assertEqual((boton["type"], boton["sub_type"], boton["index"]), ("button", "url", "0"))
-        self.assertEqual(boton["parameters"][0]["text"], self.inv.token)
-
-    @patch("invitations.services.waba_service.requests.post")
-    def test_sin_datos_del_evento_no_manda_variables_vacias(self, mock_post):
-        from invitations.services.waba_service import enviar_invitacion_waba
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "wamid.X"}]})
-        evento = self.inv.evento
-        evento.fecha = None
-        evento.lugar_nombre = ""
-        evento.lugar_direccion = ""
-        evento.codigo_vestimenta = "  Elegante\n sport  "
-        evento.save()
-        enviar_invitacion_waba(self.inv)
-        textos = [p["text"] for p in mock_post.call_args.kwargs["json"]["template"]["components"][1]["parameters"]]
-        self.assertEqual(textos[2:5], ["Por confirmar", "Por confirmar", "Elegante sport"])
-        self.assertTrue(all(t and "\n" not in t for t in textos))
-
-
 class DefinicionPlantillaWabaTests(TestCase):
     @override_settings(INVITACION_BASE_URL="https://xvals.net")
     def test_boton_dinamico_y_reglas_de_meta(self):
@@ -175,26 +123,6 @@ class PlantillaBreveTests(TestCase):
         self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
         self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://xvals.net/i/{{1}}")
 
-    @patch("invitations.services.waba_service.requests.post")
-    def test_envio_con_la_breve_manda_3_variables(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_invitacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
-                                         template_name="invitacion_xv_breve", language_code="es")
-        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
-        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
-                                      telefono="+51965938082")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        self.assertTrue(enviar_invitacion_waba(inv)["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "invitacion_xv_breve")
-        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
-                         ["Jhosep Gómez", "Amanda Claribel", f"https://xvals.net/i/{inv.token}"])
-        self.assertEqual(plantilla["components"][2]["parameters"][0]["text"], inv.token)
-        chat = inv.mensajes_chat.get().texto
-        self.assertNotIn("Cuándo", chat)
-
-
 @override_settings(INVITACION_BASE_URL="https://www.xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/wsp.jpg")
 class PlantillaOficialTests(TestCase):
     def test_definicion_empieza_con_invitacion_oficial(self):
@@ -209,23 +137,6 @@ class PlantillaOficialTests(TestCase):
         self.assertEqual(len(cuerpo["example"]["body_text"][0]), 3)
         self.assertEqual(d["components"][3]["buttons"][0]["url"], "https://www.xvals.net/i/{{1}}")
 
-    @patch("invitations.services.waba_service.requests.post")
-    def test_envio_con_la_oficial(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_invitacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
-                                         template_name="invitacion_xv_oficial", language_code="es")
-        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
-        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
-                                      telefono="+51965938082")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        self.assertTrue(enviar_invitacion_waba(inv)["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
-                         ["Amanda Claribel", "Jhosep Gómez", f"https://www.xvals.net/i/{inv.token}"])
-        self.assertTrue(inv.mensajes_chat.get().texto.startswith("✨ Invitación Oficial — XV de Amanda Claribel ✨"))
-
-
 class ConfirmacionSinPasesExtraTests(TestCase):
     @patch("invitations.services.invitacion_service.enviar_correo_simple")
     def test_correo_de_confirmacion_avisa_que_no_hay_pases_extra(self, mock_correo):
@@ -233,7 +144,7 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         mock_correo.return_value = {"success": True}
         inv = Invitado.objects.create(evento=evento_de_prueba(),
                                       nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com")
-        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+        invitacion_service.confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI))
         texto = mock_correo.call_args.args[2]
         self.assertIn("no incluye pases adicionales", texto)
 
@@ -244,7 +155,7 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         # pases_asignados son los extra: 2 acompañantes
         inv = Invitado.objects.create(evento=evento_de_prueba(),
                                       nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=2)
-        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+        invitacion_service.confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI))
         texto = mock_correo.call_args.args[2]
         self.assertNotIn("no incluye pases adicionales", texto)
         self.assertIn("Tu invitación incluye tu pase y 2 pases extra.", texto)
@@ -255,7 +166,7 @@ class ConfirmacionSinPasesExtraTests(TestCase):
         mock_correo.return_value = {"success": True}
         inv = Invitado.objects.create(evento=evento_de_prueba(),
                                       nombres="Ana", ap_paterno="Ruiz", correo="ana@test.com", pases_asignados=1)
-        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+        invitacion_service.confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI))
         self.assertIn("Tu invitación incluye tu pase y 1 pase extra.", mock_correo.call_args.args[2])
 
     @patch("invitations.services.invitacion_service.enviar_correo_simple")
@@ -267,73 +178,17 @@ class ConfirmacionSinPasesExtraTests(TestCase):
             inv = Invitado.objects.create(evento=evento_de_prueba(),
                                           nombres="Ana", ap_paterno="Ruiz", correo=f"ana{pases}@test.com",
                                           pases_asignados=pases)
-            invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI), Canal.CORREO)
+            invitacion_service.confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.SI))
             self.assertIn(f"- Pases extra: {pases}\n", mock_correo.call_args.args[2])
             self.assertIn("Pases extra", mock_correo.call_args.kwargs["html"])
         inv = Invitado.objects.create(evento=evento_de_prueba(),
                                       nombres="Luz", ap_paterno="Ruiz", correo="luz@test.com", pases_asignados=2)
-        invitacion_service._confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.NO), Canal.CORREO)
+        invitacion_service.confirmar_al_invitado(inv, MagicMock(asistencia=Asistencia.NO))
         self.assertNotIn("Pases extra", mock_correo.call_args.args[2])
         self.assertNotIn("Pases extra", mock_correo.call_args.kwargs["html"])
 
 
 class ConfirmacionWhatsAppTests(TestCase):
-    RESUMEN = {"quinceanera": "Amanda Claribel", "saludo": "Ana Ruiz", "mensaje_principal": "Registramos tu asistencia.",
-               "nombre": "Ana Ruiz Paz", "respuesta": "Asistiré", "edad": "25 años", "alergias": "Ninguna",
-               "mensaje": "—", "cierre": "No incluye pases adicionales.", "enlace": "https://www.xvals.net/i/tok"}
-
-    @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_sin_plantilla_en_el_panel_usa_las_aprobadas_de_meta(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        inv = Invitado(nombres="Ana", telefono="+51987654321", token="tok")
-        self.assertTrue(enviar_confirmacion_waba(inv, self.RESUMEN)["success"])
-        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "confirmacion_si_enlace_xv")
-        self.assertEqual(len(plantilla["components"][0]["parameters"]), 8)
-        enviar_confirmacion_waba(inv, {**self.RESUMEN, "respuesta": "No podré asistir"})
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "confirmacion_no_enlace_xv")
-        self.assertEqual(len(plantilla["components"][0]["parameters"]), 5)
-        for llamada in mock_post.call_args_list:
-            self.assertNotIn("api.test", llamada.args[0])  # nunca por Prime Code
-
-    @override_settings(WHATSAPP_API_URL="https://api.test", WHATSAPP_API_KEY="k", WHATSAPP_INSTANCE="inst")
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_si_meta_falla_no_usa_prime_code(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es")
-        mock_post.return_value = MagicMock(status_code=400, json=lambda: {"error": {"message": "x", "code": 132001}})
-        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
-        self.assertFalse(res["success"])
-        self.assertEqual(mock_post.call_count, 1)
-        self.assertIn("graph.facebook.com", mock_post.call_args.args[0])
-
-    def test_sin_credenciales_de_meta_no_envia(self):
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        res = enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)
-        self.assertEqual(res["code"], "CONFIG_MISSING")
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_con_plantilla_confirmacion_xv_manda_9_parametros_y_el_boton(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
-                                         plantilla_confirmacion="confirmacion_xv")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        self.assertTrue(enviar_confirmacion_waba(Invitado(telefono="+51987654321", token="tok"), self.RESUMEN)["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "confirmacion_xv")
-        cuerpo, boton = plantilla["components"]
-        self.assertEqual(len(cuerpo["parameters"]), 9)
-        self.assertEqual(cuerpo["parameters"][3]["text"], "Ana Ruiz Paz")
-        self.assertEqual(boton["parameters"][0]["text"], "tok")
-
     def test_definicion_de_la_plantilla_de_confirmacion(self):
         import re
         from invitations.management.commands.plantilla_waba import definicion_plantilla
@@ -350,20 +205,33 @@ class ConfirmacionWhatsAppTests(TestCase):
 
 class DisenoWhatsAppTests(TestCase):
     """Diseño actual: invitación `invitacion_xv_corona` y confirmación en dos plantillas hermanas."""
-    RESUMEN_SI = {"asiste": True, "quinceanera": "Amanda Claribel", "saludo": "Raul Quispe",
-                  "nombre": "Raul Quispe Sánchez", "respuesta": "Asistiré", "pases_extra": "0", "edad": "23 años",
-                  "alergias": "Mariscos", "mensaje": "ggggg", "enlace": "https://www.xvals.net/i/tok"}
-    RESUMEN_NO = {"asiste": False, "quinceanera": "Amanda Claribel", "saludo": "Jhosep Gómez",
-                  "nombre": "Jhosep Marcelo Gómez", "respuesta": "No podré asistir", "edad": "—",
-                  "alergias": "—", "mensaje": ":(", "enlace": "https://www.xvals.net/i/tok"}
+
+    def texto(self, nombre, formato, valores):
+        """El cuerpo que `plantilla_waba` manda a Meta, con los valores puestos y sin * ni _."""
+        from invitations.management.commands.plantilla_waba import definicion_plantilla
+        partes = definicion_plantilla("H", nombre, "UTILITY", formato=formato)["components"]
+        texto = next(p["text"] for p in partes if p["type"] == "BODY")
+        for i, valor in enumerate(valores, 1):
+            texto = texto.replace("{{%d}}" % i, valor)
+        return texto.replace("*", "").replace("_", "")
+
+    def test_texto_de_la_invitacion_igual_al_del_cliente(self):
+        self.assertEqual(self.texto("invitacion_xv_corona", "corona", [
+            "Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "https://www.xvals.net/i/tok"]), (
+            "👑 XV de Amanda Claribel — Invitación Oficial 👑\n\n"
+            "Hola, Jhosep Gómez ✨\n\n"
+            "Amanda Claribel está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
+            "Toca Confirmar asistencia para que reservemos tu lugar en su gran noche.\n\n"
+            "Si el botón no funciona, abre este enlace:\n"
+            "https://www.xvals.net/i/tok\n\n"
+            "Este enlace es personal: por favor, no lo compartas."
+        ))
 
     def test_texto_de_confirmacion_cambia_segun_la_respuesta(self):
-        from invitations.services.waba_service import texto_confirmacion_whatsapp
-        si = texto_confirmacion_whatsapp(self.RESUMEN_SI, "https://www.xvals.net/i/tok")
-        no = texto_confirmacion_whatsapp(self.RESUMEN_NO, "https://www.xvals.net/i/tok")
         # Idénticos a los mensajes que definió el cliente (al copiar de WhatsApp se pierden * y _)
-        plano = lambda texto: texto.replace("*", "").replace("_", "")  # noqa: E731
-        self.assertEqual(plano(si), (
+        self.assertEqual(self.texto("confirmacion_si_pases_xv", "confirmacion_asiste", [
+            "Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "0", "23 años", "Mariscos",
+            "ggggg"]), (
             "👑 XV de Amanda Claribel — Confirmación 👑\n\n"
             "Hola, Raul Quispe ✨\n\n"
             "Registramos tu asistencia a los XV de Amanda Claribel. ¡Te esperamos!\n"
@@ -376,11 +244,10 @@ class DisenoWhatsAppTests(TestCase):
             "🍽️ Alergias o restricciones: Mariscos\n"
             "💌 Mensaje para la quinceañera: ggggg\n\n"
             "Tu invitación es personal y válida solo para ti: no incluye pases adicionales ni acompañantes.\n\n"
-            "Si necesitas corregir algún dato, vuelve a abrir tu invitación aquí:\n"
-            "https://www.xvals.net/i/tok\n\n"
-            "XVals · Tus quince, a tu ritmo"
+            "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
         ))
-        self.assertEqual(plano(no), (
+        self.assertEqual(self.texto("confirmacion_no_pases_xv", "confirmacion_no_asiste", [
+            "Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep Marcelo Gómez", ":("]), (
             "👑 XV de Amanda Claribel — Confirmación 👑\n\n"
             "Hola, Jhosep Gómez ✨\n\n"
             "Registramos que no podrás asistir a los XV de Amanda Claribel. ¡Gracias por avisarnos!\n\n"
@@ -392,11 +259,8 @@ class DisenoWhatsAppTests(TestCase):
             "🍽️ Alergias o restricciones: —\n"
             "💌 Mensaje para la quinceañera: :(\n\n"
             "Si cambias de opinión, vuelve a abrir tu invitación para actualizar tu respuesta.\n\n"
-            "Si necesitas corregir algún dato, vuelve a abrir tu invitación aquí:\n"
-            "https://www.xvals.net/i/tok\n\n"
-            "XVals · Tus quince, a tu ritmo"
+            "Si necesitas corregir algún dato, vuelve a abrir tu invitación con el botón de abajo."
         ))
-
     @override_settings(INVITACION_BASE_URL="https://www.xvals.net")
     def test_enlace_de_la_confirmacion_termina_en_confirmar(self):
         from api.models import Asistencia
@@ -404,39 +268,6 @@ class DisenoWhatsAppTests(TestCase):
         inv = Invitado.objects.create(evento=evento_de_prueba(), nombres="Ana", ap_paterno="Ruiz")
         resumen = resumen_respuesta(inv, RespuestaInvitado(invitado=inv, asistencia=Asistencia.NO))
         self.assertEqual(resumen["enlace"], f"https://www.xvals.net/i/{inv.token}/confirmar")
-
-    def test_texto_de_la_invitacion_igual_al_del_cliente(self):
-        from invitations.services.waba_service import texto_invitacion_corona
-        texto = texto_invitacion_corona("Amanda Claribel", "Jhosep Gómez", "https://www.xvals.net/i/tok")
-        self.assertEqual(texto.replace("*", "").replace("_", ""), (
-            "👑 XV de Amanda Claribel — Invitación Oficial 👑\n\n"
-            "Hola, Jhosep Gómez ✨\n\n"
-            "Amanda Claribel está por cumplir quince años y quiere que seas parte de su cuento. 👑🌸\n\n"
-            "Toca Confirmar asistencia para que reservemos tu lugar en su gran noche.\n\n"
-            "Si el botón no funciona, abre este enlace:\n"
-            "https://www.xvals.net/i/tok\n\n"
-            "Este enlace es personal: por favor, no lo compartas."
-        ))
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_con_las_plantillas_hermanas_elige_segun_la_respuesta(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
-                                         plantilla_confirmacion="confirmacion_si_xv")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        inv = Invitado(telefono="+51987654321", token="tok")
-        enviar_confirmacion_waba(inv, self.RESUMEN_SI)
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "confirmacion_si_xv")
-        self.assertEqual([p["text"] for p in plantilla["components"][0]["parameters"]],
-                         ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez", "23 años",
-                          "Mariscos", "ggggg"])
-        enviar_confirmacion_waba(inv, self.RESUMEN_NO)
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        self.assertEqual(plantilla["name"], "confirmacion_no_xv")
-        self.assertEqual(len(plantilla["components"][0]["parameters"]), 5)
-        self.assertEqual(plantilla["components"][1]["parameters"][0]["text"], "tok/confirmar")
 
     def test_definiciones_validas_para_meta(self):
         import re
@@ -457,72 +288,8 @@ class DisenoWhatsAppTests(TestCase):
                 self.assertFalse(cuerpo["text"].startswith("{{") or cuerpo["text"].endswith("}}"), nombre)
                 self.assertEqual(d["components"][-1]["buttons"][0]["url"], url)
 
-    @override_settings(INVITACION_BASE_URL="https://www.xvals.net", WABA_IMAGEN_CABECERA_URL="https://cdn.test/w.jpg")
-    @patch("invitations.services.waba_service.requests.post")
-    def test_envio_de_la_invitacion_corona(self, mock_post):
-        from api.models import ConfiguracionWABA
-        from invitations.services.waba_service import enviar_invitacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t",
-                                         template_name="invitacion_xv_corona", language_code="es")
-        evento = Evento.objects.create(slug="xv", nombre_quinceanera="Amanda Claribel")
-        inv = Invitado.objects.create(evento=evento, nombres="Jhosep Marcelo", ap_paterno="Gómez",
-                                      telefono="+51965938082")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        self.assertTrue(enviar_invitacion_waba(inv)["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        enlace = f"https://www.xvals.net/i/{inv.token}"
-        self.assertEqual([p["text"] for p in plantilla["components"][1]["parameters"]],
-                         ["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", enlace])
-        texto = inv.mensajes_chat.get().texto
-        self.assertTrue(texto.startswith("👑 XV de Amanda Claribel — Invitación Oficial 👑\n\nHola, Jhosep Gómez ✨\n\n"
-                                        "Amanda Claribel está por cumplir quince años"))
-        self.assertIn("👑🌸", texto)
-        self.assertIn(enlace, texto)
-
-
 class ConfirmacionNombresApellidosTests(TestCase):
     """Diseño confirmacion_si_nombres_xv / confirmacion_no_nombres_xv: Nombre y Apellidos separados."""
-
-    def _enviar(self, mock_post, inv, asistencia):
-        from api.models import ConfiguracionWABA
-        from invitations.services.invitacion_service import resumen_respuesta
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
-                                         plantilla_confirmacion="confirmacion_si_nombres_xv")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        respuesta = MagicMock(asistencia=asistencia, edad=23, alergias="Mariscos", mensaje="hola", consentimiento="on")
-        self.assertTrue(enviar_confirmacion_waba(inv, resumen_respuesta(inv, respuesta))["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        return plantilla["name"], [p["text"] for p in plantilla["components"][0]["parameters"]]
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_asiste_manda_nombre_apellidos_pases_alergias_y_aviso(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Mamani",
-                                      telefono="+51987654321", pases_asignados=2)  # 2 extra
-        nombre, valores = self._enviar(mock_post, inv, Asistencia.SI)
-        self.assertEqual(nombre, "confirmacion_si_nombres_xv")
-        self.assertEqual(valores[3:], ["Raul", "Quispe Mamani", "2", "Mariscos",
-                                       "Tu invitación incluye tu pase y 2 pases extra."])
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_asiste_sin_pases_extra_dice_que_es_personal(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Raul", ap_paterno="Quispe", telefono="+51987654321", pases_asignados=0)
-        _, valores = self._enviar(mock_post, inv, Asistencia.SI)
-        self.assertEqual(valores[4:6], ["Quispe", "0"])
-        self.assertIn("no incluye pases adicionales", valores[7])
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_no_asiste_usa_la_hermana_con_5_parametros(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Jhosep", ap_paterno="Gómez", telefono="+51987654321")
-        nombre, valores = self._enviar(mock_post, inv, Asistencia.NO)
-        self.assertEqual(nombre, "confirmacion_no_nombres_xv")
-        self.assertEqual(valores, ["Amanda Claribel", "Jhosep Gómez", "Amanda Claribel", "Jhosep", "Gómez"])
 
     def test_definiciones_para_meta(self):
         import re
@@ -540,50 +307,6 @@ class ConfirmacionNombresApellidosTests(TestCase):
 @override_settings(INVITACION_BASE_URL="https://www.xvals.net")  # el `.env` local puede traer otro dominio
 class ConfirmacionResumenTests(TestCase):
     """Diseño confirmacion_si_enlace_xv / confirmacion_no_enlace_xv: Nombre completo, Respuesta, Edad, Pases extra."""
-
-    def _enviar(self, mock_post, inv, asistencia):
-        from api.models import ConfiguracionWABA
-        from invitations.services.invitacion_service import resumen_respuesta
-        from invitations.services.waba_service import enviar_confirmacion_waba
-        ConfiguracionWABA.objects.create(phone_number_id="1", access_token="t", language_code="es",
-                                         plantilla_confirmacion="confirmacion_si_enlace_xv")
-        mock_post.return_value = MagicMock(status_code=200, json=lambda: {"messages": [{"id": "w"}]})
-        respuesta = MagicMock(asistencia=asistencia, edad=23, alergias="Mariscos", mensaje="hola", consentimiento="on")
-        self.assertTrue(enviar_confirmacion_waba(inv, resumen_respuesta(inv, respuesta))["success"])
-        plantilla = mock_post.call_args.kwargs["json"]["template"]
-        return plantilla["name"], [p["text"] for p in plantilla["components"][0]["parameters"]]
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_asiste_con_pases_extra(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
-                                      telefono="+51987654321", pases_asignados=2)
-        nombre, valores = self._enviar(mock_post, inv, Asistencia.SI)
-        self.assertEqual(nombre, "confirmacion_si_enlace_xv")
-        self.assertEqual(valores, ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez",
-                                   "23 años", "2", "Tu invitación incluye tu pase y 2 pases extra.",
-                                   f"https://www.xvals.net/i/{inv.token}/confirmar"])
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_asiste_sin_pases_extra_pone_0_y_aviso_personal(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Raul", ap_paterno="Quispe", telefono="+51987654321")
-        _, valores = self._enviar(mock_post, inv, Asistencia.SI)
-        self.assertEqual(valores[5], "0")
-        self.assertIn("no incluye pases adicionales", valores[6])
-
-    @patch("messaging.services.whatsapp_transporte.requests.post")
-    def test_no_asiste_usa_la_hermana_sin_pases_extra(self, mock_post):
-        from api.models import Asistencia
-        inv = Invitado.objects.create(evento=evento_de_prueba(),
-                                      nombres="Raul", ap_paterno="Quispe", ap_materno="Sánchez",
-                                      telefono="+51987654321", pases_asignados=2)
-        nombre, valores = self._enviar(mock_post, inv, Asistencia.NO)
-        self.assertEqual(nombre, "confirmacion_no_enlace_xv")
-        self.assertEqual(valores, ["Amanda Claribel", "Raul Quispe", "Amanda Claribel", "Raul Quispe Sánchez",
-                                   f"https://www.xvals.net/i/{inv.token}/confirmar"])
 
     def test_definiciones_para_meta(self):
         import re

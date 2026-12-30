@@ -8,7 +8,7 @@ demás). Las que fallan vuelven con sus datos y el error por campo para corregir
 reenviarlas como JSON (`importar_filas`). Las reglas son las del registro manual (`InvitadoSerializer`)
 con la configuración del panel (`ConfiguracionPanel`):
 
-- Columnas obligatorias: solo CORREO o TELEFONO (como en el panel, lo único obligatorio es un contacto; los
+- Columnas obligatorias: CORREO y TELEFONO (como en el panel, lo único obligatorio es el contacto; los
   "obligatorios" de Ajustes los pide el formulario público). Un campo inactivo se ignora aunque venga.
 - Repetidos: un DNI ya registrado se omite (no se duplica ni se sobrescribe). Si la fila no trae DNI (o el
   DNI está inactivo), se reconoce por nombres + apellido paterno + correo o celular; y un invitado SIN nombre,
@@ -23,7 +23,7 @@ from django.db import transaction
 from openpyxl import load_workbook
 
 from api.models import ConfiguracionPanel, Invitado, OrigenInvitado, configuracion_panel
-from invitations.serializers import MENSAJE_CONTACTO, InvitadoSerializer
+from invitations.serializers import InvitadoSerializer
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services.exportacion_service import COLUMNAS
 
@@ -84,7 +84,7 @@ def _texto_celda(valor, campo: str) -> str:
 def leer_excel(contenido: bytes, config: ConfiguracionPanel, completar: bool = False) -> list:
     """
     Filas del .xlsx como `[{"fila": n, "dni": ..., ...}]` (n = fila en Excel). Salta las filas vacías.
-    Al registrar solo exige una columna CORREO o TELEFONO. Para completar datos (`completar`) ninguna: el archivo
+    Al registrar exige las columnas CORREO y TELEFONO. Para completar datos (`completar`) ninguna: el archivo
     puede traer solo las columnas que identifican (DNI, o NOMBRE + APELLIDO PATERNO + CORREO o TELEFONO, o solo
     CORREO / TELEFONO) y las que se llenan.
     """
@@ -102,13 +102,14 @@ def leer_excel(contenido: bytes, config: ConfiguracionPanel, completar: bool = F
         campo = ENCABEZADOS.get(_normalizar_encabezado(valor))
         if campo and campo not in indices:
             indices[campo] = indice
-    # Al registrar, cada invitado necesita correo o celular. Para completar no: el invitado ya existe (ya tiene
-    # uno) y se le reconoce también por DNI; una fila que no corresponda a nadie se omite.
-    if not completar and not {"correo", "telefono"} & indices.keys():
+    # Al registrar, cada invitado necesita correo y celular. Para completar no: el invitado ya existe y se le reconoce
+    # también por DNI; una fila que no corresponda a nadie se omite.
+    ausentes = [c for c in ("correo", "telefono") if c not in indices]
+    if not completar and ausentes:
         libro.close()
         formato = [COLUMNAS[CAMPOS.index(c)] for c in campos_activos(config)]
         raise ImportacionError(
-            f"Al archivo le faltan columnas: CORREO o TELEFONO. Usa el formato de la exportación: "
+            f"Al archivo le faltan columnas: {' y '.join(c.upper() for c in ausentes)}. Usa el formato de la exportación: "
             f"{', '.join(formato)}."
         )
 
@@ -136,20 +137,8 @@ def _plano(errores) -> dict:
     for campo, mensajes in errores.items():
         mensaje = mensajes[0] if isinstance(mensajes, (list, tuple)) and mensajes else mensajes
         plano["general" if campo == "non_field_errors" else campo] = str(mensaje)
-    return plano
-
-
-def _errores_fila(errores, datos: dict, config: ConfiguracionPanel) -> dict:
-    """
-    Errores del serializer → `{campo: "mensaje"}` (uno por campo). DRF no revisa el contacto si otro campo ya
-    falló, así que se agrega aquí para mostrar todo lo que hay que corregir de una vez.
-    """
-    plano = _plano(errores)
     if "pases_asignados" in plano:  # un solo mensaje: texto, decimal, negativo o mayor que 19
         plano["pases_asignados"] = MENSAJE_PASES
-    if not (datos.get("correo") or datos.get("telefono")):  # lo único obligatorio: correo o celular
-        for campo in ("correo", "telefono"):
-            plano.setdefault(campo, MENSAJE_CONTACTO)
     return plano
 
 
@@ -171,6 +160,20 @@ def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionP
     if config.activo("telefono") and str(telefono or "").strip():
         claves.add(("telefono", *nombre, normalizar_telefono_e164(str(telefono).strip())))
     return claves
+
+
+def identicos(evento, datos: dict) -> list:
+    """
+    Los ya registrados en el evento con los mismos nombres, apellidos, correo y celular que `datos` (validados por
+    `InvitadoSerializer`), para avisar al crear uno a mano. Más estricto que la importación a propósito: en una familia es
+    normal compartir correo o celular.
+    """
+    def nombre(*partes):
+        return tuple(_normalizar(p) for p in partes)
+
+    buscado = nombre(*(datos.get(c) for c in ("nombres", "ap_paterno", "ap_materno")))
+    mismos = Invitado.objects.filter(evento=evento, correo__iexact=datos["correo"], telefono=datos["telefono"])
+    return [i for i in mismos.order_by("id") if nombre(i.nombres, i.ap_paterno, i.ap_materno) == buscado]
 
 
 class _Registrados:
@@ -294,7 +297,7 @@ def importar_filas(evento, filas: list, completar: bool = False) -> dict:
         serializer = InvitadoSerializer(data=envio, context={"config": config})
         if not serializer.is_valid():
             errores.append({"fila": numero, "datos": datos,
-                            "errores": _errores_fila(serializer.errors, datos, config)})
+                            "errores": _plano(serializer.errors)})
             continue
         with transaction.atomic():
             invitado = serializer.save(evento=evento, origen=OrigenInvitado.IMPORTACION)

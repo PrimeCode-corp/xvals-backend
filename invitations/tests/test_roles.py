@@ -91,8 +91,7 @@ class MatrizTests(BaseRoles):
     def recorrer(self, c, evento):
         """{(método, ruta): respuesta} de todas las rutas del panel, con datos nuevos para cada una."""
         salida = {}
-        proveedores = {"invitations.views.envios.enviar_invitacion_waba": {"success": True},
-                       "invitations.views.envios.enviar_invitacion_correo": {"success": True},
+        proveedores = {"invitations.views.envios.enviar_invitacion_correo": {"success": True},
                        "invitations.views.envios.enviar_mensaje_texto_directo": {"success": True}}
         parches = [patch(destino, return_value=valor) for destino, valor in proveedores.items()]
         mocks = [p.start() for p in parches]
@@ -297,10 +296,11 @@ class EventosPorRolTests(BaseRoles):
             return {k for k, v in c.get(f"{URL}{evento.pk}/").data["permisos"].items() if v}
 
         todos = set(self.c_admin.get(f"{URL}{con_planner.pk}/").data["permisos"])
-        self.assertEqual(len(todos), 15)
+        self.assertEqual(len(todos), 16)
         self.assertEqual(si(self.c_admin), todos - {"crear_anfitrion"})
         self.assertEqual(si(self.c_planner), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion"})
-        limitado = {"gestionar_invitados", "gestionar_mesas", "registrar_asistencia", "exportar", "ver_envios"}
+        limitado = {"gestionar_invitados", "gestionar_mesas", "registrar_asistencia", "exportar", "ver_envios",
+                    "invitar_manual"}
         self.assertEqual(si(self.c_anfitrion), limitado)
         Evento.objects.filter(pk=con_planner.pk).update(planner=None)
         self.assertEqual(si(self.c_anfitrion), limitado | {"editar", "eliminar", "configurar"})
@@ -488,7 +488,8 @@ class ConvertirClientesTests(TestCase):
         self.assertEqual((self.rol(), self.evento.anfitrion), ("anfitrion", self.cliente))
         self.assertFalse(SesionPanel.objects.filter(usuario=self.cliente, revocado=None).exists())
         c = _cliente_http("cli")[0]
-        self.assertEqual(c.post("/api/invitados/", {"correo": "n@correo.com"}, format="json").status_code, 201)
+        self.assertEqual(c.post("/api/invitados/", {"correo": "n@correo.com", "telefono": "987654321"},
+                                format="json").status_code, 201)
         self.assertIn("no hay usuarios cliente", self.correr("--aplicar"))
         self.assertEqual(self.evento.anfitrion, self.cliente)
 

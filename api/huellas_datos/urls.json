@@ -1046,6 +1046,26 @@
   "vista": "InvitadoByTokenView"
  },
  {
+  "area": "invitacion_manual",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "invitado-invitacion-manual",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/invitacion-manual/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitacionManualView"
+ },
+ {
   "area": "envios",
   "autenticacion": [
    "BearerTokenAuthentication"
@@ -1062,7 +1082,7 @@
   "solo_usuarios": false,
   "throttle_scope": null,
   "throttles": [],
-  "vista": "EnviarInvitacionWABAView"
+  "vista": "EnvioWhatsappRetiradoView"
  },
  {
   "area": "envios",
@@ -1081,7 +1101,7 @@
   "solo_usuarios": false,
   "throttle_scope": null,
   "throttles": [],
-  "vista": "EnviarMasivoWABAView"
+  "vista": "EnvioWhatsappRetiradoView"
  },
  {
   "area": "mesas",

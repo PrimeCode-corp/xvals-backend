@@ -7,10 +7,10 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from api.models import (
-    Evento, Invitado, Envio, Canal, EstadoEnvio, EstadoInvitado, RespuestaInvitado,
+    InvitacionManual, Evento, Invitado, Envio, Canal, EstadoEnvio, EstadoInvitado, RespuestaInvitado,
 )
 from invitations.services.mailtrap_service import enviar_invitacion_correo
-from invitations.pruebas import config_de_prueba, evento_de_prueba
+from invitations.pruebas import evento_de_prueba
 
 
 @override_settings(
@@ -72,6 +72,11 @@ class MailtrapServiceTests(TestCase):
         envio = Envio.objects.get()
         self.assertEqual(envio.estado, EstadoEnvio.FALLIDO)
         self.assertEqual(envio.error_detalle, "Unauthorized")
+        # El invitado trae el mismo código que el historial
+        with self.settings(API_REQUIERE_TOKEN=False):
+            ultimo = APIClient().get(f"/api/invitados/{self.invitado.pk}/").data["ultimo_envio_correo"]
+        self.assertEqual((ultimo["error_codigo"], ultimo["error_detalle"]), (envio.error_codigo, "Unauthorized"))
+        self.assertEqual(envio.error_codigo, "401")
 
     @patch("messaging.services.correo_transporte.requests.post")
     def test_correo_invalido_no_llama_api(self, mock_post):
@@ -180,7 +185,7 @@ class EnlacesInvitacionTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=False)
 class PedirDatosFaltantesTests(TestCase):
-    """Fase 2: el panel pide los datos faltantes por correo (propio) o WhatsApp (plantilla de invitación)."""
+    """Fase 2: el panel pide los datos faltantes por correo."""
     URL = "/api/invitados/pedir-datos/"
 
     def setUp(self):
@@ -192,40 +197,27 @@ class PedirDatosFaltantesTests(TestCase):
         self.solo_celular = crear(telefono="+51922222222")                           # falta DNI, sin correo
         self.completo = crear(correo="c@test.com", telefono="+51933333333", documento="33333333")
 
-    @patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
     @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
-    def test_auto_correo_si_lo_tiene_si_no_whatsapp(self, mock_correo, mock_waba):
-        res = APIClient().post(self.URL, {}, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        canales = {d["invitado_id"]: (d["canal"], d["faltantes"]) for d in res.data["detalles"]}
-        self.assertEqual(canales, {self.con_correo.id: ("correo", ["dni"]),
-                                   self.solo_celular.id: ("whatsapp", ["dni"])})
-        self.assertEqual(res.data["enviados_exitosos"], 2)
+    def test_por_correo_y_omite_a_quien_no_tiene(self, mock_correo):
+        for cuerpo in ({}, {"canal": "auto"}, {"canal": "correo"}):
+            res = APIClient().post(self.URL, cuerpo, format="json")
+            self.assertEqual((res.status_code, res.data["canal"], res.data["omitidos_sin_contacto"]), (200, "correo", 1))
+            self.assertEqual([(d["invitado_id"], d["canal"], d["faltantes"]) for d in res.data["detalles"]],
+                             [(self.con_correo.id, "correo", ["dni"])])
         asunto, texto = mock_correo.call_args.args[1:3]
         self.assertTrue(asunto.startswith("Completa tus datos"))
         self.assertIn(f"/i/{self.con_correo.token}/datos", texto)
         self.assertIn("- DNI", texto)
-        self.assertEqual(mock_waba.call_args.kwargs["sufijo"], "/datos")
-
-    @patch("invitations.services.pedir_datos_service.enviar_invitacion_waba", return_value={"success": True})
-    @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
-    def test_solo_un_canal_omite_a_quien_no_lo_tiene(self, mock_correo, mock_waba):
-        res = APIClient().post(self.URL, {"canal": "correo"}, format="json")
-        self.assertEqual((res.data["total_procesados"], res.data["omitidos_sin_contacto"]), (1, 1))
-        mock_waba.assert_not_called()
-        res = APIClient().post(self.URL, {"canal": "x"}, format="json")
-        self.assertEqual(res.status_code, 400)
+        mock_correo.reset_mock()
+        for canal, motivo in (("whatsapp", "canal_no_disponible"), ("x", "canal_no_valido")):
+            res = APIClient().post(self.URL, {"canal": canal}, format="json")
+            self.assertEqual((res.status_code, res.data["motivo"]), (400, motivo))
+        mock_correo.assert_not_called()
 
     @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_ids_explicitos_solo_si_les_falta_algo(self, mock_correo):
         res = APIClient().post(self.URL, {"invitado_ids": [self.completo.id, self.con_correo.id]}, format="json")
         self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.con_correo.id])
-
-    def test_boton_de_whatsapp_lleva_al_formulario_de_datos(self):
-        from invitations.services.waba_service import componentes_invitacion
-        boton = componentes_invitacion(self.con_correo, "https://x/i/t/datos", "corona", "/datos")[-1]
-        self.assertEqual(boton["parameters"][0]["text"], f"{self.con_correo.token}/datos")
-
 
 class CorreoConfirmacionTests(TestCase):
     def test_correo_con_diseno_y_datos_registrados(self):
@@ -351,31 +343,20 @@ class EnvioMasivoTests(TestCase):
         self.assertIn("destinatarios", res.data)
         self.assertEqual(ids, set())
 
-    def test_whatsapp_pendientes_incluye_sin_correo(self):
-        # Correo opcional: a Gino no le falta nada (con el correo obligatorio estaría bloqueado, ver abajo)
-        config_de_prueba(correo_obligatorio=False)
-        with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as mock:
-            res = self.client.post("/api/invitados/enviar-masivo-waba/", {"destinatarios": "pendientes"}, format="json")
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list},
-                         {self.pendiente.id, self.sin_correo.id})
-
-    def test_ignora_a_quien_no_tiene_el_dato_del_canal(self):
-        sin_celular = Invitado.objects.create(evento=evento_de_prueba(),
-                                              nombre_completo="Hugo Sincelular", correo="hugo@example.com",
-                                              documento="10000098")
-        with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as mock:
-            res = self.client.post("/api/invitados/enviar-masivo-waba/", {}, format="json")
-        enviados = {c.kwargs["invitado"].id for c in mock.call_args_list}
-        self.assertNotIn(sin_celular.id, enviados)
-        self.assertEqual(res.data["omitidos_sin_dato"], 1)
-        self.assertFalse(Envio.objects.filter(invitado=sin_celular).exists())  # ni un Envio fallido
-
-        # También con ids explícitos
+    def test_ignora_a_quien_no_tiene_correo(self):
         _, ids = self.correo(invitado_ids=[self.pendiente.id, self.sin_correo.id])
         self.assertEqual(ids, {self.pendiente.id})
-        with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as mock:
-            res = self.client.post("/api/invitados/enviar-masivo-waba/",
-                                   {"invitado_ids": [self.pendiente.id, sin_celular.id]}, format="json")
-        self.assertEqual({c.kwargs["invitado"].id for c in mock.call_args_list}, {self.pendiente.id})
-        self.assertEqual(res.data["omitidos_sin_dato"], 1)
+        self.assertFalse(Envio.objects.filter(invitado=self.sin_correo).exists())  # ni un Envio fallido
+        res = self.client.post(f"/api/invitados/{self.sin_correo.id}/enviar-correo/", {}, format="json")
+        self.assertEqual((res.status_code, res.data["motivo"]), (409, "sin_correo"))
+        self.assertFalse(Envio.objects.filter(invitado=self.sin_correo).exists())
+
+    def test_invitar_a_mano_no_cuenta_como_enviado(self):
+        InvitacionManual.objects.create(invitado=self.pendiente)
+        _, ids = self.correo(destinatarios="pendientes")
+        self.assertEqual(ids, {self.pendiente.id})
+
+    def test_whatsapp_retirado_410(self):
+        for ruta in ("enviar-masivo-waba", f"{self.pendiente.id}/enviar-waba"):
+            res = self.client.post(f"/api/invitados/{ruta}/", {}, format="json")
+            self.assertEqual((res.status_code, res.data["motivo"]), (410, "canal_retirado"))

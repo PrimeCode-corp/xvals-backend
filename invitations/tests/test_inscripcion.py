@@ -17,7 +17,6 @@ from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
 from invitations.pruebas import config_de_prueba
 
-WABA = "invitations.services.invitacion_service.enviar_confirmacion_waba"
 CORREO = "invitations.services.invitacion_service.enviar_correo_simple"
 SI = {"edad": "25", "consentimiento": "on"}
 
@@ -26,10 +25,9 @@ SI = {"edad": "25", "consentimiento": "on"}
 class BaseInscripcion(TestCase):
     def setUp(self):
         cache.clear()
-        for ruta, nombre in ((WABA, "m_waba"), (CORREO, "m_correo")):
-            parche = patch(ruta, return_value={"success": True})
-            setattr(self, nombre, parche.start())
-            self.addCleanup(parche.stop)
+        parche = patch(CORREO, return_value={"success": True})
+        self.m_correo = parche.start()
+        self.addCleanup(parche.stop)
         self.usuario = _usuario_con_rol("empresa", "administrador", first_name="Elena", last_name="Rojas")
         self.c, _ = _cliente_http("empresa")
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
@@ -73,7 +71,6 @@ class InscribirTests(BaseInscripcion):
         self.assertEqual((fila.asistencia, fila.edad, fila.consentimiento, fila.permiso_id), ("si", 25, "on", None))
         self.assertEqual(inv["respuesta_vigente_id"], fila.id)
         self.assertEqual(Pase.objects.filter(invitado=self.inv).values_list("numero", "es_titular").get(), (1, True))
-        self.m_waba.assert_not_called()
         self.m_correo.assert_not_called()
 
     def test_evidencia_quien_la_registro(self):
@@ -222,83 +219,70 @@ class InscribirTests(BaseInscripcion):
         self.assertEqual(sorted(Pase.objects.filter(invitado=self.inv).values_list("numero", flat=True)), [1, 2])
 
     def test_conserva_el_canal_preferido_del_invitado(self):
-        Invitado.objects.filter(pk=self.inv.pk).update(canal_preferido="correo")
-        self.inscribir(avisar=True, canal="whatsapp", **SI)
-        self.assertEqual(Invitado.objects.get(pk=self.inv.pk).canal_preferido, "correo")
+        Invitado.objects.filter(pk=self.inv.pk).update(canal_preferido="whatsapp")
+        self.inscribir(avisar=True, **SI)
+        self.assertEqual(Invitado.objects.get(pk=self.inv.pk).canal_preferido, "whatsapp")
 
     def test_no_existe_404(self):
         self.assertEqual(self.c.post("/api/invitados/999999/inscribir/", SI, format="json").status_code, 404)
 
 
 class InscribirConAvisoTests(BaseInscripcion):
-    def test_auto_sale_por_whatsapp_y_queda_en_la_fila(self):
+    def test_sale_por_correo_y_queda_en_la_fila(self):
         res = self.inscribir(avisar=True, **SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True, "error": None})
-        self.m_waba.assert_called_once()
-        self.m_correo.assert_not_called()
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True, "error": None, "code": None})
+        self.m_correo.assert_called_once()
         fila = self.filas().get()
-        self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("whatsapp", True))
-
-    def test_auto_usa_el_preferido_y_despues_el_otro(self):
-        Invitado.objects.filter(pk=self.inv.pk).update(canal_preferido="correo")
-        self.m_correo.return_value = {"success": False, "error": "Buzón lleno"}
-        res = self.inscribir(avisar=True, **SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": True, "error": None})
-        self.assertEqual((self.m_correo.call_count, self.m_waba.call_count), (1, 1))
-
-    def test_canal_elegido_va_solo(self):
-        self.m_correo.return_value = {"success": False, "error": "Buzón lleno"}
-        res = self.inscribir(avisar=True, canal="correo", **SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": False, "error": "Buzón lleno"})
-        self.m_waba.assert_not_called()
+        self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("correo", True))
 
     def test_envio_fallido_es_200_y_no_revierte(self):
-        self.m_waba.return_value = {"success": False, "error": "Meta no respondió"}
-        self.m_correo.return_value = {"success": False, "error": "Buzón lleno"}
-        res = self.inscribir(avisar=True, **SI)
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.data["confirmacion"], {"canal": "whatsapp", "enviada": False, "error": "Buzón lleno"})
-        self.assertEqual(res.data["invitado"]["estado"], "confirmado")
-        fila = self.filas().get()
-        self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("whatsapp", False))
-
-    def test_un_emisor_que_lanza_no_tumba_la_inscripcion(self):
-        self.m_waba.side_effect = RuntimeError("sin red")
+        self.m_correo.return_value = {"success": False, "error": "Buzón lleno", "code": "422"}
         res = self.inscribir(avisar=True, **SI)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["confirmacion"],
-                         {"canal": "whatsapp", "enviada": False, "error": invitacion_service.ERROR_CONFIRMACION})
+                         {"canal": "correo", "enviada": False, "error": "Buzón lleno", "code": "422"})
+        self.assertEqual(res.data["invitado"]["estado"], "confirmado")
+        fila = self.filas().get()
+        self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("correo", False))
 
-    def test_sin_dato_del_canal_pedido_no_se_intenta(self):
+    def test_un_emisor_que_lanza_no_tumba_la_inscripcion(self):
+        self.m_correo.side_effect = RuntimeError("sin red")
+        res = self.inscribir(avisar=True, **SI)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["confirmacion"],
+                         {"canal": "correo", "enviada": False, "error": invitacion_service.ERROR_CONFIRMACION,
+                          "code": None})
+
+    def test_sin_correo_se_inscribe_sin_confirmacion(self):
         Invitado.objects.filter(pk=self.inv.pk).update(correo="")
         res = self.inscribir(avisar=True, canal="correo", **SI)
         self.assertEqual((res.status_code, res.data["confirmacion"]), (200, None))
-        self.m_waba.assert_not_called()
         self.m_correo.assert_not_called()
 
     def test_anulado_se_inscribe_sin_confirmacion(self):
         Invitado.objects.filter(pk=self.inv.pk).update(activa=False)
         res = self.inscribir(avisar=True, **SI)
         self.assertEqual((res.status_code, res.data["confirmacion"]), (200, None))
-        self.m_waba.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_canal_no_valido_400_sin_inscribir(self):
-        res = self.inscribir(avisar=True, canal="sms", **SI)
-        self.assertEqual((res.status_code, set(res.data), list(res.data["errores"])), (400, {"error", "errores"}, ["canal"]))
+        for canal, motivo in (("sms", "canal_no_valido"), ("whatsapp", "canal_no_disponible")):
+            res = self.inscribir(avisar=True, canal=canal, **SI)
+            self.assertEqual((res.status_code, res.data["motivo"], list(res.data["errores"])), (400, motivo, ["canal"]))
         res = self.inscribir(canal="sms", edad="")  # junto con los errores del formulario
         self.assertEqual(set(res.data["errores"]), {"canal", "edad"})
         self.assertEqual(self.filas().count(), 0)
 
     def test_la_confirmacion_lleva_los_datos_inscritos(self):
         self.inscribir(avisar=True, **SI)
-        invitado, resumen = self.m_waba.call_args.args
-        self.assertEqual((invitado.pk, resumen["asiste"], resumen["edad"]), (self.inv.pk, True, "25 años"))
-        self.assertTrue(resumen["enlace"].endswith(f"/i/{self.inv.token}/confirmar"))
+        destino, _, texto = self.m_correo.call_args.args[:3]
+        self.assertEqual(destino, "a@correo.com")
+        self.assertIn("25 años", texto)
+        self.assertIn(f"/i/{self.inv.token}/confirmar", texto)
 
     @override_settings(CATERING_CORREO="catering@correo.com")
     def test_alergias_al_catering_con_o_sin_avisar(self):
         self.inscribir(alergias="Maní", **SI)
-        self.m_waba.assert_not_called()
         self.m_correo.assert_called_once()
         self.assertEqual((self.m_correo.call_args.args[0], self.m_correo.call_args.kwargs["categoria"]),
                          ("catering@correo.com", "catering"))
@@ -312,30 +296,14 @@ class VerificadoPorPanelTests(BaseInscripcion):
         self.inscribir(**SI)
         self.inv = Invitado.objects.get(pk=self.inv.pk)
 
-    def test_canales_caen_en_whatsapp_o_en_el_preferido(self):
-        self.assertEqual(self.inv.respuesta_vigente.verificado_por, "panel")
-        self.assertEqual(invitacion_service.canales_para_invitado(self.inv), ["whatsapp", "correo"])
-        self.assertEqual(invitacion_service.canales_para_invitado(self.inv, verificado_por="panel"),
-                         ["whatsapp", "correo"])
-        self.assertEqual(invitacion_service.canal_preferido_publico(self.inv), "whatsapp")
-        self.inv.canal_preferido = "correo"
-        self.assertEqual(invitacion_service.canal_preferido_publico(self.inv), "correo")
-
-    def test_con_un_solo_medio_devuelve_ese(self):
-        self.inv.telefono, self.inv.canal_preferido = "", None
-        self.assertEqual(invitacion_service.canales_para_invitado(self.inv), ["correo"])
-        self.assertEqual(invitacion_service.canal_preferido_publico(self.inv), "correo")
-        self.inv.telefono, self.inv.correo = "+51987654321", ""
-        self.assertEqual(invitacion_service.canal_preferido_publico(self.inv), "whatsapp")
-
     def test_la_invitacion_publica_abre_con_un_canal_real(self):
         _, auth, secret = auth_service.crear_cliente("invitacion")
         c = APIClient()
         bearer = c.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json").data
         res = c.get(f"/api/invitacion/{self.inv.token}/", HTTP_AUTHORIZATION=f"Bearer {bearer['access_token']}")
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual((res.data["canal_preferido"], res.data["datos_registrados"], res.data["respuesta"]["asistencia"]),
-                         ("whatsapp", True, "si"))
+        self.assertEqual((res.data["canal_otp"], res.data["datos_registrados"], res.data["respuesta"]["asistencia"]),
+                         ("correo", True, "si"))
 
 
 class FormularioInscripcionTests(BaseInscripcion):
@@ -415,9 +383,9 @@ class ClavesDeInscripcionEnInvitadosTests(BaseInscripcion):
             self.responder(inv, Asistencia.NO)
         self.assertEqual(self._consultas_de_la_lista(), sin_respuestas)
         # Fijo para 3 invitados: sesión, perfil (permiso y alcance), evento, ajustes, invitados, pases,
-        # respuestas, y 2 por fila del
+        # respuestas, invitaciones a mano, y 2 por fila del
         # último envío de cada canal (`_resumen_envio`, anterior a este cambio)
-        with self.assertNumQueries(8 + 2 * len(invitados)):
+        with self.assertNumQueries(9 + 2 * len(invitados)):
             self.c.get("/api/invitados/")
 
 
@@ -493,7 +461,7 @@ class MarcarComoConfirmadoTests(BaseInscripcion):
         self.assertEqual(self.por_token(self.inv).data["estado"], "confirmado")
 
     def test_crear_ya_confirmado_409_y_no_se_crea(self):
-        datos = {"nombres": "Nuevo", "ap_paterno": "Soto", "telefono": "+51922222222"}
+        datos = {"nombres": "Nuevo", "ap_paterno": "Soto", "telefono": "+51922222222", "correo": "n@correo.com"}
         self.assert_sin_inscripcion(self.c.post("/api/invitados/", {**datos, "estado": "confirmado"}, format="json"))
         self.assertFalse(Invitado.objects.filter(nombres="Nuevo").exists())
         res = self.c.post("/api/invitados/", {**datos, "estado": "pendiente"}, format="json")
@@ -547,7 +515,6 @@ class CorregirEdadTests(BaseInscripcion):
                           self.inv.respuesta_cambiada_en), (31, 31, antes.respondido_en, antes.respuesta_cambiada_en))
         historial = self.c.get(f"/api/invitados/{self.inv.pk}/respuestas/").data
         self.assertEqual([(h["edad"], h["vigente"]) for h in historial], [(31, True)])
-        self.m_waba.assert_not_called()
         self.m_correo.assert_not_called()
 
     def test_la_edad_corregida_sobrevive_a_las_acciones_del_historial(self):
@@ -635,7 +602,8 @@ class CorregirEdadTests(BaseInscripcion):
         self.assertIsNone(self.inv.respuesta_cambiada_en)
 
     def test_al_crear_la_edad_se_ignora(self):
-        res = self.c.post("/api/invitados/", {"nombres": "Nuevo", "telefono": "+51922222222", "edad": 30}, format="json")
+        res = self.c.post("/api/invitados/", {"nombres": "Nuevo", "telefono": "+51922222222", "correo": "n@correo.com",
+                                               "edad": 30}, format="json")
         self.assertEqual((res.status_code, res.data["edad"], res.data["puede_editar_edad"]), (201, None, False), res.data)
 
     def test_puede_editar_edad_en_lista_y_detalle(self):

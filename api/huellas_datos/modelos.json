@@ -1660,6 +1660,82 @@
   ],
   "unique_together": []
  },
+ "invitacion_manual": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "invitado_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "invitado",
+    "max_length": null,
+    "nombre": "invitado",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "invitaciones_manuales",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "registrada_por_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "registrada_por",
+    "null": true,
+    "on_delete": "SET_NULL",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "InvitacionManual",
+  "ordering": [
+   "-creado_en",
+   "-id"
+  ],
+  "unique_together": []
+ },
  "invitado": {
   "base_manager_name": "todos",
   "campos": [

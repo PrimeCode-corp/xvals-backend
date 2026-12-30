@@ -24,6 +24,7 @@ class Area(StrEnum):
     MESAS = "mesas"
     ASISTENCIA = "asistencia"
     ENVIOS = "envios"  # invitaciones (masivas o de a una), pedir y avisar datos; también el `avisar` de otras acciones
+    INVITACION_MANUAL = "invitacion_manual"  # invitar desde el propio WhatsApp de quien opera el panel
     CHAT = "chat"
     ASISTENTE = "asistente"
     USUARIOS = "usuarios"
@@ -49,6 +50,7 @@ MATRIZ = {
         Area.EXPORTACION: Nivel.ESCRIBIR,
         Area.MESAS: Nivel.ESCRIBIR,
         Area.ASISTENCIA: Nivel.ESCRIBIR,
+        Area.INVITACION_MANUAL: Nivel.ESCRIBIR,  # supuesto sin confirmar: quitar esta línea lo cierra al anfitrión
         Area.ENVIOS: Nivel.LEER,  # los envíos los gestionan el planner o el equipo (pedido del dueño)
     },
     Rol.CLIENTE: {area: Nivel.LEER for area in (Area.ESTADO, Area.EVENTOS, Area.CONFIGURACION, Area.INVITADOS,

@@ -29,6 +29,7 @@ from invitations.services import (
 )
 from invitations.services.confirmacion_service import registrar_respuesta_invitado
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
+from invitations.services.salida import CanalNoDisponible, validar_canal
 from invitations.views.base import VistaDeEvento, actor_de, es_verdadero
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
 from security.permissions import EQUIPO, Area
@@ -142,8 +143,7 @@ def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel, incomp
 class ConfiguracionPanelView(VistaDeEvento):
     """
     `GET/PATCH /api/configuracion/`: la del evento. Campos del participante (DNI, apellido materno, correo, celular), cada uno
-    `<campo>_activo` y `<campo>_obligatorio`. Correo o celular: al menos uno activo y obligatorio (si no, 400
-    `{contacto}`). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
+    `<campo>_activo` y `<campo>_obligatorio`. Correo y celular son siempre obligatorios (solo lectura). Desactivar un campo no borra lo guardado: deja de pedirse y mostrarse hasta reactivarlo.
     """
     area = Area.CONFIGURACION
     @staticmethod
@@ -254,7 +254,8 @@ class ImportarInvitadosExcelView(VistaDeEvento):
 
 class InvitadoListCreateView(VistaDeEvento):
     """
-    Lista y registra participantes (invitados) para la fiesta de quince años.
+    Lista y registra participantes (invitados) para la fiesta de quince años. Al registrar a uno idéntico a otro: 409
+    `posible_duplicado`, salvo con `confirmar_duplicado: true`.
     """
     area = Area.INVITADOS
     def get(self, request):
@@ -262,7 +263,7 @@ class InvitadoListCreateView(VistaDeEvento):
         config = configuracion_panel(self.evento.pk)
         queryset = _filtrar_invitados(
             Invitado.objects.filter(evento=self.evento).select_related('evento', 'tutor', 'mesa')
-            .prefetch_related('pases', 'respuestas').order_by('-creado_en'),
+            .prefetch_related('pases', 'respuestas', 'invitaciones_manuales__registrada_por').order_by('-creado_en'),
             search, config, incompletos=es_verdadero(request.query_params.get('incompletos')))
         serializer = InvitadoSerializer(queryset, many=True, context={"config": config})
         return Response(serializer.data)
@@ -274,6 +275,13 @@ class InvitadoListCreateView(VistaDeEvento):
                 respuestas_service.exigir_inscripcion(None, serializer.validated_data.get('estado'))
             except respuestas_service.RespuestasError as e:
                 return Response(e.data, status=e.status)
+            iguales = [] if es_verdadero(request.data.get('confirmar_duplicado')) else \
+                importacion_service.identicos(self.evento, serializer.validated_data)
+            if iguales:
+                return Response({"error": "Ya hay un invitado con el mismo nombre, correo y celular.",
+                                 "motivo": "posible_duplicado",
+                                 "duplicados": [{"id": i.pk, "nombre": i.nombre_completo} for i in iguales]},
+                                status=status.HTTP_409_CONFLICT)
             invitado = serializer.save(evento=self.evento)
 
             return Response(InvitadoSerializer(invitado).data, status=status.HTTP_201_CREATED)
@@ -367,7 +375,7 @@ class RestaurarRespuestaView(AccionRespuestaView):
 
 class CancelarInvitadoView(VistaDeEvento):
     """
-    `POST /api/invitados/<id>/cancelar/ {avisar?, canal?}`: cancela la invitación y cierra su enlace. 200
+    `POST /api/invitados/<id>/cancelar/ {avisar?}`: cancela la invitación y cierra su enlace. 200
     `{invitado, aviso | null}`; 409 con `motivo` en `ya_cancelado|ingreso_registrado`. 403 con `avisar` si quien llama
     no puede hacer envíos.
     """
@@ -375,9 +383,9 @@ class CancelarInvitadoView(VistaDeEvento):
     def post(self, request, pk):
         invitado = self.invitado(pk=pk)
         try:
-            canal = avisos_service.validar_canal(request.data.get('canal'))
-            invitado, aviso = cancelacion_service.cancelar(invitado, self.avisar(), canal)
-        except avisos_service.AvisoError as e:
+            validar_canal(request.data.get('canal'))
+            invitado, aviso = cancelacion_service.cancelar(invitado, self.avisar())
+        except CanalNoDisponible as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
         except respuestas_service.RespuestasError as e:
             return Response(e.data, status=e.status)
@@ -403,21 +411,22 @@ class InscripcionInvitadoView(VistaDeEvento):
 class InscribirInvitadoView(VistaDeEvento):
     """
     `POST /api/invitados/<id>/inscribir/ {edad, nombres?, ap_paterno?, ap_materno?, dni?, alergias?, mensaje?,
-    consentimiento: "on", avisar?, canal?}`: el anfitrión registra el "sí" con los datos del invitado, sin código
+    consentimiento: "on", avisar?}`: el anfitrión registra el "sí" con los datos del invitado, sin código
     (`inscripcion_service`). 200 `{invitado, confirmacion | null}`; 400 `{error, errores}`; 409 con `motivo` en
     `cancelado|ya_inscrito`.
     """
     area = Area.INSCRIPCION
     def post(self, request, pk):
         invitado = self.invitado(pk=pk)
-        errores = {}
+        errores, motivo = {}, {}
         try:
-            canal = avisos_service.validar_canal(request.data.get('canal'))
-        except avisos_service.AvisoError as e:
-            canal, errores = avisos_service.AUTO, {campo: [mensaje] for campo, mensaje in e.data.items()}
+            validar_canal(request.data.get('canal'))
+        except CanalNoDisponible as e:
+            errores, motivo = {'canal': [e.mensaje]}, {'motivo': e.data['motivo']}
         serializer = InscripcionPanelSerializer(data=request.data, context={"invitado": invitado})
         if not serializer.is_valid() or errores:
-            return Response({"error": "Revisa los datos del formulario.", "errores": {**serializer.errors, **errores}},
+            return Response({"error": "Revisa los datos del formulario.", "errores": {**serializer.errors, **errores},
+                             **motivo},
                             status=status.HTTP_400_BAD_REQUEST)
         # Evidencia del consentimiento: quién lo registró. Un cliente de la API no es un usuario
         es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
@@ -425,27 +434,27 @@ class InscribirInvitadoView(VistaDeEvento):
             invitado, confirmacion = inscripcion_service.inscribir(
                 invitado, serializer.validated_data, usuario=request.user if es_usuario else None,
                 ip=_ip_cliente(request), user_agent=request.META.get("HTTP_USER_AGENT", ""),
-                avisar=self.avisar(), canal=canal)
+                avisar=self.avisar())
         except respuestas_service.RespuestasError as e:
             return Response(e.data, status=e.status)
         return Response({"invitado": InvitadoSerializer(invitado).data, "confirmacion": confirmacion})
 
 
 class AvisarDatosView(VistaDeEvento):
-    """`POST /api/invitados/avisar-datos/ {invitado_ids, canal?}`: les envía sus datos actuales (`avisos_service`)."""
+    """`POST /api/invitados/avisar-datos/ {invitado_ids}`: les envía sus datos actuales (`avisos_service`)."""
     area = Area.ENVIOS
     def post(self, request):
         try:
             ids = avisos_service.validar_ids(request.data.get('invitado_ids'))
-            canal = avisos_service.validar_canal(request.data.get('canal'))
-        except avisos_service.AvisoError as e:
+            validar_canal(request.data.get('canal'))
+        except (avisos_service.AvisoError, CanalNoDisponible) as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-        return Response(avisos_service.avisar_datos(self.evento, ids, canal))
+        return Response(avisos_service.avisar_datos(self.evento, ids))
 
 
 class EliminarInvitadosView(VistaDeEvento):
     """
-    `POST /api/invitados/eliminar/ {"ids": [..], avisar?, canal?}`: borrado lógico de varios participantes. Con
+    `POST /api/invitados/eliminar/ {"ids": [..], avisar?}`: borrado lógico de varios participantes. Con
     `avisar` se les avisa que su invitación se canceló (`aviso`; null sin él).
     """
     area = Area.INVITADOS
@@ -456,11 +465,10 @@ class EliminarInvitadosView(VistaDeEvento):
             return Response({"error": "Envía `ids` con la lista de participantes a eliminar."},
                             status=status.HTTP_400_BAD_REQUEST)
         try:
-            canal = avisos_service.validar_canal(request.data.get('canal'))
-        except avisos_service.AvisoError as e:
+            validar_canal(request.data.get('canal'))
+        except CanalNoDisponible as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-        eliminados, aviso = cancelacion_service.eliminar(
-            self.evento, ids, self.avisar(), canal)
+        eliminados, aviso = cancelacion_service.eliminar(self.evento, ids, self.avisar())
         return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s).",
                          "aviso": aviso})
 
@@ -538,12 +546,18 @@ class ChatAssistantView(VistaDeEvento):
     Mini asistente interactivo de chat para consultar el estado del evento, participantes y WABA.
     """
     area = Area.ASISTENTE
+
+    @staticmethod
+    def del_chat() -> list:
+        """Lo que sugiere sobre el chat por WhatsApp: nada mientras esté apagado."""
+        return ["Simular mensaje de WhatsApp"] if settings.CHAT_ACTIVO else []
+
     def post(self, request):
         user_message = request.data.get('message', '').strip()
         if not user_message:
             return Response({
                 "reply": "¡Hola! Por favor escribe una consulta o selecciona una de las preguntas sugeridas.",
-                "suggestions": ["¿Cuántos invitados van?", "Estado de Meta WABA", "Simular mensaje de WhatsApp", "¿Cómo funciona el envío?"]
+                "suggestions": ["¿Cuántos invitados van?", "Estado de Meta WABA", *self.del_chat(), "¿Cómo funciona el envío?"]
             }, status=status.HTTP_200_OK)
 
         msg_lower = user_message.lower()
@@ -568,7 +582,7 @@ class ChatAssistantView(VistaDeEvento):
             "¿Cuántos invitados van?",
             "Estado de WhatsApp Meta",
             "¿Cómo se envía una invitación?",
-            "Simular mensaje de WhatsApp"
+            *self.del_chat(),
         ]
 
         if any(w in msg_lower for w in ["cuantos", "cuántos", "estadistica", "estadística", "metricas", "métricas", "resumen", "total"]):
@@ -576,7 +590,7 @@ class ChatAssistantView(VistaDeEvento):
                 f"📊 **Métricas en tiempo real (XV de {evento_nombre}):**\n\n"
                 f"• **Participantes registrados:** {total_inv}\n"
                 f"• **Cupos / pases totales asignados:** {total_pases}\n"
-                f"• **Mensajes oficiales enviados (WABA):** {envios_ok}\n"
+                f"• **Invitaciones enviadas:** {envios_ok}\n"
                 f"• **Pendientes de envío:** {pendientes}\n"
                 f"• **Confirmados:** {confirmados} ({pases_confirmados} asistentes)"
             )
@@ -586,8 +600,7 @@ class ChatAssistantView(VistaDeEvento):
                     f"✅ **Estado de Meta WABA:** Conectado y Verificado.\n\n"
                     f"• **Phone Number ID:** `{config.phone_number_id}`\n"
                     f"• **Plantilla activa:** `{config.template_name}` ({config.language_code})\n"
-                    f"• **Mensajes emitidos:** {envios_ok} exitosos\n\n"
-                    f"Las credenciales están listas para realizar envíos en tandas o individuales."
+                    f"**Uso:** respaldo del código de verificación{' y chat' if settings.CHAT_ACTIVO else ''}. Las invitaciones salen por correo."
                 )
             else:
                 config_phone = config.phone_number_id if config and config.phone_number_id else "No ingresado aún"
@@ -599,14 +612,13 @@ class ChatAssistantView(VistaDeEvento):
         elif any(w in msg_lower for w in ["como", "cómo", "funciona", "pasos", "ayuda"]):
             reply = (
                 f"💡 **Flujo de Operación de XVals:**\n\n"
-                f"1. **Módulo Meta WABA:** Ingresa tu Phone Number ID y Access Token de Meta Developer.\n"
-                f"2. **Módulo Participantes:** Registra los invitados. El teléfono se normaliza automáticamente al estándar E.164 (+51...).\n"
-                f"3. **Envíos:** Puedes hacer clic en *Enviar WABA* en cada invitado o ir al módulo *Envíos Masivos* para despachar a todos los pendientes.\n"
-                f"4. **Confirmación:** El invitado recibe el WhatsApp oficial con su enlace personal único sin necesidad de crearse cuenta."
+                f"1. **Participantes:** Registra a los invitados con su correo y su celular.\n"
+                f"2. **Envíos:** Las invitaciones salen por correo, de a una o en *Envíos Masivos*. También puedes invitar a mano desde tu WhatsApp.\n"
+                f"3. **Confirmación:** El invitado abre su enlace personal y confirma con un código que le llega por correo."
             )
-        elif any(w in msg_lower for w in ["simular", "ejemplo", "plantilla", "mensaje", "preview"]):
+        elif settings.CHAT_ACTIVO and any(w in msg_lower for w in ["simular", "ejemplo", "plantilla", "mensaje", "preview"]):
             reply = (
-                f"📱 **Vista Previa de la Invitación por WhatsApp Oficial:**\n\n"
+                f"📱 **Vista previa de la invitación:**\n\n"
                 f"✨ *XV {evento_nombre} — Invitación Oficial* ✨\n\n"
                 f"Hola *[Nombre Invitado]*, estás cordialmente invitado(a) a celebrar los XV de {evento_nombre}.\n\n"
                 f"🎟️ *Pases Asignados:* [N]\n"
@@ -621,8 +633,8 @@ class ChatAssistantView(VistaDeEvento):
         else:
             reply = (
                 f"Entendido. Sobre tu consulta: *\"{user_message}\"*.\n\n"
-                f"En este momento tienes **{total_inv} participantes** en lista y **{envios_ok} envíos realizados** por WhatsApp. "
-                f"¿Deseas revisar estadísticas, verificar tus credenciales de Meta o simular un mensaje?"
+                f"En este momento tienes **{total_inv} participantes** en lista y **{envios_ok} envíos realizados**. "
+                f"¿Deseas revisar estadísticas o verificar tus credenciales de Meta?"
             )
 
         return Response({

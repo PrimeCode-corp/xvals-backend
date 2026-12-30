@@ -102,7 +102,6 @@ class FechaLimiteConfiguracionTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class FechaLimitePublicaTests(TestCase):
@@ -124,11 +123,11 @@ class FechaLimitePublicaTests(TestCase):
     def pedir_otp(self):
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(minutes=2))
-        return self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
+        return self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
 
     def verificar(self):
         self.assertEqual(self.pedir_otp().status_code, 200)
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         return res.data
 
@@ -162,14 +161,14 @@ class FechaLimitePublicaTests(TestCase):
             res = self.client.get(self.base)
         self.assertEqual((res.status_code, res.data["respuestas_cerradas"]), (200, True))
 
-    def test_si_y_no_despues_410_sin_guardar_ni_enviar(self, mock_otp, mock_correo, mock_waba, _):
+    def test_si_y_no_despues_410_sin_guardar_ni_enviar(self, mock_otp, mock_correo, _):
         permiso = self.verificar()["token"]
         self.cerrar()
-        mock_otp.reset_mock()
+        mock_correo.reset_mock()
         for datos in (self.SI, {"asistencia": "no"}, {"asistencia": "si"}, {"asistencia": "si", "edad": "abc"}):
             self.assert_plazo_vencido(self.responder(permiso, **datos))
         self.assertFalse(RespuestaInvitado.objects.exists())
-        for mock in (mock_correo, mock_waba):
+        for mock in (mock_correo, mock_otp):
             mock.assert_not_called()
         self.invitado.refresh_from_db()
         self.assertEqual(self.invitado.estado, "pendiente")
@@ -256,7 +255,6 @@ class InstantesTests(TestCase):
 
 
 @override_settings(API_REQUIERE_TOKEN=True, AUTH_2FA_ACTIVO=False, CATERING_CORREO="")
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 class FechaLimitePanelTests(TestCase):
     """Pasada la fecha límite el panel no se cierra (pedido del dueño: inscripciones manuales)."""

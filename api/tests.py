@@ -122,6 +122,8 @@ class RolesPermisosTests(TestCase):
             ("post", f"/api/invitados/{self.inv.pk}/enviar-waba/", {}),
             ("post", f"/api/invitados/{self.inv.pk}/enviar-correo/", {}),
             ("post", "/api/invitados/enviar-masivo-waba/", {}),
+            ("get", f"/api/invitados/{self.inv.pk}/invitacion-manual/", None),
+            ("post", f"/api/invitados/{self.inv.pk}/invitacion-manual/", {}),
             ("post", "/api/invitados/enviar-masivo-correo/", {}),
             ("post", "/api/invitados/pedir-datos/", {}),
             ("post", f"/api/invitados/{self.inv.pk}/limpiar-respuesta/", {}),

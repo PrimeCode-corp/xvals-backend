@@ -169,13 +169,11 @@ class ConfiguracionPanel(models.Model):
       conserva y reaparece al reactivarlo. Nombres, apellido paterno, correo y celular siempre existen.
     - **Obligatorio** (`obligatorio`): rige SOLO el formulario público (pedido del dueño): el invitado debe
       terminar teniendo ese dato. Nombres y apellido paterno siempre lo son.
-    - **Correo y celular** (`CAMPOS_CONTACTO`): son el contacto que registra el anfitrión en el panel; el
-      formulario público NO los pide (pedido del dueño). Nunca son obligatorios ni opcionales para el invitado:
-      no entran en `datos_faltantes`, `datos_opcionales`, el aviso "Faltan datos" ni el bloqueo, y lo que
-      llegue por la invitación pública se ignora. `correo_obligatorio` / `telefono_obligatorio` se conservan
-      (columna y API) solo por compatibilidad: no tienen efecto.
-    - **Panel**: nada es obligatorio, salvo que cada invitado tenga siempre correo o celular (flexibilidad para
-      el anfitrión). Lo que se envíe se sigue validando en su formato.
+    - **Correo y celular** (`CAMPOS_CONTACTO`): los dos son siempre obligatorios (pedido del dueño), también en el
+      panel, y no se configuran. A un invitado anterior a esa regla puede faltarle uno (`contacto_faltante`): eso no lo
+      bloquea ni entra en `datos_faltantes`, `datos_opcionales` o el aviso "Faltan datos"; se le exige al confirmar
+      desde su invitación. `correo_obligatorio` / `telefono_obligatorio` (columnas) no tienen efecto.
+    - **Panel**: solo exige el contacto. Lo que se envíe se sigue validando en su formato.
     - **Formulario público**: pide lo obligatorio que esté vacío (`datos_faltantes_si_asiste`, el "sí" lo exige)
       y pregunta como opcional lo opcional vacío (`datos_opcionales`).
     """
@@ -184,7 +182,7 @@ class ConfiguracionPanel(models.Model):
     CAMPOS_ACTIVABLES = ("ap_materno", "dni")
     # Siempre obligatorios en el formulario público (identifican al invitado); no se configuran
     CAMPOS_SIEMPRE_OBLIGATORIOS = ("nombres", "ap_paterno")
-    # Contacto: lo registra el anfitrión; el formulario público nunca lo pide ni lo guarda
+    # Contacto: lo exige el registro del panel, no la configuración (`contacto_faltante`)
     CAMPOS_CONTACTO = ("correo", "telefono")
     # Los que pueden ser opcionales (y entonces se preguntan como opcionales si están vacíos)
     CAMPOS_OPCIONALES_POSIBLES = ("ap_materno", "dni")
@@ -198,7 +196,7 @@ class ConfiguracionPanel(models.Model):
     ap_materno_obligatorio = models.BooleanField(
         default=False, help_text="Si no es obligatorio, el invitado lo completa en la invitación"
     )
-    # SIN EFECTO (compatibilidad): el formulario público ya no pide correo ni celular (`CAMPOS_CONTACTO`)
+    # SIN EFECTO: correo y celular son siempre obligatorios (`CAMPOS_CONTACTO`). La API los devuelve en true
     correo_obligatorio = models.BooleanField(default=True)
     telefono_obligatorio = models.BooleanField(default=True)
     # Campos de la RESPUESTA del invitado (formulario de confirmación), no del registro: no entran en
@@ -230,7 +228,7 @@ class ConfiguracionPanel(models.Model):
         if campo in self.CAMPOS_SIEMPRE_OBLIGATORIOS:
             return True
         if campo in self.CAMPOS_CONTACTO:
-            return False  # el invitado no los llena: `<campo>_obligatorio` no tiene efecto
+            return False  # van aparte: `contacto_faltante`
         return self.activo(campo) and getattr(self, f"{campo}_obligatorio")
 
     # --- Campos de la respuesta (alergias, palabras para la quinceañera): grupo propio
@@ -251,8 +249,7 @@ class ConfiguracionPanel(models.Model):
 
     def errores(self) -> dict:
         """
-        Reglas de la configuración: hoy ninguna. El medio de contacto se exige por invitado en el panel
-        (siempre correo o celular).
+        Reglas de la configuración: hoy ninguna. El contacto se exige por invitado en el panel.
         """
         return {}
 
@@ -272,6 +269,10 @@ class ConfiguracionPanel(models.Model):
 
     def _vacio(self, invitado, campo: str) -> bool:
         return not str(getattr(invitado, self.CAMPO_MODELO[campo]) or "").strip()
+
+    def contacto_faltante(self, invitado) -> list:
+        """Correo y/o celular que le faltan a un invitado registrado antes de que los dos fueran obligatorios."""
+        return [c for c in self.CAMPOS_CONTACTO if self._vacio(invitado, c)]
 
     def datos_opcionales(self, invitado) -> list:
         """Campos activos, no obligatorios y vacíos: el formulario público los pregunta como opcionales."""
@@ -501,7 +502,7 @@ class Invitado(models.Model):
     )
     mensaje_para_quinceanera = models.TextField(blank=True)
     respondido_en = models.DateTimeField(null=True, blank=True)
-    # Medio que el invitado eligió para que le escribamos (la última `canal_confirmacion` manda)
+    # Canal de la última confirmación (informativo: todo mensaje al invitado sale por correo)
     canal_preferido = models.CharField(max_length=10, choices=Canal.choices, null=True, blank=True)
     # La respuesta que cuenta (el historial es la fuente de verdad). Vacía = sin responder o limpiada en el panel.
     # Los campos de respuesta de arriba se recalculan desde ella (`respuestas_service.aplicar_respuesta_vigente`)
@@ -662,6 +663,22 @@ class Envio(models.Model):
 
     def __str__(self):
         return f"{self.destino} - {self.estado} ({self.proveedor_id or 'Sin ID'})"
+
+
+class InvitacionManual(models.Model):
+    """
+    Marca de que alguien del panel invitó a mano, desde su propio WhatsApp (`invitacion_manual_service`). No es un
+    `Envio`: nada comprueba que el mensaje saliera, así que no cuenta como envío en ninguna parte.
+    """
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="invitaciones_manuales")
+    # Null si la marcó una aplicación (`ClienteApi`)
+    registrada_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name="+")
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "invitacion_manual"
+        ordering = ["-creado_en", "-id"]
 
 
 class WebhookWhatsapp(models.Model):

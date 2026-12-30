@@ -90,6 +90,7 @@ def datos_cuenta(user) -> dict:
         "roles_asignables": list(ASIGNABLES.get(rol, ())),  # al crear usuarios; vacía = no gestiona usuarios
         "puede_crear_anfitrion_sin_evento": rol in EQUIPO,
         "puede_restaurar_eventos": rol in EQUIPO,
+        "chat_activo": settings.CHAT_ACTIVO,
         "eventos": eventos_service.cuenta(user),
         "fecha_registro": _iso(user.date_joined),
         "ultimo_acceso": _iso(user.last_login),

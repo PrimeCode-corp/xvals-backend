@@ -94,7 +94,8 @@ class ConfirmacionInvitadoTests(TestCase):
         self.assertIn("dni", res.data)
 
         pasaporte = Invitado.objects.create(evento=evento_de_prueba(),
-                                            nombres="Ana", tipo_doc="Pasaporte", documento="PE1234567")
+                                            nombres="Ana", tipo_doc="Pasaporte", documento="PE1234567",
+                                            telefono="+51911111111")
         res = self.client.patch(f"/api/invitados/{pasaporte.pk}/", {"dni": "", "correo": "a@b.com"}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         pasaporte.refresh_from_db()
@@ -482,6 +483,7 @@ class BalanceExportacionTests(TestCase):
         ):
             Invitado.objects.create(evento=evento_de_prueba(),
                                     nombres=nombre, ap_paterno="Ruiz", correo=f"{nombre}@test.com", estado=estado,
+                                    telefono="+51987654321",
                                     pases_asignados=extra, documento=documento)
         _usuario_con_rol("administrador", "administrador")
         self.admin = _cliente_http("administrador")[0]
@@ -612,9 +614,8 @@ class ImportarExcelTests(TestCase):
         self.assertEqual([o["fila"] for o in res.data["omitidos"]], [4])
         errores = {e["fila"]: e["errores"] for e in res.data["errores"]}
         self.assertIn("repetido", errores[5]["dni"])
-        # Formato de DNI y correo. Sin error de contacto: llegó un correo (inválido), y el nombre lo completa
-        # el invitado
-        self.assertEqual(set(errores[6]), {"dni", "correo"})
+        # Formato de DNI y correo, y falta el celular. El nombre lo completa el invitado
+        self.assertEqual(set(errores[6]), {"dni", "correo", "telefono"})
         self.assertEqual(res.data["errores"][1]["datos"]["ap_paterno"], "Mal")
 
     def test_reintenta_filas_corregidas_en_json(self):
@@ -640,7 +641,7 @@ class ImportarExcelTests(TestCase):
     def test_archivo_sin_formato(self):
         res = self.subir([["x"]], encabezado=["DNI", "NOMBRE"])
         self.assertEqual(res.status_code, 400)
-        self.assertIn("APELLIDO PATERNO", res.data["error"])
+        self.assertIn("faltan columnas: CORREO y TELEFONO", res.data["error"])
         from django.core.files.uploadedfile import SimpleUploadedFile
         res = APIClient().post(self.URL, {"archivo": SimpleUploadedFile("a.xlsx", b"no es excel")}, format="multipart")
         self.assertEqual(res.status_code, 400)
@@ -651,19 +652,19 @@ class ImportarExcelTests(TestCase):
                          encabezado=["DNI", "Nombres", "Apellido paterno", "Correo", "Teléfono"])
         self.assertEqual(res.data["importados"], 1, res.data)
 
-    CON_PASES = ["DNI", "NOMBRE", "APELLIDO PATERNO", "CORREO", "PASES EXTRA"]
+    CON_PASES = ["DNI", "NOMBRE", "APELLIDO PATERNO", "CORREO", "TELEFONO", "PASES EXTRA"]
 
     def pases(self):
         return dict(Invitado.objects.values_list("nombres", "pases_asignados"))
 
     def test_pases_extra_validos(self):
         res = self.subir([
-            [None, "Ana", "Ruiz", "ana@test.com", 2],
-            [None, "Luis", "Soto", "luis@test.com", 2.0],
-            [None, "Eva", "Paz", "eva@test.com", "19"],
-            [None, "Beto", "Diaz", "beto@test.com", None],    # vacía: 0
-            [None, "Caro", "Vega", "caro@test.com", 0],
-            [None, None, None, None, 0],                      # solo pases: no hay participante, se salta
+            [None, "Ana", "Ruiz", "ana@test.com", "987654321", 2],
+            [None, "Luis", "Soto", "luis@test.com", "987654321", 2.0],
+            [None, "Eva", "Paz", "eva@test.com", "987654321", "19"],
+            [None, "Beto", "Diaz", "beto@test.com", "987654321", None],    # vacía: 0
+            [None, "Caro", "Vega", "caro@test.com", "987654321", 0],
+            [None, None, None, None, None, 0],                      # solo pases: no hay participante, se salta
         ], encabezado=self.CON_PASES)
         self.assertEqual((res.data["total"], res.data["importados"]), (5, 5), res.data)
         self.assertEqual(self.pases(), {"Ana": 2, "Luis": 2, "Eva": 19, "Beto": 0, "Caro": 0})
@@ -677,12 +678,13 @@ class ImportarExcelTests(TestCase):
     def test_pases_extra_encabezados(self):
         for encabezado, esperado in (("Pases adicionales", 4), ("pases_extra", 4), ("PASES", 0)):
             Invitado.todos.all().delete()
-            self.subir([["Ana", "ana@test.com", 4]], encabezado=["NOMBRE", "CORREO", encabezado])
+            self.subir([["Ana", "ana@test.com", "987654321", 4]],
+                       encabezado=["NOMBRE", "CORREO", "TELEFONO", encabezado])
             self.assertEqual(self.pases(), {"Ana": esperado}, encabezado)
 
     def test_pases_extra_invalidos(self):
         malos = ["dos", 2.5, -1, 20, 99999]
-        res = self.subir([[None, f"N{i}", "Ruiz", f"n{i}@test.com", malo] for i, malo in enumerate(malos)],
+        res = self.subir([[None, f"N{i}", "Ruiz", f"n{i}@test.com", "987654321", malo] for i, malo in enumerate(malos)],
                          encabezado=self.CON_PASES)
         self.assertEqual((res.data["importados"], Invitado.objects.count()), (0, 0))
         for error, malo in zip(res.data["errores"], malos, strict=True):
@@ -691,7 +693,7 @@ class ImportarExcelTests(TestCase):
             self.assertEqual(error["datos"]["pases_asignados"], str(malo))  # texto, como vino
 
     def test_pases_extra_reintento_json(self):
-        filas = [{"nombres": f"N{i}", "correo": f"n{i}@test.com", **extra} for i, extra in enumerate([
+        filas = [{"nombres": f"N{i}", "correo": f"n{i}@test.com", "telefono": f"98765432{i}", **extra} for i, extra in enumerate([
             {"pases_asignados": "3"}, {"pases_asignados": 3}, {"pases_asignados": ""}, {"pases_asignados": 0},
             {"pases_asignados": None}, {}, {"pases_asignados": "dos"}, {"pases_asignados": True}])]
         res = APIClient().post(self.URL, {"filas": filas}, format="json")
@@ -794,7 +796,6 @@ class FormatoListaInvitadosTests(TestCase):
 
 @override_settings(API_REQUIERE_TOKEN=True, CATERING_CORREO="")
 @patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO))
-@patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True})
 @patch("invitations.services.invitacion_service.enviar_codigo_otp_waba", return_value={"success": True})
 class HistorialRespuestasTests(TestCase):
@@ -815,16 +816,15 @@ class HistorialRespuestasTests(TestCase):
         bearer = self.client.post("/api/auth/token", {"auth_token": auth, "secret_token": secret}, format="json")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {bearer.data['access_token']}")
 
-    SI = {"asistencia": "si", "edad": "25", "consentimiento": "on", "alergias": "Maní", "mensaje": "¡Felices XV!",
-          "canal_confirmacion": "correo"}
+    SI = {"asistencia": "si", "edad": "25", "consentimiento": "on", "alergias": "Maní", "mensaje": "¡Felices XV!"}
     REGISTRO = ("nombres", "ap_paterno", "ap_materno", "documento", "correo", "telefono", "pases_asignados",
                 "notas_internas")
 
     def permiso(self):
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(hours=2))
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")
-        res = self.client.post(self.base + "otp/verificar/", {"canal": "whatsapp", "otp": OTP_FIJO}, format="json")
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")
+        res = self.client.post(self.base + "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         return res.data["token"]
 
@@ -868,7 +868,7 @@ class HistorialRespuestasTests(TestCase):
         self.assertEqual([(r["id"], r["asistencia"], r["vigente"]) for r in res.data],
                          [(reutilizada.id, "si", True), (no.id, "no", False), (primera.id, "si", False)])
         self.assertEqual((res.data[2]["edad"], res.data[2]["alergias"], res.data[2]["mensaje"],
-                          res.data[2]["verificado_por"]), (25, "Maní", "¡Felices XV!", "whatsapp"))
+                          res.data[2]["verificado_por"]), (25, "Maní", "¡Felices XV!", "correo"))
 
     def test_limpiar_deja_pendiente_y_conserva_el_registro(self, *_):
         self.assertEqual(self.responder(**self.SI).status_code, 201)
@@ -885,8 +885,7 @@ class HistorialRespuestasTests(TestCase):
         self.assertEqual(RespuestaInvitado.objects.count(), 1)  # nada se borra
         # La invitación pública: como si no hubiera contestado
         publico = self.client.get(self.base).data
-        self.assertEqual((publico["respuesta"], publico["datos_registrados"], publico["canal_preferido"]),
-                         (None, False, None))
+        self.assertEqual((publico["respuesta"], publico["datos_registrados"]), (None, False))
         # El "sí" sin formulario ya no tiene qué reutilizar
         res = self.responder(asistencia="si")
         self.assertEqual((res.status_code, set(res.data["errores"])), (400, {"edad"}))
@@ -945,7 +944,7 @@ class HistorialRespuestasTests(TestCase):
         permiso = self.permiso()  # emitido antes de limpiar
         cache.clear()
         CodigoVerificacion.objects.update(creado=timezone.now() - timedelta(hours=2))
-        self.client.post(self.base + "otp/", {"canal": "whatsapp"}, format="json")  # código pendiente
+        self.client.post(self.base + "otp/", {"canal": "correo"}, format="json")  # código pendiente
         self.panel("limpiar-respuesta/")
         self.assertFalse(CodigoVerificacion.objects.filter(invitado=self.inv, usado=False).exists())
         res = self.responder(permiso, asistencia="no")

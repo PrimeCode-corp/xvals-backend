@@ -20,7 +20,7 @@ MENSAJE_NO_CANCELADO = "La invitación no está cancelada."
 MENSAJE_INGRESO = "El invitado ya registró su ingreso a la fiesta: no se puede cancelar su invitación."
 
 
-def cancelar(invitado: Invitado, avisar: bool = False, canal: str = avisos_service.AUTO) -> tuple:
+def cancelar(invitado: Invitado, avisar: bool = False) -> tuple:
     """Devuelve `(invitado, aviso | None)`."""
     with transaction.atomic():
         invitado = _bloquear(invitado)
@@ -36,7 +36,7 @@ def cancelar(invitado: Invitado, avisar: bool = False, canal: str = avisos_servi
         invitado.save(update_fields=["estado", "estado_antes_de_cancelar", "activa", "respuesta_cambiada_en",
                                      "actualizado_en"])
         CodigoVerificacion.objects.filter(invitado=invitado, usado=False).update(usado=True)
-    aviso = avisos_service.avisar_cancelacion([invitado], canal) if avisar else None
+    aviso = avisos_service.avisar_cancelacion([invitado]) if avisar else None
     return invitado, aviso
 
 
@@ -62,7 +62,7 @@ def reactivar(invitado: Invitado) -> Invitado:
     return invitado
 
 
-def eliminar(evento, ids: list, avisar: bool = False, canal: str = avisos_service.AUTO) -> tuple:
+def eliminar(evento, ids: list, avisar: bool = False) -> tuple:
     """
     Devuelve `(eliminados, aviso | None)`. Los de otro evento se ignoran. Solo se avisa a los que se eliminan en esta
     llamada, y no a los que ya estaban cancelados (`omitidos_cancelados`).
@@ -75,4 +75,4 @@ def eliminar(evento, ids: list, avisar: bool = False, canal: str = avisos_servic
     if not avisar:
         return eliminados, None
     por_avisar = [i for i in invitados if i.activa or i.estado != EstadoInvitado.CANCELADO]
-    return eliminados, avisos_service.avisar_cancelacion(por_avisar, canal, len(invitados) - len(por_avisar))
+    return eliminados, avisos_service.avisar_cancelacion(por_avisar, len(invitados) - len(por_avisar))

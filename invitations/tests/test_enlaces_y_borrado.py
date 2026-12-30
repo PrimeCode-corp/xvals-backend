@@ -14,7 +14,7 @@ from invitations.pruebas import OTP_FIJO
 from invitations.services import avisos_service, enlaces, eventos_service, invitacion_service, pedir_datos_service
 from invitations.services.invitacion_service import InvitacionError
 from invitations.services.mailtrap_service import enviar_invitacion_correo
-from invitations.services.waba_service import enviar_invitacion_waba, enviar_mensaje_texto_directo
+from invitations.services.waba_service import enviar_mensaje_texto_directo
 from invitations.tests.test_eventos import SeparacionDeEventosTests as Rutas
 from invitations.tests.test_eventos import _evento, _invitado
 from invitations.tests.test_roles import URL, BaseRoles
@@ -93,7 +93,6 @@ class EnlacePorEventoTests(BaseRoles):
         """De punta a punta: `POST /api/respuestas/` no lleva el UUID, su permiso ya es del invitado."""
         un = self.nuevo.uuid_publico
         with patch("invitations.services.invitacion_service.enviar_correo_simple", return_value={"success": True}) as correo, \
-                patch("invitations.services.invitacion_service.enviar_confirmacion_waba", return_value={"success": False}), \
                 patch("invitations.services.invitacion_service.secrets.randbelow", return_value=int(OTP_FIJO)):
             self.assertEqual(self.publica(self.inu, un, "post", "otp/", {"canal": "correo"}).status_code, 200)
             permiso = self.publica(self.inu, un, "post", "otp/verificar/", {"canal": "correo", "otp": OTP_FIJO}).data
@@ -251,15 +250,15 @@ class BorradoLogicoTests(BaseRoles):
         respuesta = RespuestaInvitado.objects.create(invitado=inv, asistencia="si", edad=30, alergias="maní",
                                                      verificado_por="correo")
         self.eliminar()
-        for envia in (enviar_invitacion_waba, enviar_invitacion_correo, lambda i: enviar_mensaje_texto_directo(i, "hola"),
+        for envia in (enviar_invitacion_correo, lambda i: enviar_mensaje_texto_directo(i, "hola"),
                       lambda i: invitacion_service._enviar_codigo(i, Canal.CORREO, "123456"),
-                      lambda i: invitacion_service._enviar_por(i, Canal.WHATSAPP, {})):
+                      lambda i: invitacion_service._enviar_codigo(i, Canal.WHATSAPP, "123456")):
             self.assertEqual(envia(inv)["code"], "EVENTO_ELIMINADO")
         with patch("invitations.services.invitacion_service.enviar_correo_simple") as correo:
             invitacion_service.avisar_al_catering(inv, respuesta)
-            self.assertFalse(invitacion_service.confirmar_al_invitado(inv, respuesta, [Canal.CORREO])["enviada"])
+            self.assertFalse(invitacion_service.confirmar_al_invitado(inv, respuesta)["enviada"])
         correo.assert_not_called()
-        aviso = avisos_service.avisar_cancelacion([inv], "correo")
+        aviso = avisos_service.avisar_cancelacion([inv])
         self.assertEqual((aviso["enviados_exitosos"], aviso["detalles"][0]["resultado"]["code"]), (0, "EVENTO_ELIMINADO"))
         self.assertEqual((Envio.objects.count(), inv.mensajes_chat.count()), (0, 0))
 

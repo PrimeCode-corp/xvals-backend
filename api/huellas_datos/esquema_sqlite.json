@@ -144,6 +144,18 @@
   "type": "index"
  },
  {
+  "name": "invitacion_manual_invitado_id_8047c723",
+  "sql": "CREATE INDEX \"invitacion_manual_invitado_id_8047c723\" ON \"invitacion_manual\" (\"invitado_id\")",
+  "tabla": "invitacion_manual",
+  "type": "index"
+ },
+ {
+  "name": "invitacion_manual_registrada_por_id_25102c9c",
+  "sql": "CREATE INDEX \"invitacion_manual_registrada_por_id_25102c9c\" ON \"invitacion_manual\" (\"registrada_por_id\")",
+  "tabla": "invitacion_manual",
+  "type": "index"
+ },
+ {
   "name": "invitado_evento_id_e8d82fe8",
   "sql": "CREATE INDEX \"invitado_evento_id_e8d82fe8\" ON \"invitado\" (\"evento_id\")",
   "tabla": "invitado",
@@ -339,6 +351,12 @@
   "name": "evento",
   "sql": "CREATE TABLE \"evento\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"slug\" varchar(80) NOT NULL UNIQUE, \"nombre_quinceanera\" varchar(150) NOT NULL, \"fecha\" date NULL, \"hora\" time NULL, \"zona_horaria\" varchar(40) NOT NULL, \"lugar_nombre\" varchar(150) NOT NULL, \"lugar_direccion\" varchar(255) NOT NULL, \"lugar_maps_url\" varchar(500) NOT NULL, \"codigo_vestimenta\" varchar(150) NOT NULL, \"regalo_modo\" varchar(12) NOT NULL, \"regalo_texto\" text NOT NULL, \"yape_titular\" varchar(150) NOT NULL, \"plantilla_diseno\" varchar(80) NOT NULL, \"es_prueba\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"anfitrion_id\" integer NULL UNIQUE REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"estado\" varchar(12) DEFAULT 'activo' NOT NULL, \"planner_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"formato_enlace\" varchar(8) DEFAULT 'token' NOT NULL, \"uuid_publico\" char(32) DEFAULT (UUIDV4()) NOT NULL UNIQUE, \"anfitrion_al_eliminar_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"eliminado_en\" datetime NULL, \"eliminado_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "evento",
+  "type": "table"
+ },
+ {
+  "name": "invitacion_manual",
+  "sql": "CREATE TABLE \"invitacion_manual\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"registrada_por_id\" integer NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "invitacion_manual",
   "type": "table"
  },
  {

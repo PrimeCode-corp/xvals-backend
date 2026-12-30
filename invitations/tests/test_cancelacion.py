@@ -15,8 +15,6 @@ from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
 from invitations.pruebas import evento_de_prueba
 
-CANCELADA = "invitations.services.avisos_service.enviar_invitacion_cancelada_waba"
-DATOS = "invitations.services.avisos_service.enviar_datos_actualizados_waba"
 CORREO = "invitations.services.avisos_service.enviar_correo_simple"
 CLAVES_AVISO = {"total_procesados", "enviados_exitosos", "fallidos", "omitidos_sin_contacto",
                 "omitidos_sin_invitacion", "omitidos_cancelados", "canal", "detalles"}
@@ -26,10 +24,9 @@ CLAVES_AVISO = {"total_procesados", "enviados_exitosos", "fallidos", "omitidos_s
 class BasePanel(TestCase):
     def setUp(self):
         cache.clear()
-        for ruta, nombre in ((CANCELADA, "m_cancelada"), (DATOS, "m_datos"), (CORREO, "m_correo")):
-            parche = patch(ruta, return_value={"success": True})
-            setattr(self, nombre, parche.start())
-            self.addCleanup(parche.stop)
+        parche = patch(CORREO, return_value={"success": True})
+        self.m_correo = parche.start()
+        self.addCleanup(parche.stop)
         _usuario_con_rol("empresa", "administrador")
         self.c, _ = _cliente_http("empresa")
         self.inv = self.crear("Ana")
@@ -63,19 +60,18 @@ class CancelarTests(BasePanel):
         with self.assertRaises(invitacion_service.InvitacionError) as e:
             invitacion_service.obtener_invitacion(self.inv.token)
         self.assertEqual(e.exception.status, 404)
-        self.m_cancelada.assert_not_called()
         self.m_correo.assert_not_called()
 
     def test_avisa_cuando_ya_esta_cancelada(self):
         estados = []
-        self.m_cancelada.side_effect = lambda inv, resumen: (
-            estados.append(Invitado.objects.get(pk=inv.pk).estado) or {"success": True})
+        self.m_correo.side_effect = lambda *a, **k: (
+            estados.append(Invitado.objects.get(pk=self.inv.pk).estado) or {"success": True})
         aviso = self.cancelar(avisar=True).data["aviso"]
         self.assertEqual(set(aviso), CLAVES_AVISO)
         self.assertEqual((aviso["enviados_exitosos"], estados), (1, ["cancelado"]))
 
     def test_envio_fallido_es_200_y_no_revierte(self):
-        self.m_cancelada.return_value = self.m_correo.return_value = {"success": False, "error": "x"}
+        self.m_correo.return_value = {"success": False, "error": "x"}
         res = self.cancelar(avisar=True)
         self.assertEqual((res.status_code, res.data["aviso"]["fallidos"]), (200, 1))
         self.inv.refresh_from_db()
@@ -92,8 +88,10 @@ class CancelarTests(BasePanel):
         self.assertEqual(self.cancelar(otro, avisar=True).data["aviso"]["enviados_exitosos"], 1)
 
     def test_canal_no_valido_no_cancela(self):
-        res = self.cancelar(avisar=True, canal="fax")
-        self.assertEqual((res.status_code, set(res.data)), (400, {"canal"}))
+        for canal, motivo in (("fax", "canal_no_valido"), ("whatsapp", "canal_no_disponible")):
+            res = self.cancelar(avisar=True, canal=canal)
+            self.assertEqual((res.status_code, set(res.data), res.data["motivo"]),
+                             (400, {"error", "motivo", "canal"}, motivo))
         self.inv.refresh_from_db()
         self.assertEqual((self.inv.estado, self.inv.activa), ("pendiente", True))
 
@@ -101,7 +99,7 @@ class CancelarTests(BasePanel):
         self.cancelar()
         res = self.cancelar(avisar=True)
         self.assertEqual((res.status_code, res.data["motivo"]), (409, "ya_cancelado"))
-        self.m_cancelada.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_estado_cancelado_con_enlace_abierto_se_puede_cancelar(self):
         Invitado.objects.filter(pk=self.inv.pk).update(estado="cancelado")
@@ -111,7 +109,7 @@ class CancelarTests(BasePanel):
         Pase.objects.create(invitado=self.inv, numero=1, es_titular=True, ingreso_en=timezone.now())
         res = self.cancelar(avisar=True)
         self.assertEqual((res.status_code, res.data["motivo"]), (409, "ingreso_registrado"))
-        self.m_cancelada.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_invalida_otp_pendiente(self):
         CodigoVerificacion.objects.create(invitado=self.inv, canal=Canal.WHATSAPP, hash="x",
@@ -142,8 +140,7 @@ class ReactivarTests(BasePanel):
         self.assertEqual((res.status_code, res.data["estado"], res.data["activa"]), (200, "confirmado", True))
         self.assertEqual(res.data["pases_confirmados"], 2)
         self.assertEqual({p["numero"] for p in res.data["pases"]}, {1, 2})
-        self.m_cancelada.assert_not_called()
-        self.m_datos.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_sin_respuesta_queda_pendiente_y_con_no_rechazado(self):
         self.cancelar()
@@ -218,7 +215,7 @@ class EliminarConAvisoTests(BasePanel):
     def test_sin_avisar(self):
         res = self.post("eliminar", {"ids": [self.inv.pk]})
         self.assertEqual((res.status_code, res.data["eliminados"], res.data["aviso"]), (200, 1, None))
-        self.m_cancelada.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_avisa_solo_a_los_eliminados_ahora(self):
         sin_invitacion = self.crear("Beto", invitado=False)
@@ -227,26 +224,26 @@ class EliminarConAvisoTests(BasePanel):
         self.assertEqual((res.data["eliminados"], set(res.data["aviso"])), (2, CLAVES_AVISO))
         self.assertEqual((res.data["aviso"]["enviados_exitosos"], res.data["aviso"]["omitidos_sin_invitacion"]), (1, 1))
         self.assertFalse(Invitado.objects.filter(pk__in=ids).exists())
-        self.m_cancelada.reset_mock()
+        self.m_correo.reset_mock()
         self.assertEqual(self.post("eliminar", {"ids": ids, "avisar": True}).data["eliminados"], 0)
-        self.m_cancelada.assert_not_called()
+        self.m_correo.assert_not_called()
 
     def test_no_avisa_otra_vez_al_ya_cancelado(self):
         self.cancelar()
-        otro = self.crear("Beto")
+        otro = self.crear("Beto", correo="b@correo.com")
         res = self.post("eliminar", {"ids": [self.inv.pk, otro.pk], "avisar": True})
         self.assertEqual((res.data["eliminados"], res.data["aviso"]["omitidos_cancelados"],
                           res.data["aviso"]["enviados_exitosos"]), (2, 1, 1))
-        self.assertEqual([c.args[0].pk for c in self.m_cancelada.call_args_list], [otro.pk])
+        self.assertEqual([c.args[0] for c in self.m_correo.call_args_list], ["b@correo.com"])
 
     def test_canal_no_valido_no_elimina(self):
-        res = self.post("eliminar", {"ids": [self.inv.pk], "avisar": True, "canal": "fax"})
-        self.assertEqual((res.status_code, set(res.data)), (400, {"canal"}))
+        res = self.post("eliminar", {"ids": [self.inv.pk], "avisar": True, "canal": "whatsapp"})
+        self.assertEqual((res.status_code, res.data["motivo"]), (400, "canal_no_disponible"))
         self.assertTrue(Invitado.objects.filter(pk=self.inv.pk).exists())
 
     def test_delete_individual_no_avisa(self):
         self.assertEqual(self.c.delete(f"/api/invitados/{self.inv.pk}/").status_code, 204)
-        self.m_cancelada.assert_not_called()
+        self.m_correo.assert_not_called()
 
 
 class AvisarDatosTests(BasePanel):
@@ -255,28 +252,23 @@ class AvisarDatosTests(BasePanel):
         res = self.post("avisar-datos", {"invitado_ids": ids})
         self.assertEqual((res.status_code, set(res.data)), (200, CLAVES_AVISO))
         self.assertEqual((res.data["enviados_exitosos"], res.data["omitidos_cancelados"]), (1, 2))
-        resumen = self.m_datos.call_args.args[1]
-        self.assertEqual((resumen["enlace"], resumen["sufijo"]),
-                         (f"https://www.xvals.net/i/{self.inv.token}/confirmar", "/confirmar"))
+        self.assertIn(f"https://www.xvals.net/i/{self.inv.token}/confirmar", self.m_correo.call_args.args[2])
 
     def test_bloqueada_va_a_datos(self):
         inv = self.crear("Beto", documento="", estado="confirmado")
         self.post("avisar-datos", {"invitado_ids": [inv.pk]})
-        resumen = self.m_datos.call_args.args[1]
-        self.assertEqual((resumen["enlace"], resumen["sufijo"]),
-                         (f"https://www.xvals.net/i/{inv.token}/datos", "/datos"))
+        self.assertIn(f"https://www.xvals.net/i/{inv.token}/datos", self.m_correo.call_args.args[2])
 
     def test_validacion(self):
         for ids in (None, [], "1", ["1"], [True]):
             res = self.post("avisar-datos", {"invitado_ids": ids})
             self.assertEqual((res.status_code, set(res.data)), (400, {"invitado_ids"}), ids)
-        res = self.post("avisar-datos", {"invitado_ids": [self.inv.pk], "canal": "fax"})
-        self.assertEqual((res.status_code, set(res.data)), (400, {"canal"}))
-        self.m_datos.assert_not_called()
+        res = self.post("avisar-datos", {"invitado_ids": [self.inv.pk], "canal": "whatsapp"})
+        self.assertEqual((res.status_code, res.data["motivo"]), (400, "canal_no_disponible"))
+        self.m_correo.assert_not_called()
 
 
 @patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True})
-@patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True})
 class EnviosACanceladosTests(BasePanel):
     def setUp(self):
         super().setUp()
@@ -284,25 +276,22 @@ class EnviosACanceladosTests(BasePanel):
         self.anulado = self.crear("Carla", activa=False)
         self.ids = [self.inv.pk, self.cancelado.pk, self.anulado.pk]
 
-    def test_individual_409(self, waba, correo):
+    def test_individual_409(self, correo):
         envios = Envio.objects.count()
         for inv in (self.cancelado, self.anulado):
-            for ruta in ("enviar-waba", "enviar-correo"):
-                res = self.post(f"{inv.pk}/{ruta}")
-                self.assertEqual((res.status_code, res.data["motivo"]), (409, "cancelado"))
-        waba.assert_not_called()
+            res = self.post(f"{inv.pk}/enviar-correo")
+            self.assertEqual((res.status_code, res.data["motivo"]), (409, "cancelado"))
         correo.assert_not_called()
         self.assertEqual(Envio.objects.count(), envios)
-        self.assertEqual(self.post(f"{self.inv.pk}/enviar-waba").status_code, 200)
+        self.assertEqual(self.post(f"{self.inv.pk}/enviar-correo").status_code, 200)
 
-    def test_masivo_con_ids(self, waba, correo):
-        for ruta, mock in (("enviar-masivo-waba", waba), ("enviar-masivo-correo", correo)):
-            res = self.post(ruta, {"invitado_ids": self.ids})
-            self.assertEqual((res.data["omitidos_cancelados"], res.data["filtros"]["omitidos_cancelados"]), (2, 2))
-            self.assertEqual([c.kwargs["invitado"].pk for c in mock.call_args_list], [self.inv.pk])
+    def test_masivo_con_ids(self, correo):
+        res = self.post("enviar-masivo-correo", {"invitado_ids": self.ids})
+        self.assertEqual((res.data["omitidos_cancelados"], res.data["filtros"]["omitidos_cancelados"]), (2, 2))
+        self.assertEqual([c.kwargs["invitado"].pk for c in correo.call_args_list], [self.inv.pk])
 
     @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
-    def test_pedir_datos_con_ids(self, mock_correo, waba, correo):
+    def test_pedir_datos_con_ids(self, mock_correo, correo):
         Invitado.objects.filter(pk__in=self.ids).update(documento="")
         Invitado.objects.filter(pk__in=[self.inv.pk, self.anulado.pk]).update(estado="confirmado")
         res = self.post("pedir-datos", {"invitado_ids": self.ids})
@@ -375,8 +364,8 @@ class PermisosTests(BasePanel):
 
     def test_eliminar(self):
         self._probar("eliminar", lambda inv: {"ids": [inv.pk], "avisar": True})
-        self.assertEqual(self.m_cancelada.call_count, 3)
+        self.assertEqual(self.m_correo.call_count, 3)
 
     def test_avisar_datos(self):
         self._probar("avisar-datos", lambda inv: {"invitado_ids": [inv.pk]})
-        self.assertEqual(self.m_datos.call_count, 3)
+        self.assertEqual(self.m_correo.call_count, 3)

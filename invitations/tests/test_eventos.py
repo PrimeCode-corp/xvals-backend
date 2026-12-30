@@ -249,6 +249,7 @@ class SeparacionDeEventosTests(TestCase):
         ("get", "/api/invitados/{i}/inscripcion/"), ("post", "/api/invitados/{i}/inscribir/"),
         ("get", "/api/invitados/token/{t}/"), ("post", "/api/invitados/token/{t}/"),
         ("post", "/api/invitados/{i}/enviar-waba/"), ("post", "/api/invitados/{i}/enviar-correo/"),
+        ("get", "/api/invitados/{i}/invitacion-manual/"), ("post", "/api/invitados/{i}/invitacion-manual/"),
         ("get", "/api/invitados/{i}/mensajes/"), ("post", "/api/invitados/{i}/mensajes/"),
         ("post", "/api/invitados/{i}/simular-respuesta/"), ("post", "/api/invitados/{i}/ingreso/"),
         ("get", "/api/mesas/{m}/"), ("patch", "/api/mesas/{m}/"), ("delete", "/api/mesas/{m}/"),
@@ -337,17 +338,15 @@ class SeparacionDeEventosTests(TestCase):
 
     def test_ids_de_otro_evento_se_ignoran(self):
         ids = [self.ia.pk, self.ib.pk]
-        with patch("invitations.views.envios.enviar_invitacion_waba", return_value={"success": True}) as waba, \
-                patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as correo, \
+        with patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as correo, \
                 patch("invitations.services.avisos_service.enviar_correo_simple", return_value={"success": True}) as av:
             Invitado.objects.update(telefono="+51987654321")
             for cuerpo in ({"invitado_ids": ids}, {"omitir_enviados": False}):
-                for canal in ("waba", "correo"):
-                    res = self.pedir("post", f"/api/invitados/enviar-masivo-{canal}/", cuerpo, self.b)
-                    self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.ib.pk])
+                res = self.pedir("post", "/api/invitados/enviar-masivo-correo/", cuerpo, self.b)
+                self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.ib.pk])
             res = self.pedir("post", "/api/invitados/avisar-datos/", {"invitado_ids": ids, "canal": "correo"}, self.b)
             self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.ib.pk])
-        self.assertEqual((waba.call_count, correo.call_count, av.call_count), (2, 2, 1))
+        self.assertEqual((correo.call_count, av.call_count), (2, 1))
 
         Invitado.objects.update(estado="confirmado")  # sin DNI: los dos con el aviso "Faltan datos"
         with patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True}):
@@ -365,7 +364,7 @@ class SeparacionDeEventosTests(TestCase):
         self.assertTrue(Invitado.objects.filter(pk=self.ia.pk).exists())
 
     def test_alta_y_evento_de_solo_lectura(self):
-        res = self.pedir("post", "/api/invitados/", {"correo": "n@correo.com", "evento": self.a.pk}, self.b)
+        res = self.pedir("post", "/api/invitados/", {"correo": "n@correo.com", "telefono": "987654321", "evento": self.a.pk}, self.b)
         self.assertEqual((res.status_code, res.data["evento"]), (201, self.b.pk))
         res = self.pedir("patch", f"/api/invitados/{self.ia.pk}/", {"evento": self.b.pk, "nombres": "Iris"})
         self.assertEqual((res.status_code, res.data["evento"]), (200, self.a.pk))
@@ -373,7 +372,8 @@ class SeparacionDeEventosTests(TestCase):
         self.assertEqual(self.b.mesas.count(), 2)
 
     def test_importar_busca_repetidos_solo_en_el_evento(self):
-        fila = {"nombres": "Iris", "ap_paterno": "Ruiz", "correo": "iris@correo.com", "dni": "12345678"}
+        fila = {"nombres": "Iris", "ap_paterno": "Ruiz", "correo": "iris@correo.com", "telefono": "987654321",
+                "dni": "12345678"}
         res = self.pedir("post", "/api/invitados/importar/", {"filas": [fila], "modo": "completar"}, self.b)
         self.assertEqual((res.data["completados"], len(res.data["omitidos"])), ([], 1))
         self.ia.refresh_from_db()

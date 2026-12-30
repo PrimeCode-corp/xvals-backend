@@ -49,9 +49,9 @@ from invitations.views.panel import (
 )
 from invitations.views.envios import (
     EnviarInvitacionCorreoView,
-    EnviarInvitacionWABAView,
+    EnvioWhatsappRetiradoView,
+    InvitacionManualView,
     EnviarMasivoCorreoView,
-    EnviarMasivoWABAView,
     EnvioListView,
     InvitadoMensajesView,
     PedirDatosFaltantesView,
@@ -151,8 +151,10 @@ urlpatterns = [
     path('invitados/<int:pk>/revertir-respuesta/', RevertirRespuestaView.as_view(), name='invitado-revertir-respuesta'),
     # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
-    path('invitados/<int:pk>/enviar-waba/', EnviarInvitacionWABAView.as_view(), name='invitado-enviar-waba'),
-    path('invitados/enviar-masivo-waba/', EnviarMasivoWABAView.as_view(), name='invitados-enviar-masivo-waba'),
+    path('invitados/<int:pk>/invitacion-manual/', InvitacionManualView.as_view(), name='invitado-invitacion-manual'),
+    # Retiradas: 410 `canal_retirado`
+    path('invitados/<int:pk>/enviar-waba/', EnvioWhatsappRetiradoView.as_view(), name='invitado-enviar-waba'),
+    path('invitados/enviar-masivo-waba/', EnvioWhatsappRetiradoView.as_view(), name='invitados-enviar-masivo-waba'),
 
     # Mesas del evento: cada invitado ocupa un asiento en una sola mesa (los pases extra no cuentan)
     path('mesas/', MesaListCreateView.as_view(), name='mesas-list-create'),
