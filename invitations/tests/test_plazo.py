@@ -282,15 +282,6 @@ class FechaLimitePanelTests(TestCase):
         res = self.c.patch(f"/api/invitados/{self.inv.pk}/", {"estado": "rechazado"}, format="json")
         self.assertEqual((res.status_code, res.data["estado"]), (200, "rechazado"))
 
-    def test_confirmacion_por_token(self, *mocks):
-        con_inscripcion(self.inv)
-        res = self.c.post(f"/api/invitados/token/{self.inv.token}/",
-                          {"estado": "confirmado", "pases_confirmados": 1, "consentimiento": True,
-                           "fecha_nacimiento": "1990-05-20"}, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.inv.refresh_from_db()
-        self.assertEqual(self.inv.estado, "confirmado")
-
     def test_limpiar_respuesta(self, *mocks):
         con_inscripcion(self.inv)
         res = self.c.post(f"/api/invitados/{self.inv.pk}/limpiar-respuesta/", {}, format="json")

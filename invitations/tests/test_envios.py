@@ -200,7 +200,7 @@ class PedirDatosFaltantesTests(TestCase):
     @patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True})
     def test_por_correo_y_omite_a_quien_no_tiene(self, mock_correo):
         for cuerpo in ({}, {"canal": "auto"}, {"canal": "correo"}):
-            res = APIClient().post(self.URL, cuerpo, format="json")
+            res = APIClient().post(self.URL, {**cuerpo, "omitir_enviados": False}, format="json")
             self.assertEqual((res.status_code, res.data["canal"], res.data["omitidos_sin_contacto"]), (200, "correo", 1))
             self.assertEqual([(d["invitado_id"], d["canal"], d["faltantes"]) for d in res.data["detalles"]],
                              [(self.con_correo.id, "correo", ["dni"])])
@@ -308,7 +308,7 @@ class EnvioMasivoTests(TestCase):
             Envio.objects.create(invitado=self.enviado, canal=canal, destino="x", estado=EstadoEnvio.ENVIADO)
 
     def correo(self, **body):
-        with patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as mock:
+        with patch("invitations.services.envio_masivo_service.enviar_invitacion_correo", return_value={"success": True}) as mock:
             res = self.client.post("/api/invitados/enviar-masivo-correo/", body, format="json")
         return res, {c.kwargs["invitado"].id for c in mock.call_args_list}
 
@@ -318,7 +318,8 @@ class EnvioMasivoTests(TestCase):
         self.assertEqual(ids, {self.pendiente.id, self.confirmado.id, self.rechazado.id})
         self.assertEqual(res.data["filtros"],
                          {"destinatarios": "todos", "omitir_enviados": True, "omitidos_sin_dato": 1,
-                          "omitidos_datos_incompletos": 0, "omitidos_cancelados": 0})
+                          "omitidos_datos_incompletos": 0, "omitidos_cancelados": 0, "omitidos_ya_enviados": 1,
+                          "omitidos_dudosos": 0})
         self.assertEqual(res.data["omitidos_sin_dato"], 1)  # Gino no tiene correo
 
     def test_solo_pendientes(self):

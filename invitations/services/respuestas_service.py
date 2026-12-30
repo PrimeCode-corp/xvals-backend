@@ -12,7 +12,7 @@ pública (la nueva pasa a ser la vigente) y las acciones del panel:
 Nada se borra del historial. Lo del registro (nombres, apellidos, documento, contacto, pases_asignados, notas,
 fecha_nacimiento) y lo que el invitado completó en esos campos nunca se toca. Las acciones del panel invalidan los
 OTP pendientes y los permisos emitidos antes (`respuesta_cambiada_en`, ver `invitacion_service.validar_permiso`).
-Los cambios manuales de estado del panel (PATCH `estado`, confirmación por token) no crean respuestas: valen hasta
+Los cambios manuales de estado del panel (PATCH `estado`) no crean respuestas: valen hasta
 la siguiente respuesta o acción sobre el historial, que deja el estado otra vez coherente con la vigente. Pasar a
 `confirmado` a mano exige que haya inscripción (`exigir_inscripcion`).
 """

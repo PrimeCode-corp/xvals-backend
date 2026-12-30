@@ -67,6 +67,22 @@ class EventoDetailView(VistaEventos):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class DesvincularEventoView(VistaEventos):
+    """
+    `POST /api/eventos/<id>/desvincular/ {conserva: "planner" | "anfitrion"}` → 200 `{conserva, evento}`; `evento` es null
+    si quien llama deja de verlo. Errores: `eventos_service.desvincular`; quién puede, `DUENOS_EDITABLES`.
+    """
+
+    def post(self, request, pk):
+        conserva = request.data.get("conserva")
+        if conserva not in eventos_service.CONSERVA:
+            mensaje = "Elige quién conserva el quinceaños: planner o anfitrion."
+            raise eventos_service.EventoError(400, {"error": mensaje, "errores": {"conserva": [mensaje]}})
+        eventos_service.desvincular(actor_de(request), pk, conserva)
+        visible = eventos_service.eventos_visibles(actor_de(request)).filter(pk=pk).exists()
+        return Response({"conserva": conserva, "evento": self.detalle(pk) if visible else None})
+
+
 class EventosEliminadosView(VistaEventos):
     """`GET /api/eventos/eliminados/`: del eliminado más reciente al más antiguo. Solo superadmin y administrador."""
     area = None  # sin área no entran los demás roles

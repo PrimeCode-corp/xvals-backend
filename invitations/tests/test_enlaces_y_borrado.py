@@ -130,6 +130,7 @@ class BorradoLogicoTests(BaseRoles):
         self.assertEqual(self.c_planner.delete(self.ruta).status_code, 404)  # ya no existe para nadie
 
     def test_no_existe_para_nadie(self):
+        lote = self.evento.lotes.create(tipo="invitacion", estado="en_curso", parametros={"invitado_ids": []})
         _usuario_con_rol("sa", "superadmin")
         self.eliminar()
         for c in (self.c_planner, self.c_anfitrion, self.c_admin, _cliente_http("sa")[0], self.aplicacion()):
@@ -140,7 +141,7 @@ class BorradoLogicoTests(BaseRoles):
             res = self.pedir(self.c_admin, metodo, f"{ruta}?evento={self.evento.pk}", {**CUERPO, "ids": [self.inv.pk], "invitado_ids": [self.inv.pk], "mesa": None})
             self.assertEqual((res.status_code, res.data.get("motivo")), (404, "evento_no_encontrado"), ruta)
         for metodo, ruta in DEL_RECURSO:
-            ruta = ruta.format(i=self.inv.pk, t=self.inv.token, m=self.mesa.pk)
+            ruta = ruta.format(i=self.inv.pk, t=self.inv.token, m=self.mesa.pk, l=lote.pk)
             self.assertEqual(self.pedir(self.c_admin, metodo, ruta, CUERPO).status_code, 404, (metodo, ruta))
 
     def test_el_cliente_anterior_no_pasa_a_ver_otro(self):
@@ -258,7 +259,7 @@ class BorradoLogicoTests(BaseRoles):
             invitacion_service.avisar_al_catering(inv, respuesta)
             self.assertFalse(invitacion_service.confirmar_al_invitado(inv, respuesta)["enviada"])
         correo.assert_not_called()
-        aviso = avisos_service.avisar_cancelacion([inv])
+        aviso = avisos_service.avisar_cancelacion(inv)
         self.assertEqual((aviso["enviados_exitosos"], aviso["detalles"][0]["resultado"]["code"]), (0, "EVENTO_ELIMINADO"))
         self.assertEqual((Envio.objects.count(), inv.mensajes_chat.count()), (0, 0))
 
@@ -266,7 +267,7 @@ class BorradoLogicoTests(BaseRoles):
         _invitado(self.evento, "Eva")
         enviados = []
 
-        def envia(cred, payload):
+        def envia(cred, payload, espera):
             enviados.append(payload)
             Evento.objects.filter(pk=self.evento.pk).update(eliminado_en="2026-12-29T00:00:00Z")
             return {"success": True, "message_id": "m"}
@@ -276,8 +277,9 @@ class BorradoLogicoTests(BaseRoles):
             # Nunca un MagicMock suelto: al llegar al JSON se expande sin fin
             cred.return_value = CredencialesMailtrap("t", "a@b.co", "X", False, "", "env")
             res = self.pedir(self.c_admin, "post", f"/api/invitados/enviar-masivo-correo/?evento={self.evento.pk}")
-        self.assertEqual((len(enviados), res.data["enviados_exitosos"], res.data["fallidos"]), (1, 1, 1))
-        self.assertEqual(res.data["detalles"][1]["resultado"]["code"], "EVENTO_ELIMINADO")
+        self.assertEqual((len(enviados), res.data["enviados_exitosos"], res.data["fallidos"]), (1, 1, 0))
+        self.assertEqual((res.data["detenido"]["motivo"], res.data["terminado"], res.data["pendientes"]),
+                         ("evento_eliminado", False, 1))
 
     def test_formato_por_defecto(self):
         self.assertEqual(self.evento.formato_enlace, FormatoEnlace.TOKEN)

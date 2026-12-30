@@ -9,7 +9,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import Envio, EstadoEnvio, Canal
-from messaging.services.correo_transporte import _mensaje_error, _post_mailtrap, obtener_credenciales
+from messaging.services.correo_transporte import ESPERA, _mensaje_error, _post_mailtrap, obtener_credenciales
 from invitations.services.enlaces import enlace_invitacion
 from invitations.services.salida import bloqueo_de_salida
 
@@ -117,10 +117,11 @@ def construir_contenido_datos_actualizados(resumen: dict) -> dict:
     return _construir_aviso("datos_actualizados", "Datos actualizados", resumen)
 
 
-def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
+def enviar_invitacion_correo(invitado, base_url: str | None = None, lote=None, espera=ESPERA) -> dict:
     """
     Envía la invitación al correo del participante y registra el intento en `Envio`
-    (canal=correo; el message_id de Mailtrap queda en `proveedor_id`).
+    (canal=correo; el message_id de Mailtrap queda en `proveedor_id`). Si no se sabe si salió (`dudoso`), el `Envio` se
+    queda `en_cola` con su error.
     """
     bloqueo = bloqueo_de_salida(invitado)
     if bloqueo:
@@ -154,11 +155,12 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
         invitado=invitado,
         canal=Canal.CORREO,
         destino=correo,
+        lote=lote,
         estado=EstadoEnvio.EN_COLA,
         intentos=1,
     )
 
-    resultado = _post_mailtrap(cred, payload)
+    resultado = _post_mailtrap(cred, payload, espera)
     if resultado["success"]:
         envio.estado = EstadoEnvio.ENVIADO
         envio.proveedor_id = resultado["message_id"]
@@ -172,8 +174,9 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None) -> dict:
             "message": f"Correo enviado a {correo}",
         }
 
-    envio.estado = EstadoEnvio.FALLIDO
+    dudoso = bool(resultado.get("dudoso"))
+    envio.estado = EstadoEnvio.EN_COLA if dudoso else EstadoEnvio.FALLIDO
     envio.error_codigo = resultado["code"]
     envio.error_detalle = resultado["error"]
     envio.save()
-    return {"success": False, "envio_id": envio.id, "error": resultado["error"], "code": resultado["code"]}
+    return {**resultado, "envio_id": envio.id}

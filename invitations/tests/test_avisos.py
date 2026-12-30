@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 from api.models import (
     Canal, ConfiguracionWABA, Envio, EstadoEnvio, Evento, InvitacionManual, Invitado, TipoDocumento,
 )
-from invitations.services import avisos_service
+from invitations.services import avisos_service, lotes_service
 from invitations.services.mailtrap_service import (
     construir_contenido_datos_actualizados, construir_contenido_invitacion_cancelada,
 )
@@ -58,15 +58,17 @@ class ResumenAvisoTests(AvisosBase):
 @patch(CORREO, return_value={"success": True})
 class AvisosEnvioTests(AvisosBase):
     def _avisos(self, inv):
-        return avisos_service.avisar_cancelacion([inv]), avisos_service.avisar_datos(self.evento, [inv.pk])
+        return avisos_service.avisar_cancelacion(inv), lotes_service.iniciar(
+            self.evento, "avisar_datos", {"invitado_ids": [inv.pk], "omitir_enviados": False})
 
     def test_salen_por_correo_y_no_crean_envio(self, mock_correo):
         for aviso in self._avisos(self.inv):
-            self.assertEqual(aviso, {
+            esperado = {
                 "total_procesados": 1, "enviados_exitosos": 1, "fallidos": 0, "omitidos_sin_contacto": 0,
                 "omitidos_sin_invitacion": 0, "omitidos_cancelados": 0, "canal": "correo",
                 "detalles": [{"invitado_id": self.inv.pk, "nombre": "Raul Jesús Quispe Sánchez", "canal": "correo",
-                              "resultado": {"success": True}}]})
+                              "resultado": {"success": True}}]}
+            self.assertEqual({k: v for k, v in aviso.items() if k in esperado}, esperado)
         self.assertEqual([c.args[0] for c in mock_correo.call_args_list], ["raul@correo.com"] * 2)
         self.assertEqual([c.kwargs["categoria"] for c in mock_correo.call_args_list],
                          ["invitacion_cancelada", "datos_actualizados"])
@@ -80,9 +82,9 @@ class AvisosEnvioTests(AvisosBase):
     def test_la_cancelacion_llega_a_quien_se_invito_a_mano(self, mock_correo):
         inv = self._invitado()
         inv.envios.all().delete()
-        self.assertEqual(avisos_service.avisar_cancelacion([inv])["omitidos_sin_invitacion"], 1)
+        self.assertEqual(avisos_service.avisar_cancelacion(inv)["omitidos_sin_invitacion"], 1)
         InvitacionManual.objects.create(invitado=inv)
-        self.assertEqual(avisos_service.avisar_cancelacion([inv])["enviados_exitosos"], 1)
+        self.assertEqual(avisos_service.avisar_cancelacion(inv)["enviados_exitosos"], 1)
 
     def test_fallos_y_excepciones_cuentan_como_fallidos(self, mock_correo):
         mock_correo.return_value = {"success": False, "error": "x"}
@@ -90,24 +92,7 @@ class AvisosEnvioTests(AvisosBase):
             self.assertEqual((aviso["total_procesados"], aviso["enviados_exitosos"], aviso["fallidos"]), (1, 0, 1))
         mock_correo.side_effect = RuntimeError("x")
         with self.assertLogs("invitations.services.avisos_service", "ERROR"):
-            self.assertEqual(avisos_service.avisar_cancelacion([self.inv])["fallidos"], 1)
-
-    def test_los_que_no_caben_en_el_tiempo_no_se_intentan(self, mock_correo):
-        ahora = [1000.0]
-
-        def enviar(*args, **kwargs):
-            ahora[0] += 13
-            return {"success": True}
-        mock_correo.side_effect = enviar
-        invs = [self.inv, self._invitado(), self._invitado(), self._invitado()]
-        with patch("invitations.services.avisos_service.monotonic", side_effect=lambda: ahora[0]):
-            for avisar in (lambda: avisos_service.avisar_cancelacion(invs),
-                           lambda: avisos_service.avisar_datos(self.evento, [i.pk for i in invs])):
-                mock_correo.reset_mock()
-                aviso = avisar()  # empiezan en 0 y 13 s; en 26 s ya no
-                self.assertEqual(mock_correo.call_count, 2)
-                self.assertEqual((aviso["total_procesados"], aviso["enviados_exitosos"], aviso["fallidos"]), (4, 2, 2))
-                self.assertEqual([d["resultado"] for d in aviso["detalles"][2:]], [avisos_service.SIN_TIEMPO] * 2)
+            self.assertEqual(avisos_service.avisar_cancelacion(self.inv)["fallidos"], 1)
 
 
 class AvisosCorreoTests(AvisosBase):

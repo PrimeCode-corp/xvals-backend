@@ -15,7 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from api.models import (
-    ConfiguracionPanel, Evento, Invitado, MensajeChat, Mesa, PerfilSeguridad, Rol, SesionPanel, rol_usuario,
+    LoteEnvio, ConfiguracionPanel, Evento, Invitado, MensajeChat, Mesa, PerfilSeguridad, Rol, SesionPanel, rol_usuario,
 )
 from invitations.services import invitacion_service, plazo_service
 from invitations.tests.test_eventos import SeparacionDeEventosTests as Rutas
@@ -73,6 +73,7 @@ class MatrizTests(BaseRoles):
         ("post", "/api/invitados/{i}/enviar-waba/"), ("post", "/api/invitados/{i}/enviar-correo/"),
         ("get", "/api/invitados/{i}/mensajes/"), ("post", "/api/invitados/{i}/mensajes/"),
         ("post", "/api/invitados/{i}/simular-respuesta/"),
+        ("get", "/api/envios/lotes/"), ("post", "/api/envios/lotes/{l}/continuar/"),
     }
     SEGUN_PLANNER = {("patch", "/api/configuracion/"), ("post", "/api/configuracion/")}
 
@@ -92,14 +93,17 @@ class MatrizTests(BaseRoles):
         """{(método, ruta): respuesta} de todas las rutas del panel, con datos nuevos para cada una."""
         salida = {}
         proveedores = {"invitations.views.envios.enviar_invitacion_correo": {"success": True},
+                       "invitations.services.envio_masivo_service.enviar_invitacion_correo": {"success": True},
                        "invitations.views.envios.enviar_mensaje_texto_directo": {"success": True}}
         parches = [patch(destino, return_value=valor) for destino, valor in proveedores.items()]
         mocks = [p.start() for p in parches]
+        lote = LoteEnvio.objects.create(evento=evento, tipo="invitacion", estado="en_curso",
+                                        parametros={"invitado_ids": [], "destinatarios": "todos"})
         try:
             for n, (metodo, ruta) in enumerate(RUTAS):
                 inv, mesa = _invitado(evento, f"Ana{n}"), Mesa.objects.create(evento=evento, numero=900 - n)
                 cuerpo = {**CUERPO, "invitado_ids": [inv.pk], "ids": [inv.pk], "mesa": None, "correo": "n@correo.com"}
-                salida[metodo, ruta] = self.pedir(c, metodo, ruta.format(i=inv.pk, t=inv.token, m=mesa.pk), cuerpo)
+                salida[metodo, ruta] = self.pedir(c, metodo, ruta.format(i=inv.pk, t=inv.token, m=mesa.pk, l=lote.pk), cuerpo)
         finally:
             for p in parches:
                 p.stop()
@@ -143,7 +147,7 @@ class MatrizTests(BaseRoles):
         _evento("a", anfitrion=self.anfitrion)
         for c, negado in ((self.c_planner, set()), (self.c_anfitrion, self.NEGADO_ANFITRION)):
             for metodo, ruta in RUTAS:
-                url = ruta.format(i=inv.pk, t=inv.token, m=mesa.pk) + f"?evento={self.ajeno.pk}"
+                url = ruta.format(i=inv.pk, t=inv.token, m=mesa.pk, l=1) + f"?evento={self.ajeno.pk}"
                 res = self.pedir(c, metodo, url, {**CUERPO, "invitado_ids": [inv.pk], "ids": [inv.pk], "mesa": None})
                 self.assertEqual(res.status_code, 403 if (metodo, ruta) in negado else 404, (metodo, ruta))
             for metodo in ("get", "patch", "delete"):
@@ -289,6 +293,78 @@ class EventosPorRolTests(BaseRoles):
         res = self.patch_(self.c_admin, evento, planner_id=self.ajeno.planner_id)
         self.assertEqual((res.status_code, res.data["planner"]["id"]), (200, str(self.ajeno.planner_id)))
 
+    def desvincular(self, c, evento, conserva):
+        return self.pedir(c, "post", f"{URL}{evento.pk}/desvincular/", {"conserva": conserva})
+
+    def test_desvincular_lo_conserva_el_planner(self):
+        for n, (c, estado) in enumerate(((self.c_planner, "activo"), (self.c_admin, "finalizado"))):
+            evento = _evento(f"e{n}", planner=self.planner, anfitrion=self.anfitrion, estado=estado)
+            res = self.desvincular(c, evento, "planner")
+            self.assertEqual((res.status_code, res.data["conserva"], res.data["evento"]["anfitrion"],
+                              res.data["evento"]["planner"]["id"], res.data["evento"]["estado"]),
+                             (200, "planner", None, str(self.planner.pk), estado))
+            self.assertFalse(res.data["evento"]["permisos"]["desvincular"])
+        self.assertEqual(self.c_planner.get("/api/cuenta/").data["eventos"]["total"], 2)  # su cupo no cambia
+        # El anfitrión queda libre, con su cuenta activa
+        self.assertTrue(self.c_anfitrion.get("/api/cuenta/").data["eventos"]["puede_crear"])
+        self.assertEqual(self.crear(self.c_anfitrion).status_code, 201)
+        # El planner no puede volver a vincularlo, pero sí dar de alta a otro
+        self.assertTrue(self.c_planner.get(f"{URL}{evento.pk}/").data["permisos"]["crear_anfitrion"])
+        self.assert_error(self.patch_(self.c_planner, evento, anfitrion_id=self.anfitrion.pk), 403,
+                          "asignacion_no_permitida")
+
+    @override_settings(EVENTOS_POR_PLANNER=1)
+    def test_desvincular_lo_conserva_el_anfitrion(self):
+        for estado in ("activo", "finalizado"):
+            evento = _evento(f"e-{estado}", planner=self.planner, anfitrion=self.anfitrion, estado=estado)
+            inv = _invitado(evento, "Ana")
+            self.assertEqual(self.c_planner.get("/api/cuenta/").data["eventos"]["motivo"], "limite_eventos")
+            res = self.desvincular(self.c_planner, evento, "anfitrion")
+            self.assertEqual((res.status_code, res.data), (200, {"conserva": "anfitrion", "evento": None}))
+            # El planner lo pierde y le queda un lugar
+            self.assertEqual(self.c_planner.get(f"{URL}{evento.pk}/").status_code, 404)
+            self.assertEqual(self.c_planner.get(f"/api/invitados/{inv.pk}/").status_code, 404)
+            self.assertEqual(self.c_planner.get("/api/cuenta/").data["eventos"]["total"], 0)
+            # El anfitrión lo recupera entero; sigue siendo su único quinceaños
+            datos = self.c_anfitrion.get(f"{URL}{evento.pk}/").data
+            self.assertEqual((datos["planner"], datos["estado"]), (None, estado))
+            self.assertTrue(all(datos["permisos"][p] for p in ("editar", "eliminar", "configurar")))
+            self.assertFalse(datos["permisos"]["enviar"])
+            self.assert_error(self.crear(self.c_anfitrion), 409, "anfitrion_con_evento")
+            self.assert_error(self.desvincular(self.c_planner, evento, "planner"), 404, "evento_no_encontrado")
+            self.assertEqual(self.c_anfitrion.delete(f"{URL}{evento.pk}/").status_code, 204)
+        evento = _evento("equipo", planner=self.planner, anfitrion=self.anfitrion)
+        res = self.desvincular(self.c_admin, evento, "anfitrion")  # el equipo lo sigue viendo
+        self.assertEqual((res.data["evento"]["planner"], res.data["evento"]["anfitrion"]["id"]),
+                         (None, str(self.anfitrion.pk)))
+
+    def test_desvincular_errores(self):
+        evento = _evento("e", planner=self.planner, anfitrion=self.anfitrion)
+        for conserva in (None, "", "admin", self.anfitrion.pk, ["planner"], {"id": 1}):
+            self.assert_error(self.desvincular(self.c_planner, evento, conserva), 400, campo="conserva")
+        aplicacion = self.aplicacion()
+        for conserva in ("planner", "anfitrion"):
+            for c in (self.c_anfitrion, aplicacion):
+                self.assert_error(self.desvincular(c, evento, conserva), 403, "asignacion_no_permitida")
+            self.assert_error(self.desvincular(self.c_planner, self.ajeno, conserva), 404, "evento_no_encontrado")
+        # Nadie podría abrirlo
+        type(self.anfitrion).objects.filter(pk=self.anfitrion.pk).update(is_active=False)
+        self.assert_error(self.desvincular(self.c_planner, evento, "anfitrion"), 409, "anfitrion_no_disponible")
+        evento.refresh_from_db()
+        self.assertEqual((evento.planner, evento.anfitrion), (self.planner, self.anfitrion))
+        for solo in ({"planner": None}, {"planner": self.planner, "anfitrion": None}):
+            Evento.objects.filter(pk=evento.pk).update(**solo)
+            self.assert_error(self.desvincular(self.c_admin, evento, "planner"), 409, "sin_vinculo")
+        self.assertEqual(self.c_planner.delete(f"{URL}{evento.pk}/").status_code, 204)
+        self.assert_error(self.desvincular(self.c_planner, evento, "planner"), 404, "evento_no_encontrado")
+
+    def test_desvincular_a_un_anfitrion_que_aun_no_acepta(self):
+        """Su cuenta está activa aunque no haya creado su contraseña: puede quedárselo."""
+        self.anfitrion.set_unusable_password()
+        self.anfitrion.save()
+        evento = _evento("e", planner=self.planner, anfitrion=self.anfitrion)
+        self.assertEqual(self.desvincular(self.c_planner, evento, "anfitrion").status_code, 200)
+
     def test_permisos_del_evento(self):
         con_planner = _evento("cp", planner=self.planner, anfitrion=self.anfitrion)
 
@@ -296,7 +372,7 @@ class EventosPorRolTests(BaseRoles):
             return {k for k, v in c.get(f"{URL}{evento.pk}/").data["permisos"].items() if v}
 
         todos = set(self.c_admin.get(f"{URL}{con_planner.pk}/").data["permisos"])
-        self.assertEqual(len(todos), 16)
+        self.assertEqual(len(todos), 17)
         self.assertEqual(si(self.c_admin), todos - {"crear_anfitrion"})
         self.assertEqual(si(self.c_planner), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion"})
         limitado = {"gestionar_invitados", "gestionar_mesas", "registrar_asistencia", "exportar", "ver_envios",
@@ -305,10 +381,10 @@ class EventosPorRolTests(BaseRoles):
         Evento.objects.filter(pk=con_planner.pk).update(planner=None)
         self.assertEqual(si(self.c_anfitrion), limitado | {"editar", "eliminar", "configurar"})
         self.assertEqual(si(self.aplicacion()), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion",
-                                                         "desvincular_anfitrion"})
+                                                         "desvincular_anfitrion", "desvincular"})
         sin_anfitrion = _evento("sa", planner=self.planner)
         self.assertEqual(si(self.c_planner, sin_anfitrion),
-                         todos - {"asignar_planner", "asignar_anfitrion", "desvincular_anfitrion"})
+                         todos - {"asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"})
         Evento.objects.all().delete()
         antiguo = _evento("antiguo")
         _usuario_con_rol("cli", "cliente")

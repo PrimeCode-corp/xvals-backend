@@ -18,6 +18,9 @@ from invitations.pruebas import evento_de_prueba
 CORREO = "invitations.services.avisos_service.enviar_correo_simple"
 CLAVES_AVISO = {"total_procesados", "enviados_exitosos", "fallidos", "omitidos_sin_contacto",
                 "omitidos_sin_invitacion", "omitidos_cancelados", "canal", "detalles"}
+# Lo que se añade cuando va a varios (`lotes_service`)
+CLAVES_TANDA = {"lote", "tipo", "terminado", "pendientes", "en_curso", "retomado", "detenido", "acumulado", "dudosos",
+                "omitidos_ya_enviados", "omitidos_dudosos"}
 
 
 @override_settings(API_REQUIERE_TOKEN=True, INVITACION_BASE_URL="https://www.xvals.net")
@@ -182,13 +185,6 @@ class ReactivarTests(BasePanel):
         res = self.post(f"{self.inv.pk}/reactivar")
         self.assertEqual((res.data["estado"], res.data["activa"]), ("confirmado", True))
 
-    def test_confirmar_por_token_un_cancelado_409(self):
-        self.cancelar()
-        res = self.c.post(f"/api/invitados/token/{self.inv.token}/", {"estado": "rechazado"}, format="json")
-        self.assertEqual((res.status_code, res.data["motivo"]), (409, "cancelado"))
-        self.inv.refresh_from_db()
-        self.assertEqual(self.inv.estado, "cancelado")
-
     def test_simular_respuesta_no_confirma_a_un_cancelado(self):
         self.cancelar()
         self.post(f"{self.inv.pk}/simular-respuesta", {"texto": "confirmo"})
@@ -221,7 +217,7 @@ class EliminarConAvisoTests(BasePanel):
         sin_invitacion = self.crear("Beto", invitado=False)
         ids = [self.inv.pk, sin_invitacion.pk]
         res = self.post("eliminar", {"ids": ids, "avisar": True})
-        self.assertEqual((res.data["eliminados"], set(res.data["aviso"])), (2, CLAVES_AVISO))
+        self.assertEqual((res.data["eliminados"], set(res.data["aviso"])), (2, CLAVES_AVISO | CLAVES_TANDA))
         self.assertEqual((res.data["aviso"]["enviados_exitosos"], res.data["aviso"]["omitidos_sin_invitacion"]), (1, 1))
         self.assertFalse(Invitado.objects.filter(pk__in=ids).exists())
         self.m_correo.reset_mock()
@@ -250,7 +246,7 @@ class AvisarDatosTests(BasePanel):
     def test_envia_y_omite_cancelados_y_anulados(self):
         ids = [self.inv.pk, self.crear("Beto", estado="cancelado").pk, self.crear("Carla", activa=False).pk]
         res = self.post("avisar-datos", {"invitado_ids": ids})
-        self.assertEqual((res.status_code, set(res.data)), (200, CLAVES_AVISO))
+        self.assertEqual((res.status_code, set(res.data)), (200, CLAVES_AVISO | CLAVES_TANDA))
         self.assertEqual((res.data["enviados_exitosos"], res.data["omitidos_cancelados"]), (1, 2))
         self.assertIn(f"https://www.xvals.net/i/{self.inv.token}/confirmar", self.m_correo.call_args.args[2])
 
@@ -260,15 +256,15 @@ class AvisarDatosTests(BasePanel):
         self.assertIn(f"https://www.xvals.net/i/{inv.token}/datos", self.m_correo.call_args.args[2])
 
     def test_validacion(self):
-        for ids in (None, [], "1", ["1"], [True]):
+        for ids in (None, [], "1", ["x"], [True]):
             res = self.post("avisar-datos", {"invitado_ids": ids})
-            self.assertEqual((res.status_code, set(res.data)), (400, {"invitado_ids"}), ids)
+            self.assertEqual((res.status_code, set(res.data)), (400, {"error", "invitado_ids"}), ids)
         res = self.post("avisar-datos", {"invitado_ids": [self.inv.pk], "canal": "whatsapp"})
         self.assertEqual((res.status_code, res.data["motivo"]), (400, "canal_no_disponible"))
         self.m_correo.assert_not_called()
 
 
-@patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True})
+@patch("invitations.services.envio_masivo_service.enviar_invitacion_correo", return_value={"success": True})
 class EnviosACanceladosTests(BasePanel):
     def setUp(self):
         super().setUp()
@@ -276,7 +272,8 @@ class EnviosACanceladosTests(BasePanel):
         self.anulado = self.crear("Carla", activa=False)
         self.ids = [self.inv.pk, self.cancelado.pk, self.anulado.pk]
 
-    def test_individual_409(self, correo):
+    @patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True})
+    def test_individual_409(self, correo, _masivo):
         envios = Envio.objects.count()
         for inv in (self.cancelado, self.anulado):
             res = self.post(f"{inv.pk}/enviar-correo")

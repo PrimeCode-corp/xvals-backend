@@ -46,11 +46,10 @@ MATRIZ = {
         Area.CONFIGURACION: Nivel.ESCRIBIR_SIN_PLANNER,
         Area.INVITADOS: Nivel.ESCRIBIR,
         Area.INSCRIPCION: Nivel.ESCRIBIR,
-        # Supuestos sin confirmar por el dueño: estas tres, y que chat y asistente no estén
         Area.EXPORTACION: Nivel.ESCRIBIR,
         Area.MESAS: Nivel.ESCRIBIR,
         Area.ASISTENCIA: Nivel.ESCRIBIR,
-        Area.INVITACION_MANUAL: Nivel.ESCRIBIR,  # supuesto sin confirmar: quitar esta línea lo cierra al anfitrión
+        Area.INVITACION_MANUAL: Nivel.ESCRIBIR,
         Area.ENVIOS: Nivel.LEER,  # los envíos los gestionan el planner o el equipo (pedido del dueño)
     },
     Rol.CLIENTE: {area: Nivel.LEER for area in (Area.ESTADO, Area.EVENTOS, Area.CONFIGURACION, Area.INVITADOS,
@@ -62,16 +61,16 @@ ASIGNABLES = {
     Rol.ADMINISTRADOR: (Rol.PLANNER, Rol.ANFITRION),
     Rol.PLANNER: (Rol.ANFITRION,),  # solo para un quinceaños suyo
 }
-# Quién cambia el planner y el anfitrión de un quinceaños. Al planner dueño solo se le deja quitar al anfitrión
-# (supuesto sin confirmar)
+# Quién cambia el planner y el anfitrión de un quinceaños. `desvincular`: separarlos eligiendo cuál de los dos lo conserva
+# (pedido del dueño); que el anfitrión no pueda iniciarlo es un supuesto: para dárselo, agregarlo aquí
 DUENOS_EDITABLES = {
-    Rol.SUPERADMIN: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion"),
-    Rol.ADMINISTRADOR: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion"),
-    Rol.PLANNER: ("desvincular_anfitrion",),
+    Rol.SUPERADMIN: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"),
+    Rol.ADMINISTRADOR: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"),
+    Rol.PLANNER: ("desvincular_anfitrion", "desvincular"),
 }
 EQUIPO = (Rol.SUPERADMIN, Rol.ADMINISTRADOR)  # también: quién desactiva a otro usuario, cierra sus sesiones y crea un
-#                                               anfitrión sin quinceaños. Ven y restauran los quinceaños
-#                                               eliminados (supuesto sin confirmar, como que elimine quien edita)
+#                                               anfitrión sin quinceaños. Ven y restauran los
+#                                               quinceaños eliminados
 APLICACION = "aplicacion"  # no es un rol: un `ClienteApi` con acceso al panel
 
 

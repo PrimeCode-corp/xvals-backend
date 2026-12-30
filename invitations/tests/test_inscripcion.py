@@ -230,17 +230,18 @@ class InscribirTests(BaseInscripcion):
 class InscribirConAvisoTests(BaseInscripcion):
     def test_sale_por_correo_y_queda_en_la_fila(self):
         res = self.inscribir(avisar=True, **SI)
-        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True, "error": None, "code": None})
+        self.assertEqual(res.data["confirmacion"], {"canal": "correo", "enviada": True, "error": None,
+                                                    "code": None, "dudoso": False})
         self.m_correo.assert_called_once()
         fila = self.filas().get()
         self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("correo", True))
 
     def test_envio_fallido_es_200_y_no_revierte(self):
-        self.m_correo.return_value = {"success": False, "error": "Buzón lleno", "code": "422"}
+        self.m_correo.return_value = {"success": False, "error": "Buzón lleno", "code": "422", "dudoso": True}
         res = self.inscribir(avisar=True, **SI)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["confirmacion"],
-                         {"canal": "correo", "enviada": False, "error": "Buzón lleno", "code": "422"})
+                         {"canal": "correo", "enviada": False, "error": "Buzón lleno", "code": "422", "dudoso": True})
         self.assertEqual(res.data["invitado"]["estado"], "confirmado")
         fila = self.filas().get()
         self.assertEqual((fila.canal_confirmacion, fila.confirmacion_enviada), ("correo", False))
@@ -251,7 +252,7 @@ class InscribirConAvisoTests(BaseInscripcion):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["confirmacion"],
                          {"canal": "correo", "enviada": False, "error": invitacion_service.ERROR_CONFIRMACION,
-                          "code": None})
+                          "code": None, "dudoso": False})
 
     def test_sin_correo_se_inscribe_sin_confirmacion(self):
         Invitado.objects.filter(pk=self.inv.pk).update(correo="")
@@ -395,11 +396,6 @@ class MarcarComoConfirmadoTests(BaseInscripcion):
     def patch_(self, inv, **datos):
         return self.c.patch(f"/api/invitados/{inv.pk}/", datos, format="json")
 
-    def por_token(self, inv, **datos):
-        cuerpo = {"estado": "confirmado", "pases_confirmados": 1, "fecha_nacimiento": "1990-05-20",
-                  "consentimiento": True, **datos}
-        return self.c.post(f"/api/invitados/token/{inv.token}/", cuerpo, format="json")
-
     def assert_sin_inscripcion(self, res):
         self.assertEqual((res.status_code, set(res.data), res.data["motivo"]),
                          (409, {"motivo", "error"}, "sin_inscripcion"), res.data)
@@ -444,21 +440,6 @@ class MarcarComoConfirmadoTests(BaseInscripcion):
         Invitado.objects.filter(pk=self.inv.pk).update(estado="cancelado", activa=False)
         res = self.patch_(self.inv, estado="confirmado", notas_internas="x")
         self.assertEqual((res.status_code, res.data["estado"]), (200, "cancelado"))
-
-    def test_confirmacion_por_token(self):
-        self.assert_sin_inscripcion(self.por_token(self.inv))
-        self.inv.refresh_from_db()
-        self.assertEqual((self.inv.estado, self.inv.fecha_nacimiento, self.inv.pases.count()), ("pendiente", None, 0))
-        # "No asistirá" no la exige
-        self.assertEqual(self.por_token(self.inv, estado="rechazado").status_code, 200)
-        # Ya confirmado a mano: se le siguen editando pases y acompañantes
-        a_mano = self.crear("Beto", estado="confirmado", pases_asignados=1)
-        res = self.por_token(a_mano, pases_confirmados=2, acompanantes=[{"nombre_completo": "Acompañante"}])
-        self.assertEqual((res.status_code, res.data["pases_confirmados"]), (200, 2))
-        # Con inscripción (dijo sí con datos y después no): se confirma
-        self.responder(self.inv, Asistencia.SI)
-        self.responder(self.inv, Asistencia.NO)
-        self.assertEqual(self.por_token(self.inv).data["estado"], "confirmado")
 
     def test_crear_ya_confirmado_409_y_no_se_crea(self):
         datos = {"nombres": "Nuevo", "ap_paterno": "Soto", "telefono": "+51922222222", "correo": "n@correo.com"}

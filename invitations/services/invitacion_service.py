@@ -105,8 +105,7 @@ def _asistencia(invitado: Invitado):
 
 def evento_publico(evento) -> dict | None:
     """
-    Datos del quinceaños para la invitación, con las claves de `evento` en `/api/invitados/token/<token>/`; lo vacío
-    va como null. Lista cerrada a propósito: se ve sin verificar el código, así que nunca lleva ids, dueños
+    Datos del quinceaños para la invitación, con lo vacío como null. Lista cerrada a propósito: se ve sin verificar el código, así que nunca lleva ids, dueños
     (`planner`, `anfitrion`), estado ni el titular del Yape.
     """
     if evento is None:
@@ -743,12 +742,13 @@ ERROR_CONFIRMACION = "No se pudo enviar la confirmación."
 def confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado):
     """
     Envía la confirmación por correo y lo anota en la respuesta (`canal_confirmacion`, `confirmacion_enviada`). Devuelve
-    `{"canal", "enviada", "error", "code"}` o None si no tiene correo. `error` es None si salió; `code`, también si falló
-    por algo imprevisto del servidor. Nunca lanza. Llamar después del commit.
+    `{"canal", "enviada", "error", "code", "dudoso"}` o None si no tiene correo. `error` es None si salió; `code`, también
+    si falló por algo imprevisto del servidor. `dudoso`: no se sabe si llegó (`correo_transporte._post_mailtrap`). Nunca lanza. Llamar después del commit.
     """
     if not _destino(invitado, Canal.CORREO):
         return None
-    confirmacion = {"canal": Canal.CORREO, "enviada": False, "error": ERROR_CONFIRMACION, "code": None}
+    confirmacion = {"canal": Canal.CORREO, "enviada": False, "error": ERROR_CONFIRMACION, "code": None,
+                    "dudoso": False}
     try:
         resultado = _enviar_confirmacion(invitado, resumen_respuesta(invitado, respuesta))
         if resultado.get("success"):
@@ -756,6 +756,7 @@ def confirmar_al_invitado(invitado: Invitado, respuesta: RespuestaInvitado):
         else:
             confirmacion["error"] = str(resultado.get("error") or ERROR_CONFIRMACION)
             confirmacion["code"] = resultado.get("code") or None
+            confirmacion["dudoso"] = bool(resultado.get("dudoso"))
             logger.info("Confirmación no enviada al invitado %s: %s", invitado.pk, resultado.get("error"))
     except Exception:
         logger.exception("Falló la confirmación al invitado %s", invitado.pk)

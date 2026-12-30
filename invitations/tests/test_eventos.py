@@ -232,7 +232,8 @@ class SeparacionDeEventosTests(TestCase):
     # Rutas que trabajan con "el evento": lo piden cuando hay varios
     DEL_EVENTO = (
         ("get", "/api/status/"), ("get", "/api/configuracion/"), ("patch", "/api/configuracion/"),
-        ("post", "/api/configuracion/"), ("post", "/api/chat/"), ("get", "/api/envios/"), ("get", "/api/asistencia/"),
+        ("post", "/api/configuracion/"), ("post", "/api/chat/"), ("get", "/api/envios/"), ("get", "/api/envios/lotes/"),
+        ("get", "/api/asistencia/"),
         ("get", "/api/invitados/"), ("post", "/api/invitados/"), ("get", "/api/invitados/exportar/"),
         ("get", "/api/invitados/exportar/columnas/"), ("post", "/api/invitados/importar/"),
         ("post", "/api/invitados/eliminar/"), ("post", "/api/invitados/pedir-datos/"),
@@ -252,7 +253,7 @@ class SeparacionDeEventosTests(TestCase):
         ("get", "/api/invitados/{i}/invitacion-manual/"), ("post", "/api/invitados/{i}/invitacion-manual/"),
         ("get", "/api/invitados/{i}/mensajes/"), ("post", "/api/invitados/{i}/mensajes/"),
         ("post", "/api/invitados/{i}/simular-respuesta/"), ("post", "/api/invitados/{i}/ingreso/"),
-        ("get", "/api/mesas/{m}/"), ("patch", "/api/mesas/{m}/"), ("delete", "/api/mesas/{m}/"),
+        ("post", "/api/envios/lotes/{l}/continuar/"), ("get", "/api/mesas/{m}/"), ("patch", "/api/mesas/{m}/"), ("delete", "/api/mesas/{m}/"),
     )
     # Cuerpo que cada ruta acepta: así, si dejara pasar un recurso ajeno, no la frenaría una validación
     CUERPO = {"texto": "hola", "message": "resumen", "ingreso": False, "nombres": "Cambiado", "nombre": "Cambiada"}
@@ -264,6 +265,8 @@ class SeparacionDeEventosTests(TestCase):
         self.ma, self.mb = (Mesa.objects.create(evento=e, numero=1) for e in (self.a, self.b))
         for i in (self.ia, self.ib):
             Envio.objects.create(invitado=i, canal="correo", destino=i.correo, estado=EstadoEnvio.ENVIADO)
+        self.lote = LoteEnvio.objects.create(evento=self.a, tipo="invitacion", estado="en_curso",
+                                             parametros={"invitado_ids": [], "destinatarios": "todos"})
         _usuario_con_rol("admin", "administrador")
         self.c, _ = _cliente_http("admin")
 
@@ -295,7 +298,7 @@ class SeparacionDeEventosTests(TestCase):
     def test_recurso_ajeno_no_existe(self):
         """Quien solo ve el evento B recibe 404 con cualquier recurso de A, y nada de A cambia."""
         antes = Invitado.todos.filter(pk=self.ia.pk).values().get(), Mesa.objects.filter(pk=self.ma.pk).values().get()
-        rutas = [(m, r.format(i=self.ia.pk, t=self.ia.token, m=self.ma.pk)) for m, r in self.DEL_RECURSO]
+        rutas = [(m, r.format(i=self.ia.pk, t=self.ia.token, m=self.ma.pk, l=self.lote.pk)) for m, r in self.DEL_RECURSO]
         with patch.object(eventos_service, "eventos_visibles",
                           side_effect=lambda actor: Evento.objects.filter(pk=self.b.pk)):
             for metodo, ruta in rutas:
@@ -338,10 +341,10 @@ class SeparacionDeEventosTests(TestCase):
 
     def test_ids_de_otro_evento_se_ignoran(self):
         ids = [self.ia.pk, self.ib.pk]
-        with patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as correo, \
+        with patch("invitations.services.envio_masivo_service.enviar_invitacion_correo", return_value={"success": True}) as correo, \
                 patch("invitations.services.avisos_service.enviar_correo_simple", return_value={"success": True}) as av:
             Invitado.objects.update(telefono="+51987654321")
-            for cuerpo in ({"invitado_ids": ids}, {"omitir_enviados": False}):
+            for cuerpo in ({"invitado_ids": ids, "omitir_enviados": False}, {"omitir_enviados": False}):
                 res = self.pedir("post", "/api/invitados/enviar-masivo-correo/", cuerpo, self.b)
                 self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.ib.pk])
             res = self.pedir("post", "/api/invitados/avisar-datos/", {"invitado_ids": ids, "canal": "correo"}, self.b)
@@ -351,7 +354,7 @@ class SeparacionDeEventosTests(TestCase):
         Invitado.objects.update(estado="confirmado")  # sin DNI: los dos con el aviso "Faltan datos"
         with patch("invitations.services.pedir_datos_service.enviar_correo_simple", return_value={"success": True}):
             for cuerpo in ({"invitado_ids": ids}, {"canal": "auto"}):
-                res = self.pedir("post", "/api/invitados/pedir-datos/", cuerpo, self.b)
+                res = self.pedir("post", "/api/invitados/pedir-datos/", {**cuerpo, "omitir_enviados": False}, self.b)
                 self.assertEqual([d["invitado_id"] for d in res.data["detalles"]], [self.ib.pk])
 
         res = self.pedir("post", "/api/mesas/asignar/", {"mesa": self.mb.pk, "invitado_ids": ids}, self.b)

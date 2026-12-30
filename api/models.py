@@ -1,5 +1,7 @@
 import secrets
 import uuid
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
@@ -85,6 +87,9 @@ class TipoLote(models.TextChoices):
     RECORDATORIO = "recordatorio", "Recordatorio"
     AVISO_CAMBIO = "aviso_cambio", "Aviso de cambio"
     PRUEBA = "prueba", "Prueba"
+    PEDIR_DATOS = "pedir_datos", "Pedir datos"
+    AVISAR_DATOS = "avisar_datos", "Avisar datos"
+    CANCELACION = "cancelacion", "Aviso de cancelación"
 
 
 class EstadoLote(models.TextChoices):
@@ -100,6 +105,22 @@ class EstadoEnvio(models.TextChoices):
     ENTREGADO = "entregado", "Entregado"
     LEIDO = "leido", "Leído"
     FALLIDO = "fallido", "Fallido"
+
+
+# Lo que puede durar un envío: gunicorn corta la petición a los 60 s. Reservado hace menos, otra petición lo está
+# trabajando; hace más, el proceso murió a mitad y no se sabe si el correo salió (dudoso)
+SEGUNDOS_EN_CURSO = 60
+
+
+def en_curso_desde():
+    return timezone.now() - timedelta(seconds=SEGUNDOS_EN_CURSO)
+
+
+class EstadoMensajeLote(models.TextChoices):
+    ENVIANDO = "enviando", "Enviando"  # en curso; pasados `SEGUNDOS_EN_CURSO` el proceso murió: vale como dudoso
+    ENVIADO = "enviado", "Enviado"
+    FALLIDO = "fallido", "Fallido"
+    DUDOSO = "dudoso", "Dudoso"  # salió hacia el proveedor y no respondió: no se sabe si llegó
 
 
 class ConfiguracionWABA(models.Model):
@@ -280,8 +301,8 @@ class ConfiguracionPanel(models.Model):
                 if self.activo(c) and not self.obligatorio(c) and self._vacio(invitado, c)]
 
     # Quien ya respondió que NO asistirá no tiene datos que completar (pedido del dueño). Una sola definición
-    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación, el del panel
-    # (`confirmacion_service`) y el cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
+    # para Python y SQL: el estado "rechazado", que ponen el "no" de la invitación y el
+    # cambio manual de estado. Si después dice "sí", la regla vuelve a aplicar.
     @staticmethod
     def no_asistira(invitado) -> bool:
         return invitado.estado == EstadoInvitado.RECHAZADO
@@ -626,7 +647,7 @@ class Pase(models.Model):
 
 
 class LoteEnvio(models.Model):
-    """Lote de envío masivo."""
+    """Envío a varios invitados, por tandas (`lotes_service`)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="lotes", null=True, blank=True)
     tipo = models.CharField(max_length=14, choices=TipoLote.choices, default=TipoLote.INVITACION)
     canal = models.CharField(max_length=10, choices=Canal.choices, default=Canal.WHATSAPP)
@@ -636,10 +657,34 @@ class LoteEnvio(models.Model):
     creado_en = models.DateTimeField(auto_now_add=True)
     iniciado_en = models.DateTimeField(null=True, blank=True)
     terminado_en = models.DateTimeField(null=True, blank=True)
+    # La selección pedida y su huella (reconoce que lanzan otra vez lo mismo); `clave`: la que genera el panel
+    parametros = models.JSONField(null=True, blank=True)
+    huella = models.CharField(max_length=64, null=True, blank=True)
+    clave = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         db_table = "lote_envio"
         ordering = ["-creado_en"]
+
+
+class MensajeLote(models.Model):
+    """Un intento de un lote, creado antes de enviar. Vale para todo tipo; el de invitación deja además su `Envio`."""
+    lote = models.ForeignKey(LoteEnvio, on_delete=models.CASCADE, related_name="mensajes")
+    invitado = models.ForeignKey(Invitado, on_delete=models.CASCADE, related_name="mensajes_lote")
+    estado = models.CharField(max_length=10, choices=EstadoMensajeLote.choices, default=EstadoMensajeLote.ENVIANDO)
+    clave = models.CharField(max_length=64, blank=True)  # huella del contenido (`TipoDeLote.clave_mensaje`)
+    error_codigo = models.CharField(max_length=50, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "mensaje_lote"
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["lote", "invitado"], name="mensaje_lote_uno_por_invitado")]
+
+    @property
+    def en_curso(self) -> bool:
+        return self.estado == EstadoMensajeLote.ENVIANDO and self.creado_en >= en_curso_desde()
 
 
 class Envio(models.Model):
@@ -660,6 +705,18 @@ class Envio(models.Model):
     class Meta:
         db_table = "envio"
         ordering = ["-creado_en"]
+
+    @property
+    def en_curso(self) -> bool:
+        return self.estado == EstadoEnvio.EN_COLA and not self.error_codigo and self.creado_en >= en_curso_desde()
+
+    @property
+    def dudoso(self) -> bool:
+        """
+        No se sabe si llegó: el proveedor no respondió (se queda `en_cola` con su error) o el proceso murió a mitad
+        (`en_cola` más de `SEGUNDOS_EN_CURSO`).
+        """
+        return self.estado == EstadoEnvio.EN_COLA and not self.en_curso
 
     def __str__(self):
         return f"{self.destino} - {self.estado} ({self.proveedor_id or 'Sin ID'})"

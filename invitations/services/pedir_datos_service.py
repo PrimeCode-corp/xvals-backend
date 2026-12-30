@@ -5,17 +5,21 @@ código. Por cada participante sale un correo "Completa tus datos" (`emails/dato
 tiene correo se omite (`omitidos_sin_contacto`). Sin `invitado_ids` van todos los incompletos con invitación vigente. Quien respondió
 que no asistirá nunca recibe nada (tampoco por `invitado_ids`): se cuenta en `omitidos_no_asistiran`. El
 pendiente tampoco (`Q_SIN_AVISO`: todo lo vacío se le pide al confirmar): `omitidos_sin_responder`. Solo se
-envía a confirmados con algún obligatorio vacío.
+envía a confirmados con algún obligatorio vacío. Sale por tandas (`lotes_service`) y no se repite a quien ya se le pidieron
+esos mismos datos en ese mismo correo, salvo con `omitir_enviados: false`.
 """
 from django.template.loader import render_to_string
+from django.utils.crypto import salted_hmac
 
-from api.models import Canal, EstadoInvitado, Invitado, configuracion_panel
+from api.models import EstadoInvitado, TipoLote, configuracion_panel
 from invitations.serializers import ETIQUETAS_CAMPO
 from invitations.services.salida import bloqueo_de_salida, validar_canal
 from invitations.services.enlaces import enlace_completar_datos
 from messaging.services.correo_transporte import enviar_correo_simple
 from invitations.services.envio_masivo_service import Q_CANCELADOS
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO, tamano_nombre
+from invitations.services.utilidades_lote import TipoDeLote
+
 
 def contenido_correo(invitado, faltantes: list) -> dict:
     evento = invitado.evento
@@ -34,54 +38,48 @@ def contenido_correo(invitado, faltantes: list) -> dict:
     }
 
 
-def pedir_datos_faltantes(evento, datos) -> dict:
-    """400 (`salida.CanalNoDisponible`) si piden otro canal."""
-    validar_canal(datos.get("canal"))
-    config = configuracion_panel(evento.pk)
+class PedirDatos(TipoDeLote):
+    tipo = TipoLote.PEDIR_DATOS
 
-    ids = datos.get("invitado_ids") or []
-    if ids:
-        pedidos = Invitado.objects.filter(evento=evento, id__in=ids)
-        cancelados = pedidos.filter(Q_CANCELADOS).count()
+    def pedido(self, datos) -> dict:
+        """400 (`salida.CanalNoDisponible`) si piden otro canal."""
+        validar_canal(datos.get("canal"))
+        return super().pedido(datos)
+
+    def seleccionar(self, base, evento_id, parametros) -> tuple:
+        config, ids = configuracion_panel(evento_id), parametros["invitado_ids"]
+        pedidos = base.filter(pk__in=ids) if ids else base
         seleccion = pedidos.exclude(Q_CANCELADOS)
-    else:
-        cancelados = 0
-        seleccion = Invitado.objects.filter(evento=evento).exclude(Q_CANCELADOS)
-    invitados = seleccion.filter(config.filtro_incompletos())
-    # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
-    # se cuenta aparte: quien no asistirá y el pendiente (todo lo vacío se le pide al confirmar)
-    con_vacios = seleccion.filter(config.filtro_vacios()).exclude(config.filtro_incompletos())
-    no_asistiran = con_vacios.filter(config.Q_NO_ASISTIRA).count()
-    sin_responder = con_vacios.filter(estado=EstadoInvitado.PENDIENTE).count()
+        incompletos = seleccion.filter(config.filtro_incompletos())
 
-    detalles, enviados, fallidos, sin_contacto = [], 0, 0, 0
-    for invitado in invitados.select_related("evento").order_by("id"):
-        faltantes = config.datos_faltantes(invitado)
-        if not (invitado.correo or "").strip():
-            sin_contacto += 1
-            continue
+        def contar():
+            # Quien tiene obligatorios vacíos pero no el aviso del panel no recibe nada (aunque venga en `invitado_ids`) y
+            # se cuenta aparte: quien no asistirá y el pendiente (todo lo vacío se le pide al confirmar)
+            con_vacios = seleccion.filter(config.filtro_vacios()).exclude(config.filtro_incompletos())
+            return {"omitidos_sin_contacto": incompletos.filter(correo="").count(),
+                    "omitidos_no_asistiran": con_vacios.filter(config.Q_NO_ASISTIRA).count(),
+                    "omitidos_sin_responder": con_vacios.filter(estado=EstadoInvitado.PENDIENTE).count(),
+                    "omitidos_cancelados": pedidos.filter(Q_CANCELADOS).count() if ids else 0}
+        return incompletos.exclude(correo=""), contar
+
+    @staticmethod
+    def _faltantes(invitado) -> list:
+        return configuracion_panel(invitado.evento_id).datos_faltantes(invitado)
+
+    def clave_mensaje(self, invitado) -> str:
+        return salted_hmac("lote.pedir_datos", f"{invitado.correo}|{sorted(self._faltantes(invitado))}",
+                           algorithm="sha256").hexdigest()
+
+    def enviar(self, invitado, lote, espera) -> dict:
         bloqueo = bloqueo_de_salida(invitado)
         if bloqueo:
-            resultado = bloqueo
-        else:
-            contenido = contenido_correo(invitado, faltantes)
-            resultado = enviar_correo_simple(invitado.correo, contenido["asunto"], contenido["texto"],
-                                             html=contenido["html"], nombre=invitado.nombre_completo,
-                                             categoria="datos_faltantes")
-        ok = bool(resultado.get("success"))
-        enviados += ok
-        fallidos += not ok
-        detalles.append({"invitado_id": invitado.id, "nombre": invitado.nombre_completo, "canal": Canal.CORREO,
-                         "faltantes": faltantes, "resultado": resultado})
+            return bloqueo
+        contenido = contenido_correo(invitado, self._faltantes(invitado))
+        return enviar_correo_simple(invitado.correo, contenido["asunto"], contenido["texto"], html=contenido["html"],
+                                    nombre=invitado.nombre_completo, categoria="datos_faltantes", espera=espera)
 
-    return {
-        "total_procesados": len(detalles),
-        "enviados_exitosos": enviados,
-        "fallidos": fallidos,
-        "omitidos_sin_contacto": sin_contacto,
-        "omitidos_no_asistiran": no_asistiran,  # siempre presente (0 si no hay): faltan datos, pero no asistirán
-        "omitidos_sin_responder": sin_responder,  # siempre presente: pendiente con vacíos (los da al confirmar)
-        "omitidos_cancelados": cancelados,  # siempre presente: cancelados o anulados en `invitado_ids`
-        "canal": Canal.CORREO,
-        "detalles": detalles,
-    }
+    def detalle(self, invitado, resultado) -> dict:
+        return {**super().detalle(invitado, resultado), "faltantes": self._faltantes(invitado)}
+
+
+TIPO = PedirDatos()

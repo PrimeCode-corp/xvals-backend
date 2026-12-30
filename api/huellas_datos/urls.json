@@ -679,6 +679,25 @@
   "vista": "EventosEliminadosView"
  },
  {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-desvincular",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/desvincular/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "DesvincularEventoView"
+ },
+ {
   "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
@@ -1336,6 +1355,44 @@
   "throttle_scope": null,
   "throttles": [],
   "vista": "EnvioListView"
+ },
+ {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET"
+  ],
+  "name": "lotes-list",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/envios/lotes/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "LoteListView"
+ },
+ {
+  "area": "envios",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "lote-continuar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/envios/lotes/<int:pk>/continuar/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ContinuarLoteView"
  },
  {
   "area": null,

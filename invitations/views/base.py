@@ -5,7 +5,7 @@ from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.models import Envio, Invitado, Mesa
+from api.models import Envio, Invitado, LoteEnvio, Mesa
 from invitations.services import eventos_service
 from security.permissions import SIN_PERMISO, Area, Nivel, nivel
 
@@ -80,6 +80,9 @@ class VistaDeEvento(APIView):
 
     def mesas(self):
         return self._del_alcance(Mesa.objects.all())
+
+    def lotes(self):
+        return self._del_alcance(LoteEnvio.objects.all())
 
     def envios(self):
         return Envio.objects.filter(invitado__evento=self.evento)

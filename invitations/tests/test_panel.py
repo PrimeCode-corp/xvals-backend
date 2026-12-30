@@ -14,7 +14,6 @@ from api.models import (
 )
 from invitations.pruebas import OTP_FIJO, con_inscripcion, config_de_prueba, evento_de_prueba
 from invitations.services import exportacion_service, importacion_service, invitacion_service
-from invitations.services.confirmacion_service import calcular_edad
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
 
@@ -24,65 +23,13 @@ class ConfirmacionInvitadoTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.evento = Evento.objects.create(slug="xv-test", nombre_quinceanera="Amanda")
-        # Ya inscrito: confirmar desde aquí lo exige (409 `sin_inscripcion`, ver test_inscripcion)
-        self.invitado = con_inscripcion(Invitado.objects.create(
-            evento=self.evento, nombre_completo="Juan Perez", pases_asignados=2, documento="12345678"
-        ))  # 2 extra = 3 en total
-        self.url = f"/api/invitados/token/{self.invitado.token}/"
+        self.invitado = Invitado.objects.create(evento=self.evento, nombre_completo="Juan Perez", documento="12345678")
 
-    def payload(self, **extra):
-        data = {
-            "estado": "confirmado",
-            "pases_confirmados": 2,
-            "fecha_nacimiento": "1990-05-20",
-            "consentimiento": True,
-            "acompanantes": [{"nombre_completo": "Ana Perez", "dni": "87654321", "fecha_nacimiento": "2012-01-15"}],
-        }
-        data.update(extra)
-        return data
-
-    def test_confirmacion_guarda_datos_y_pases(self):
-        res = self.client.post(self.url, self.payload(), format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.estado, EstadoInvitado.CONFIRMADO)
-        self.assertEqual(self.invitado.pases_confirmados, 2)
-        self.assertEqual(self.invitado.dni, "12345678")  # el que cargó el anfitrión
-        self.assertEqual(self.invitado.edad, calcular_edad(date(1990, 5, 20)))
-        self.assertTrue(self.invitado.tutor.consentimiento)
-        self.assertIsNotNone(self.invitado.tutor.consentimiento_en)
-
-        pases = list(self.invitado.pases.order_by("numero"))
-        self.assertEqual(len(pases), 2)
-        self.assertTrue(pases[0].es_titular)
-        self.assertEqual(pases[0].dni, "12345678")
-        self.assertEqual(pases[1].nombre_completo, "Ana Perez")
-        self.assertEqual(pases[1].dni, "87654321")
-
-    def test_reducir_pases_elimina_sobrantes(self):
-        self.client.post(self.url, self.payload(), format="json")
-        self.client.post(self.url, self.payload(pases_confirmados=1, acompanantes=[]), format="json")
-        self.assertEqual(self.invitado.pases.count(), 1)
-
-    def test_confirmar_requiere_fecha_y_consentimiento_pero_no_dni(self):
-        res = self.client.post(self.url, {"estado": "confirmado"}, format="json")
-        self.assertEqual(res.status_code, 400)
-        for campo in ("fecha_nacimiento", "consentimiento"):
-            self.assertIn(campo, res.data["errores"])
-        self.assertNotIn("dni", res.data["errores"])
-
-    def test_dni_enviado_no_reemplaza_el_del_anfitrion(self):
-        res = self.client.post(self.url, self.payload(dni="99999999"), format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.documento, "12345678")
-
-    def test_dni_invalido(self):
-        acomp = [{"nombre_completo": "Ana Perez", "dni": "1234", "fecha_nacimiento": None}]
-        res = self.client.post(self.url, self.payload(acompanantes=acomp), format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("acompanantes", res.data["errores"])
+    def test_ruta_por_token_retirada(self):
+        for pedir in (self.client.get, self.client.post):
+            res = pedir(f"/api/invitados/token/{self.invitado.token}/")
+            self.assertEqual((res.status_code, res.data["motivo"]), (410, "ruta_retirada"))
+        self.assertEqual(self.client.get("/api/invitados/token/no-existe/").status_code, 404)
 
     def test_panel_registra_y_edita_dni(self):
         res = self.client.post("/api/invitados/", {"nombre_completo": "Rosa Diaz", "telefono": "987654321",
@@ -101,25 +48,6 @@ class ConfirmacionInvitadoTests(TestCase):
         pasaporte.refresh_from_db()
         self.assertEqual((pasaporte.tipo_doc, pasaporte.documento), ("Pasaporte", "PE1234567"))
 
-    def test_no_excede_pases_asignados(self):
-        res = self.client.post(self.url, self.payload(pases_confirmados=4), format="json")
-        self.assertEqual(res.status_code, 400)
-        res = self.client.post(self.url, self.payload(pases_confirmados=3), format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-
-    def test_sin_pases_extra_el_registro_ya_da_un_pase(self):
-        inv = con_inscripcion(
-            Invitado.objects.create(evento=self.evento, nombre_completo="Solo Uno", documento="11112222"))
-        self.assertEqual((inv.pases_asignados, inv.pases_totales), (0, 1))
-        url = f"/api/invitados/token/{inv.token}/"
-        sin_pases = self.payload(acompanantes=[])
-        sin_pases.pop("pases_confirmados")
-        res = self.client.post(url, sin_pases, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(res.data["pases_confirmados"], 1)
-        res = self.client.post(url, self.payload(pases_confirmados=2), format="json")
-        self.assertEqual(res.status_code, 400)
-
     def test_panel_pases_extra(self):
         datos = {"nombres": "Rosa", "ap_paterno": "Diaz", "telefono": "987654321",
                  "correo": "rosa@correo.com", "dni": "45678912"}
@@ -133,12 +61,6 @@ class ConfirmacionInvitadoTests(TestCase):
                                    format="json")
             self.assertEqual(res.status_code, 400)
             self.assertIn("pases_asignados", res.data)
-
-    def test_rechazo_no_requiere_datos(self):
-        res = self.client.post(self.url, {"estado": "rechazado"}, format="json")
-        self.assertEqual(res.status_code, 200, res.data)
-        self.invitado.refresh_from_db()
-        self.assertEqual(self.invitado.pases_confirmados, 0)
 
 
 @override_settings(API_REQUIERE_TOKEN=False)

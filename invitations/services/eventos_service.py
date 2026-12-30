@@ -103,6 +103,7 @@ def permisos(rol: str, evento) -> dict:
         "asignar_planner": "asignar_planner" in duenos,
         "asignar_anfitrion": "asignar_anfitrion" in duenos,
         "desvincular_anfitrion": "desvincular_anfitrion" in duenos and evento.anfitrion_id is not None,
+        "desvincular": "desvincular" in duenos and None not in (evento.planner_id, evento.anfitrion_id),
         "crear_anfitrion": Rol.ANFITRION in ASIGNABLES.get(rol, ()) and evento.anfitrion_id is None,
     }
 
@@ -269,6 +270,36 @@ def actualizar(rol: str, evento: Evento, datos: dict) -> Evento:
         setattr(evento, campo, valor)
     if datos:
         evento.save(update_fields=[*datos, "actualizado_en"])
+    return evento
+
+
+CONSERVA = (Rol.PLANNER, Rol.ANFITRION)
+
+
+@transaction.atomic
+def desvincular(actor, evento_id, conserva: str) -> Evento:
+    """
+    Separa al planner y al anfitrión de un quinceaños: se queda con `conserva` y se quita al otro (pedido del dueño). Solo
+    entre esos dos; a un tercero lo pasa el equipo con `planner_id` / `anfitrion_id`. 404 si no lo ve; 403
+    `asignacion_no_permitida`; 409 `sin_vinculo` si no tiene a los dos, `anfitrion_no_disponible` si nadie podría abrirlo.
+    """
+    evento = _bloquear_evento(resolver_evento(actor, evento_id).pk)
+    resolver_evento(actor, evento_id)  # con la fila bloqueada: pudo dejar de ser suyo mientras esperaba
+    if "desvincular" not in DUENOS_EDITABLES.get(rol_de(actor), ()):
+        raise _sin_asignar()
+    if None in (evento.planner_id, evento.anfitrion_id):
+        raise EventoError(409, {"error": "Este quinceaños no tiene un planner y un anfitrión que desvincular.",
+                                "motivo": "sin_vinculo"})
+    if conserva == Rol.ANFITRION:
+        try:
+            _exigir_rol("conserva", evento.anfitrion_id, Rol.ANFITRION)
+        except EventoError:
+            raise EventoError(409, {"error": "La cuenta del anfitrión no está habilitada: nadie podría abrir el "
+                                             "quinceaños.", "motivo": "anfitrion_no_disponible"})
+    quitado = "planner" if conserva == Rol.ANFITRION else "anfitrion"
+    setattr(evento, quitado, None)
+    evento.save(update_fields=[quitado, "actualizado_en"])
+    logger.info("Evento %s: %s quitó al %s", evento.pk, _quien(actor), quitado)
     return evento
 
 

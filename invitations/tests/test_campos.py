@@ -279,12 +279,8 @@ class DniOpcionalTests(TestCase):
         self.con_dni.refresh_from_db()
         self.assertEqual(self.con_dni.documento, "12345678")
 
-        porToken = self.client.get(f"/api/invitados/token/{self.con_dni.token}/").data
-        self.assertEqual((porToken["solicitar_dni"], porToken["dni"]), (False, None))
-
         # Al reactivarlo vuelve a verse
         self.client.patch("/api/configuracion/", {"solicitar_dni": True}, format="json")
-        self.assertTrue(self.client.get(f"/api/invitados/token/{self.con_dni.token}/").data["solicitar_dni"])
         self.assertEqual(self.client.get(f"/api/invitados/{self.con_dni.pk}/").data["dni"], "12345678")
 
     def test_exportar_sin_columna_dni(self):
@@ -562,10 +558,7 @@ class NoAsistiraSinFaltantesPanelTests(TestCase):
                                             telefono="+51987654322", estado="confirmado")  # también sin DNI
 
     def responder_desde_panel(self, estado):
-        datos = {"estado": estado}
-        if estado == "confirmado":
-            datos.update(fecha_nacimiento="1990-01-01", consentimiento=True)
-        res = self.client.post(f"/api/invitados/token/{self.inv.token}/", datos, format="json")
+        res = self.client.patch(f"/api/invitados/{self.inv.pk}/", {"estado": estado}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
 
     def faltantes(self, invitado):
@@ -721,12 +714,10 @@ class CamposRespuestaConfigurablesTests(TestCase):
         panel = APIClient()
         with override_settings(API_REQUIERE_TOKEN=False):
             detalle = panel.get(f"/api/invitados/{self.invitado.pk}/").data
-            por_token = panel.get(f"/api/invitados/token/{self.invitado.token}/").data
             # Editar con el campo vacío (estado del formulario) no lo borra
             panel.patch(f"/api/invitados/{self.invitado.pk}/", {"restricciones_alimentarias": ""}, format="json")
         self.assertEqual((detalle["restricciones_alimentarias"], detalle["mensaje_para_quinceanera"]),
                          (None, "¡Felicidades!"))
-        self.assertIsNone(por_token["restricciones_alimentarias"])
         self.assertIsNone(datos_completos(self.invitado)["respuesta"]["alergias"])
         self.invitado.refresh_from_db()
         self.assertEqual(self.invitado.restricciones_alimentarias, "Maní")
@@ -856,9 +847,6 @@ class InvitacionBloqueadaPanelTests(TestCase):
         self.assertEqual((self.bloqueada(self.completo), self.bloqueada(self.sin_dni)), (False, True))
         lista = {i["id"]: i["invitacion_bloqueada"] for i in self.client.get("/api/invitados/").data}
         self.assertEqual(lista, {self.completo.pk: False, self.sin_dni.pk: True})
-        # La vista previa por token del panel no se bloquea (el anfitrión puede responder por él)
-        res = self.client.get(f"/api/invitados/token/{self.sin_dni.token}/")
-        self.assertEqual(res.status_code, 200)
 
     # Con `return_value`: si el bloqueo no frena el envío, la vista responde con un dict y el test falla en el
     # 409. Un MagicMock pelado dentro de `Response` hace que el JSON de DRF lo expanda sin fin (agota la RAM).
@@ -873,9 +861,9 @@ class InvitacionBloqueadaPanelTests(TestCase):
         self.assertFalse(Envio.objects.exists())
 
     def test_envio_masivo_los_omite_tambien_con_ids(self):
-        for cuerpo in ({}, {"invitado_ids": [self.completo.pk, self.sin_dni.pk]}):
+        for cuerpo in ({}, {"invitado_ids": [self.completo.pk, self.sin_dni.pk], "omitir_enviados": False}):
             with self.subTest(cuerpo=cuerpo), \
-                    patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as mock:
+                    patch("invitations.services.envio_masivo_service.enviar_invitacion_correo", return_value={"success": True}) as mock:
                 res = self.client.post("/api/invitados/enviar-masivo-correo/", cuerpo, format="json")
                 self.assertEqual({c.kwargs["invitado"].pk for c in mock.call_args_list}, {self.completo.pk})
                 self.assertEqual(res.data["omitidos_datos_incompletos"], 1)
@@ -952,7 +940,7 @@ class ReglaUnicaTests(TestCase):
         self.assertEqual((res.data["datos_faltantes"], res.data["invitacion_bloqueada"]), ([], False))
         inv = Invitado.objects.get(pk=res.data["id"])
         with override_settings(API_REQUIERE_TOKEN=False), \
-                patch("invitations.views.envios.enviar_invitacion_correo", return_value={"success": True}) as mock_correo:
+                patch("invitations.services.envio_masivo_service.enviar_invitacion_correo", return_value={"success": True}) as mock_correo:
             res = self.panel.post("/api/invitados/enviar-masivo-correo/", {}, format="json")
         self.assertEqual([c.kwargs["invitado"].pk for c in mock_correo.call_args_list], [inv.pk])
         self.assertEqual(res.data["omitidos_datos_incompletos"], 0)

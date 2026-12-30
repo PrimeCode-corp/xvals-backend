@@ -1,38 +1,28 @@
 """
 Avisos del panel al invitado: "invitación cancelada" y "datos actualizados", solo por correo. No registran `Envio`. Llamar
-después del commit: hacen peticiones a Mailtrap. Un fallo de envío nunca lanza: se cuenta en `fallidos`.
+después del commit: hacen peticiones a Mailtrap. Un fallo de envío nunca lanza: se cuenta en `fallidos`. A varios van por
+tandas (`lotes_service`, con los `TIPO_*` de aquí); `avisar_cancelacion` es para uno solo.
 """
+import json
 import logging
-from time import monotonic
+
+from django.utils.crypto import salted_hmac
 
 from api.models import (
-    Canal, Envio, EstadoEnvio, EstadoInvitado, InvitacionManual, Invitado, RespuestaInvitado, TipoDocumento,
-    configuracion_panel,
+    Canal, Envio, InvitacionManual, Invitado, RespuestaInvitado, TipoDocumento, TipoLote, configuracion_panel,
 )
 from common.services.utilidades import enmascarar_documento, normalizar_telefono_e164
-from invitations.services.salida import bloqueo_de_salida
+from invitations.services.envio_masivo_service import ENVIOS_EXITOSOS, Q_CANCELADOS
+from invitations.services.salida import bloqueo_de_salida, validar_canal
 from invitations.services.enlaces import enlace_completar_datos, enlace_confirmar
 from invitations.services.invitacion_service import SIN_DATO, pases_extra
 from invitations.services.mailtrap_service import (
     NOMBRE_QUINCEANERA_DEFECTO, construir_contenido_datos_actualizados, construir_contenido_invitacion_cancelada,
 )
-from messaging.services.correo_transporte import enviar_correo_simple
+from invitations.services.utilidades_lote import LoteError, TipoDeLote
+from messaging.services.correo_transporte import ESPERA, enviar_correo_simple
 
 logger = logging.getLogger(__name__)
-
-# gunicorn corta la petición a los 60 s (`railway.json`). Un intento puede tardar ~30 s: el `timeout=15` de
-# Mailtrap vale por separado para conectar y para leer. Pasados estos segundos no se empieza ningún intento más.
-SEGUNDOS_PARA_INTENTAR = 25
-SIN_TIEMPO = {"success": False, "error": "No se alcanzó a enviar el aviso: se agotó el tiempo.", "code": "SIN_TIEMPO"}
-ENVIOS_EXITOSOS = (EstadoEnvio.ENVIADO, EstadoEnvio.ENTREGADO, EstadoEnvio.LEIDO)
-
-
-class AvisoError(Exception):
-    """Petición no válida (400)."""
-
-    def __init__(self, data: dict):
-        super().__init__(str(data))
-        self.data = data
 
 
 def _celular(telefono: str) -> str:
@@ -71,23 +61,14 @@ def resumen_aviso(invitado: Invitado) -> dict:
     return resumen
 
 
-def validar_ids(ids) -> list:
-    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
-        raise AvisoError({"invitado_ids": "Envía `invitado_ids` con la lista de participantes."})
-    return ids
-
-
-def _enviar(invitado: Invitado, limite: float, categoria: str, construir_correo) -> dict:
-    """Pasado `limite` (reloj `monotonic`) no lo intenta: `SIN_TIEMPO`."""
-    if monotonic() > limite:
-        return dict(SIN_TIEMPO)
+def _enviar(invitado: Invitado, categoria: str, construir_correo, espera=ESPERA) -> dict:
     bloqueo = bloqueo_de_salida(invitado)
     if bloqueo:
         return bloqueo
     try:
         contenido = construir_correo(resumen_aviso(invitado))
-        resultado = enviar_correo_simple(invitado.correo, contenido["subject"], contenido["text"],
-                                         html=contenido["html"], nombre=invitado.nombre_completo, categoria=categoria)
+        resultado = enviar_correo_simple(invitado.correo, contenido["subject"], contenido["text"], html=contenido["html"],
+                                         nombre=invitado.nombre_completo, categoria=categoria, espera=espera)
     except Exception:  # un aviso nunca tumba la acción del panel
         logger.exception("Falló el aviso %s al invitado %s", categoria, invitado.pk)
         resultado = {"success": False, "error": "No se pudo enviar el aviso."}
@@ -96,49 +77,86 @@ def _enviar(invitado: Invitado, limite: float, categoria: str, construir_correo)
     return resultado
 
 
-def _avisar(invitados, omitidos: dict, categoria: str, construir_correo) -> dict:
-    detalles, sin_contacto = [], 0
-    limite = monotonic() + SEGUNDOS_PARA_INTENTAR
-    for invitado in invitados:
-        if not (invitado.correo or "").strip():
-            sin_contacto += 1
-            continue
-        resultado = _enviar(invitado, limite, categoria, construir_correo)
-        detalles.append({"invitado_id": invitado.id, "nombre": invitado.nombre_completo, "canal": Canal.CORREO,
-                         "resultado": resultado})
+def enterados(invitados: list) -> list:
+    """
+    Los que saben de su invitación: la recibieron (algún `Envio` exitoso o a mano) o respondieron. A los demás no se les
+    avisa que se canceló algo que no conocen (`omitidos_sin_invitacion`).
+    """
+    ids = [i.pk for i in invitados]
+    saben = set(Envio.objects.filter(invitado_id__in=ids, estado__in=ENVIOS_EXITOSOS)
+                .values_list("invitado_id", flat=True))
+    saben |= set(InvitacionManual.objects.filter(invitado_id__in=ids).values_list("invitado_id", flat=True))
+    saben |= set(RespuestaInvitado.objects.filter(invitado_id__in=ids).values_list("invitado_id", flat=True))
+    return [i for i in invitados if i.pk in saben or i.respondido_en]
+
+
+def avisar_cancelacion(invitado: Invitado) -> dict:
+    """Le avisa que su invitación se canceló."""
+    sabe = bool(enterados([invitado]))
+    detalles = []
+    if sabe and invitado.correo:
+        detalles = [TIPO_CANCELACION.detalle(invitado, TIPO_CANCELACION.enviar(invitado))]
     enviados = sum(bool(d["resultado"].get("success")) for d in detalles)
     return {
         "total_procesados": len(detalles),
         "enviados_exitosos": enviados,
         "fallidos": len(detalles) - enviados,
-        "omitidos_sin_contacto": sin_contacto,
-        "omitidos_sin_invitacion": 0,
+        "omitidos_sin_contacto": int(sabe and not invitado.correo),
+        "omitidos_sin_invitacion": int(not sabe),
         "omitidos_cancelados": 0,
-        **omitidos,
         "canal": Canal.CORREO,
         "detalles": detalles,
     }
 
 
-def avisar_cancelacion(invitados: list, omitidos_cancelados: int = 0) -> dict:
-    """
-    Avisa que su invitación se canceló. No a quien nunca la recibió (ningún `Envio` exitoso ni invitación a mano) ni respondió:
-    no se le cancela algo que no conoce (`omitidos_sin_invitacion`). `omitidos_cancelados`: los que quien llama ya dejó fuera.
-    """
-    ids = [i.pk for i in invitados]
-    enterados = set(Envio.objects.filter(invitado_id__in=ids, estado__in=ENVIOS_EXITOSOS)
-                    .values_list("invitado_id", flat=True))
-    enterados |= set(InvitacionManual.objects.filter(invitado_id__in=ids).values_list("invitado_id", flat=True))
-    enterados |= set(RespuestaInvitado.objects.filter(invitado_id__in=ids).values_list("invitado_id", flat=True))
-    destinatarios = [i for i in invitados if i.pk in enterados or i.respondido_en]
-    return _avisar(destinatarios, {"omitidos_sin_invitacion": len(invitados) - len(destinatarios),
-                                   "omitidos_cancelados": omitidos_cancelados},
-                   "invitacion_cancelada", construir_contenido_invitacion_cancelada)
+class AvisarDatos(TipoDeLote):
+    """Les envía sus datos actuales. No a cancelados ni anulados: su enlace no abre (`omitidos_cancelados`)."""
+    tipo = TipoLote.AVISAR_DATOS
+
+    def pedido(self, datos) -> dict:
+        validar_canal(datos.get("canal"))
+        pedido = super().pedido(datos)
+        if not pedido["invitado_ids"]:
+            mensaje = "Envía `invitado_ids` con la lista de participantes."
+            raise LoteError(400, {"error": mensaje, "invitado_ids": mensaje})
+        return pedido
+
+    def seleccionar(self, base, evento_id, parametros) -> tuple:
+        pedidos = base.filter(pk__in=parametros["invitado_ids"])
+        vigentes = pedidos.exclude(Q_CANCELADOS)
+
+        def contar():
+            return {"omitidos_sin_contacto": vigentes.filter(correo="").count(), "omitidos_sin_invitacion": 0,
+                    "omitidos_cancelados": pedidos.filter(Q_CANCELADOS).count()}
+        return vigentes.exclude(correo=""), contar
+
+    def clave_mensaje(self, invitado) -> str:
+        """Si cambia algo de lo que muestra el correo, es otro aviso."""
+        return salted_hmac("lote.avisar_datos", json.dumps(resumen_aviso(invitado), sort_keys=True),
+                           algorithm="sha256").hexdigest()
+
+    def enviar(self, invitado, lote=None, espera=ESPERA) -> dict:
+        return _enviar(invitado, "datos_actualizados", construir_contenido_datos_actualizados, espera)
 
 
-def avisar_datos(evento, ids: list) -> dict:
-    """Envía sus datos actuales a los de ese evento. No a cancelados ni anulados: su enlace no abre (`omitidos_cancelados`)."""
-    invitados = list(Invitado.objects.filter(evento=evento, pk__in=ids).select_related("evento").order_by("id"))
-    vigentes = [i for i in invitados if i.activa and i.estado != EstadoInvitado.CANCELADO]
-    return _avisar(vigentes, {"omitidos_cancelados": len(invitados) - len(vigentes)},
-                   "datos_actualizados", construir_contenido_datos_actualizados)
+class Cancelacion(TipoDeLote):
+    """
+    Al eliminar varios. `parametros` trae congelados los `destinatarios` y los omitidos (`cancelacion_service.eliminar`):
+    ya eliminados, no se podrían calcular.
+    """
+    tipo = TipoLote.CANCELACION
+    con_eliminados = True
+
+    def seleccionar(self, base, evento_id, parametros) -> tuple:
+        destinatarios = base.filter(pk__in=parametros["destinatarios"])
+        return destinatarios.exclude(correo=""), lambda: {
+            "omitidos_sin_contacto": destinatarios.filter(correo="").count(), **parametros["omitidos"]}
+
+    def previos(self, invitados) -> dict:
+        return {}  # cada cancelación es otra: solo cuentan los de su lote
+
+    def enviar(self, invitado, lote=None, espera=ESPERA) -> dict:
+        return _enviar(invitado, "invitacion_cancelada", construir_contenido_invitacion_cancelada, espera)
+
+
+TIPO_DATOS, TIPO_CANCELACION = AvisarDatos(), Cancelacion()

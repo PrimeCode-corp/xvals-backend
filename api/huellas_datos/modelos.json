@@ -2284,6 +2284,42 @@
     "primary_key": false,
     "tipo": "DateTimeField",
     "unique": false
+   },
+   {
+    "columna": "parametros",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "parametros",
+    "null": true,
+    "primary_key": false,
+    "tipo": "JSONField",
+    "unique": false
+   },
+   {
+    "columna": "huella",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "huella",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "clave",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "clave",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
    }
   ],
   "constraints": [],
@@ -2427,6 +2463,140 @@
   "modelo": "MensajeChat",
   "ordering": [
    "creado_en"
+  ],
+  "unique_together": []
+ },
+ "mensaje_lote": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "lote_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "lote_envio",
+    "max_length": null,
+    "nombre": "lote",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "mensajes",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "invitado_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "invitado",
+    "max_length": null,
+    "nombre": "invitado",
+    "null": false,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "mensajes_lote",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "estado",
+    "db_default": null,
+    "db_index": false,
+    "default": "EstadoMensajeLote.ENVIANDO",
+    "max_length": 10,
+    "nombre": "estado",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "clave",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 64,
+    "nombre": "clave",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "error_codigo",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 50,
+    "nombre": "error_codigo",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": true,
+    "auto_now_add": false,
+    "columna": "actualizado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "actualizado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [
+   {
+    "fields": [
+     "lote",
+     "invitado"
+    ],
+    "name": "mensaje_lote_uno_por_invitado",
+    "tipo": "UniqueConstraint"
+   }
+  ],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "MensajeLote",
+  "ordering": [
+   "pk"
   ],
   "unique_together": []
  },

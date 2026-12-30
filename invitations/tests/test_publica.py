@@ -254,7 +254,6 @@ class InvitacionPublicaTests(TestCase):
     def test_panel_protegido(self, *mocks):
         # El Bearer de cliente no alcanza para el panel (403); sin Bearer, 401
         self.assertEqual(self.client.get("/api/invitados/").status_code, 403)
-        self.assertEqual(self.client.get(f"/api/invitados/token/{self.invitado.token}/").status_code, 403)
         self.client.credentials()
         self.assertEqual(self.client.get("/api/invitados/").status_code, 401)
 

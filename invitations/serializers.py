@@ -10,7 +10,6 @@ from api.models import (
     configuracion_panel, separar_nombre_completo,
 )
 from common.services.utilidades import normalizar_telefono_e164
-from invitations.services.confirmacion_service import calcular_edad
 from invitations.services import eventos_service, plazo_service
 from invitations.services.enlaces import enlace_disponible, enlace_invitacion
 
@@ -29,7 +28,8 @@ def _validar_fecha_nacimiento(value):
         return value
     if value > date.today():
         raise serializers.ValidationError("La fecha de nacimiento no puede ser futura.")
-    if calcular_edad(value) > 120:
+    hoy = date.today()
+    if hoy.year - value.year - ((hoy.month, hoy.day) < (value.month, value.day)) > 120:
         raise serializers.ValidationError("La fecha de nacimiento no es válida.")
     return value
 
@@ -95,58 +95,6 @@ class PaseSerializer(serializers.ModelSerializer):
             data['dni'] = None
         return data
 
-
-class AcompananteSerializer(serializers.Serializer):
-    """Datos opcionales de cada acompañante (pases 2..N)."""
-    nombre_completo = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
-    dni = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
-    fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
-
-    def validate_dni(self, value):
-        if not dni_visible(self):
-            return None  # DNI desactivado: se ignora y el pase conserva el que tenía
-        return _validar_dni(value)
-
-    def validate_fecha_nacimiento(self, value):
-        return _validar_fecha_nacimiento(value)
-
-
-class ConfirmacionInvitadoSerializer(serializers.Serializer):
-    """
-    Valida la respuesta enviada desde el formulario de confirmación (/i/<token>).
-    Requiere `context={"invitado": invitado}` para validar el tope de pases.
-    El DNI del titular ya no se pide: lo registra el anfitrión en el panel.
-    """
-    estado = serializers.ChoiceField(choices=[EstadoInvitado.CONFIRMADO, EstadoInvitado.RECHAZADO])
-    pases_confirmados = serializers.IntegerField(required=False, min_value=1, max_value=20)
-    mensaje = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
-    fecha_nacimiento = serializers.DateField(required=False, allow_null=True, default=None)
-    restricciones_alimentarias = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
-    consentimiento = serializers.BooleanField(required=False, default=False)
-    acompanantes = AcompananteSerializer(many=True, required=False, default=list)
-
-    def validate_fecha_nacimiento(self, value):
-        return _validar_fecha_nacimiento(value)
-
-    def validate(self, attrs):
-        if attrs["estado"] != EstadoInvitado.CONFIRMADO:
-            return attrs
-
-        invitado = self.context["invitado"]
-        errores = {}
-        total = invitado.pases_totales  # el del titular + los extra
-        pases = attrs.get("pases_confirmados") or total
-        if pases > total:
-            errores["pases_confirmados"] = f"Solo tienes {total} pase(s) en total (el tuyo y {total - 1} extra)."
-        if not attrs.get("fecha_nacimiento"):
-            errores["fecha_nacimiento"] = "Ingresa tu fecha de nacimiento."
-        if not attrs.get("consentimiento"):
-            errores["consentimiento"] = "Debes aceptar el tratamiento de tus datos personales para confirmar."
-        if errores:
-            raise serializers.ValidationError(errores)
-
-        attrs["pases_confirmados"] = pases
-        return attrs
 
 class FechaHoraEvento(serializers.DateTimeField):
     """
@@ -601,6 +549,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             return {
                 "id": envio.id,
                 "estado": envio.estado,
+                "dudoso": envio.dudoso,
                 "proveedor_id": envio.proveedor_id,
                 "error_codigo": envio.error_codigo,
                 "error_detalle": envio.error_detalle,
@@ -676,6 +625,7 @@ class RespuestaHistorialSerializer(serializers.ModelSerializer):
 
 class EnvioSerializer(serializers.ModelSerializer):
     invitado_nombre = serializers.ReadOnlyField(source='invitado.nombre_completo')
+    dudoso = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Envio
@@ -686,6 +636,7 @@ class EnvioSerializer(serializers.ModelSerializer):
             'canal',
             'destino',
             'estado',
+            'dudoso',
             'proveedor_id',
             'error_codigo',
             'error_detalle',

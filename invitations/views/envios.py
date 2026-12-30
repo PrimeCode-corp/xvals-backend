@@ -1,21 +1,22 @@
-"""Vistas de envíos a los participantes: invitación por correo (individual y masiva) y a mano, pedir datos faltantes, historial de envíos y chat directo por WhatsApp."""
+"""Vistas de envíos a los participantes: invitación por correo (individual y masiva) y a mano, pedir y avisar datos, historial de envíos y chat directo por WhatsApp."""
 from django.conf import settings
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
 from api.models import (
-    EstadoInvitado, EstadoEnvio, MensajeChat, RemitenteMensaje,
+    EstadoInvitado, EstadoEnvio, MensajeChat, RemitenteMensaje, TipoLote,
 )
 from invitations.serializers import EnvioSerializer, InvitadoSerializer, MensajeChatSerializer
-from invitations.services import invitacion_manual_service, pedir_datos_service, respuestas_service
-from invitations.services.envio_masivo_service import EnvioMasivoError, invitados_para_envio_masivo
+from invitations.services import eventos_service, invitacion_manual_service, lotes_service, respuestas_service
 from invitations.services.invitacion_manual_service import NoInvitableError
 from invitations.services.mailtrap_service import enviar_invitacion_correo
 from invitations.services.salida import CanalNoDisponible
+from invitations.services.utilidades_lote import LoteError
 from invitations.services.waba_service import enviar_mensaje_texto_directo
 from invitations.views.base import VistaDeEvento
-from security.permissions import Area
+from security.permissions import SIN_PERMISO, Area, Nivel, nivel
 
 
 def _bloqueo_de_envio(invitado):
@@ -77,54 +78,58 @@ class EnviarInvitacionCorreoView(VistaDeEvento):
         return Response(resultado, status=http_status)
 
 
-class EnviarMasivoCorreoView(VistaDeEvento):
-    """
-    Envía invitaciones por correo en lote (solo invitados con correo). Destinatarios: `invitado_ids`,
-    o los filtros `destinatarios` (todos|pendientes) y `omitir_enviados` (ver envio_masivo_service).
-    """
+class VistaDeLote(VistaDeEvento):
+    """Envíos a varios, por tandas (`lotes_service`). Todas responden la tanda enviada."""
     area = Area.ENVIOS
+    tipo = None
+
     def post(self, request):
-        try:
-            invitados, filtros = invitados_para_envio_masivo(self.evento, request.data)
-        except EnvioMasivoError as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+        return Response(lotes_service.iniciar(self.evento, self.tipo, request.data))
 
-        resultados = []
-        enviados_count = 0
-        for inv in invitados:
-            res = enviar_invitacion_correo(invitado=inv)
-            if res.get("success"):
-                enviados_count += 1
-            resultados.append({
-                "invitado_id": inv.id,
-                "nombre": inv.nombre_completo,
-                "correo": inv.correo,
-                "resultado": res,
-            })
-
-        return Response({
-            "total_procesados": len(resultados),
-            "enviados_exitosos": enviados_count,
-            "fallidos": len(resultados) - enviados_count,
-            "omitidos_sin_dato": filtros["omitidos_sin_dato"],  # sin correo: no se intentó
-            "omitidos_datos_incompletos": filtros["omitidos_datos_incompletos"],  # invitación bloqueada
-            "omitidos_cancelados": filtros["omitidos_cancelados"],
-            "filtros": filtros,
-            "detalles": resultados,
-        }, status=status.HTTP_200_OK)
+    def handle_exception(self, exc):
+        if isinstance(exc, LoteError):
+            return Response(exc.data, status=exc.status)
+        if isinstance(exc, CanalNoDisponible):
+            return Response(exc.data, status=status.HTTP_400_BAD_REQUEST)
+        return super().handle_exception(exc)
 
 
-class PedirDatosFaltantesView(VistaDeEvento):
+class EnviarMasivoCorreoView(VistaDeLote):
     """
-    `POST /api/invitados/pedir-datos/` {invitado_ids?}: envía por correo a los participantes con datos faltantes
-    el enlace para completarlos (ver `pedir_datos_service`).
+    `POST /api/invitados/enviar-masivo-correo/` {invitado_ids? | destinatarios?, omitir_enviados?, clave?}: la invitación
+    por correo (`envio_masivo_service`).
     """
-    area = Area.ENVIOS
-    def post(self, request):
-        try:
-            return Response(pedir_datos_service.pedir_datos_faltantes(self.evento, request.data))
-        except CanalNoDisponible as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
+    tipo = TipoLote.INVITACION
+
+
+class PedirDatosFaltantesView(VistaDeLote):
+    """
+    `POST /api/invitados/pedir-datos/` {invitado_ids?, omitir_enviados?, clave?}: envía por correo a los participantes con
+    datos faltantes el enlace para completarlos (`pedir_datos_service`).
+    """
+    tipo = TipoLote.PEDIR_DATOS
+
+
+class AvisarDatosView(VistaDeLote):
+    """`POST /api/invitados/avisar-datos/` {invitado_ids, omitir_enviados?, clave?}: sus datos actuales (`avisos_service`)."""
+    tipo = TipoLote.AVISAR_DATOS
+
+
+class LoteListView(VistaDeLote):
+    """`GET /api/envios/lotes/`: los envíos por tandas del evento que quedaron a medias. 403 a quien no puede enviar."""
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        if nivel(self.rol, self.area) < Nivel.ESCRIBIR:
+            raise eventos_service.EventoError(status.HTTP_403_FORBIDDEN, SIN_PERMISO)
+        return Response(lotes_service.abiertos(self.evento))
+
+
+class ContinuarLoteView(VistaDeLote):
+    """`POST /api/envios/lotes/<id>/continuar/`: la siguiente tanda. Si ya terminó, 200 sin enviar nada."""
+
+    def post(self, request, pk):
+        return Response(lotes_service.enviar_tanda(get_object_or_404(self.lotes(), pk=pk)))
 
 
 class EnvioListView(VistaDeEvento):

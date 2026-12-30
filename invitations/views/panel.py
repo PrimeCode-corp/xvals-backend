@@ -19,17 +19,17 @@ from api.models import (
 )
 from common.red import _ip_cliente
 from invitations.serializers import (
-    InvitadoSerializer, ConfirmacionInvitadoSerializer, PaseSerializer, ConfiguracionPanelSerializer,
+    InvitadoSerializer, ConfiguracionPanelSerializer,
     RespuestaHistorialSerializer, InscripcionPanelSerializer,
 )
 from invitations.services.enlaces import enlace_de_ejemplo
 from invitations.services import (
-    avisos_service, cancelacion_service, eventos_service, exportacion_service, importacion_service,
+    cancelacion_service, eventos_service, exportacion_service, importacion_service,
     inscripcion_service, plazo_service, respuestas_service,
 )
-from invitations.services.confirmacion_service import registrar_respuesta_invitado
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
 from invitations.services.salida import CanalNoDisponible, validar_canal
+from invitations.services.utilidades_lote import LoteError
 from invitations.views.base import VistaDeEvento, actor_de, es_verdadero
 from messaging.services.correo_transporte import estado_configuracion_mailtrap
 from security.permissions import EQUIPO, Area
@@ -440,22 +440,10 @@ class InscribirInvitadoView(VistaDeEvento):
         return Response({"invitado": InvitadoSerializer(invitado).data, "confirmacion": confirmacion})
 
 
-class AvisarDatosView(VistaDeEvento):
-    """`POST /api/invitados/avisar-datos/ {invitado_ids}`: les envía sus datos actuales (`avisos_service`)."""
-    area = Area.ENVIOS
-    def post(self, request):
-        try:
-            ids = avisos_service.validar_ids(request.data.get('invitado_ids'))
-            validar_canal(request.data.get('canal'))
-        except (avisos_service.AvisoError, CanalNoDisponible) as e:
-            return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-        return Response(avisos_service.avisar_datos(self.evento, ids))
-
-
 class EliminarInvitadosView(VistaDeEvento):
     """
-    `POST /api/invitados/eliminar/ {"ids": [..], avisar?}`: borrado lógico de varios participantes. Con
-    `avisar` se les avisa que su invitación se canceló (`aviso`; null sin él).
+    `POST /api/invitados/eliminar/ {"ids": [..], avisar?, clave?}`: borrado lógico de varios participantes. Con
+    `avisar` se les avisa que su invitación se canceló (`aviso`; null sin él): es la primera tanda (`lotes_service`).
     """
     area = Area.INVITADOS
 
@@ -468,77 +456,24 @@ class EliminarInvitadosView(VistaDeEvento):
             validar_canal(request.data.get('canal'))
         except CanalNoDisponible as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
-        eliminados, aviso = cancelacion_service.eliminar(self.evento, ids, self.avisar())
+        try:
+            eliminados, aviso = cancelacion_service.eliminar(self.evento, ids, self.avisar(), request.data.get('clave'))
+        except LoteError as e:
+            return Response(e.data, status=e.status)
         return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s).",
                          "aviso": aviso})
 
 
 class InvitadoByTokenView(VistaDeEvento):
-    """
-    Vista previa / respuesta de un invitado por token **desde el panel** (requiere sesión
-    cuando PANEL_REQUIERE_AUTH está activo). Ya no es pública: devuelve datos sensibles y
-    salta la verificación OTP. La invitación pública usa `/api/invitacion/<token>/`.
-    """
+    """`/api/invitados/token/<token>/`, la respuesta del invitado desde el panel: retirada (pedido del dueño). 410."""
     area = Area.INVITADOS
+
     def get(self, request, token):
-        invitado = self.invitado(token=token)
-        evento = invitado.evento
-        config = configuracion_panel(evento.pk)
-        solicitar_dni = config.activo("dni")
-        return Response({
-            "id": invitado.id,
-            "nombre_completo": config.nombre_visible(invitado),
-            "telefono": invitado.telefono,
-            # Campos activos en el panel (el formulario oculta los demás)
-            "configuracion": ConfiguracionPanelSerializer(config).data,
-            "pases_asignados": invitado.pases_asignados,  # pases extra
-            "pases_totales": invitado.pases_totales,
-            "pases_confirmados": invitado.pases_confirmados,
-            "estado": invitado.estado,
-            "token": invitado.token,
-            "respondido_en": invitado.respondido_en,
-            "mensaje_para_quinceanera": invitado.mensaje_para_quinceanera if config.respuesta_activo("mensaje") else None,
-            "solicitar_dni": solicitar_dni,  # el formulario oculta el DNI (titular y acompañantes) si es False
-            "dni": invitado.dni if solicitar_dni else None,
-            "fecha_nacimiento": invitado.fecha_nacimiento,
-            "edad": invitado.edad,
-            "restricciones_alimentarias": (invitado.restricciones_alimentarias
-                                           if config.respuesta_activo("alergias") else None),
-            "consentimiento": bool(invitado.tutor_o_none and invitado.tutor_o_none.consentimiento),
-            "acompanantes": PaseSerializer(invitado.pases.filter(es_titular=False), many=True,
-                                           context={"config": config}).data,
-            "evento": {
-                "nombre_quinceanera": evento.nombre_quinceanera,
-                "fecha": evento.fecha,
-                "hora": str(evento.hora) if evento.hora else None,
-                "lugar_nombre": evento.lugar_nombre,
-                "lugar_direccion": evento.lugar_direccion,
-                "lugar_maps_url": evento.lugar_maps_url,
-                "codigo_vestimenta": evento.codigo_vestimenta,
-            }
-        })
+        self.invitado(token=token)  # 404 si no es suyo, como en las demás
+        return Response({"motivo": "ruta_retirada", "error": "Esta página ya no existe: abre al invitado desde la lista."},
+                        status=status.HTTP_410_GONE)
 
-    def post(self, request, token):
-        invitado = self.invitado(token=token)
-        serializer = ConfirmacionInvitadoSerializer(data=request.data, context={"invitado": invitado})
-        if not serializer.is_valid():
-            return Response({
-                "error": "Revisa los datos del formulario.",
-                "errores": serializer.errors,
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            invitado = registrar_respuesta_invitado(invitado, serializer.validated_data)
-        except respuestas_service.RespuestasError as e:
-            return Response(e.data, status=e.status)
-
-        return Response({
-            "success": True,
-            "message": f"¡Gracias! Tu respuesta ha sido registrada como {invitado.estado.upper()}.",
-            "estado": invitado.estado,
-            "pases_confirmados": invitado.pases_confirmados,
-            "respondido_en": invitado.respondido_en
-        })
+    post = get
 
 
 class ChatAssistantView(VistaDeEvento):

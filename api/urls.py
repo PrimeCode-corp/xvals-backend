@@ -28,7 +28,6 @@ from messaging.views import (
 )
 from invitations.views.panel import (
     api_status,
-    AvisarDatosView,
     CancelarInvitadoView,
     ChatAssistantView,
     ConfiguracionPanelView,
@@ -48,17 +47,22 @@ from invitations.views.panel import (
     RevertirRespuestaView,
 )
 from invitations.views.envios import (
+    AvisarDatosView,
+    ContinuarLoteView,
     EnviarInvitacionCorreoView,
     EnvioWhatsappRetiradoView,
     InvitacionManualView,
     EnviarMasivoCorreoView,
     EnvioListView,
     InvitadoMensajesView,
+    LoteListView,
     PedirDatosFaltantesView,
     SimularRespuestaInvitadoView,
 )
 from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
-from invitations.views.eventos import EventoDetailView, EventoListCreateView, EventosEliminadosView, RestaurarEventoView
+from invitations.views.eventos import (
+    DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView, RestaurarEventoView,
+)
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
     InvitacionDatosView,
@@ -124,6 +128,7 @@ urlpatterns = [
     path('eventos/', EventoListCreateView.as_view(), name='eventos-list-create'),
     path('eventos/<int:pk>/', EventoDetailView.as_view(), name='evento-detail'),
     path('eventos/eliminados/', EventosEliminadosView.as_view(), name='eventos-eliminados'),
+    path('eventos/<int:pk>/desvincular/', DesvincularEventoView.as_view(), name='evento-desvincular'),
     path('eventos/<int:pk>/restaurar/', RestaurarEventoView.as_view(), name='evento-restaurar'),
 
     # Opciones del registro de participantes (p. ej. pedir o no el DNI)
@@ -149,7 +154,7 @@ urlpatterns = [
          name='invitado-respuesta-restaurar'),
     path('invitados/<int:pk>/limpiar-respuesta/', LimpiarRespuestaView.as_view(), name='invitado-limpiar-respuesta'),
     path('invitados/<int:pk>/revertir-respuesta/', RevertirRespuestaView.as_view(), name='invitado-revertir-respuesta'),
-    # Vista previa por token: solo panel (salta el OTP; la invitación pública usa /invitacion/)
+    # Retirada: 410
     path('invitados/token/<str:token>/', InvitadoByTokenView.as_view(), name='invitado-by-token'),
     path('invitados/<int:pk>/invitacion-manual/', InvitacionManualView.as_view(), name='invitado-invitacion-manual'),
     # Retiradas: 410 `canal_retirado`
@@ -179,6 +184,8 @@ urlpatterns = [
 
     # Historial de Envíos
     path('envios/', EnvioListView.as_view(), name='envios-list'),
+    path('envios/lotes/', LoteListView.as_view(), name='lotes-list'),
+    path('envios/lotes/<int:pk>/continuar/', ContinuarLoteView.as_view(), name='lote-continuar'),
 
     # Webhook Oficial de Meta
     path('webhook/whatsapp/', MetaWebhookView.as_view(), name='meta-webhook-whatsapp'),

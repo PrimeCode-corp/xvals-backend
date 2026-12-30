@@ -192,6 +192,18 @@
   "type": "index"
  },
  {
+  "name": "mensaje_lote_invitado_id_40bd969e",
+  "sql": "CREATE INDEX \"mensaje_lote_invitado_id_40bd969e\" ON \"mensaje_lote\" (\"invitado_id\")",
+  "tabla": "mensaje_lote",
+  "type": "index"
+ },
+ {
+  "name": "mensaje_lote_lote_id_f00fba69",
+  "sql": "CREATE INDEX \"mensaje_lote_lote_id_f00fba69\" ON \"mensaje_lote\" (\"lote_id\")",
+  "tabla": "mensaje_lote",
+  "type": "index"
+ },
+ {
   "name": "mesa_evento_id_ad0568b8",
   "sql": "CREATE INDEX \"mesa_evento_id_ad0568b8\" ON \"mesa\" (\"evento_id\")",
   "tabla": "mesa",
@@ -367,7 +379,7 @@
  },
  {
   "name": "lote_envio",
-  "sql": "CREATE TABLE \"lote_envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"tipo\" varchar(14) NOT NULL, \"canal\" varchar(10) NOT NULL, \"plantilla\" varchar(100) NOT NULL, \"descripcion\" varchar(255) NOT NULL, \"estado\" varchar(12) NOT NULL, \"creado_en\" datetime NOT NULL, \"iniciado_en\" datetime NULL, \"terminado_en\" datetime NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "sql": "CREATE TABLE \"lote_envio\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"tipo\" varchar(14) NOT NULL, \"canal\" varchar(10) NOT NULL, \"plantilla\" varchar(100) NOT NULL, \"descripcion\" varchar(255) NOT NULL, \"estado\" varchar(12) NOT NULL, \"creado_en\" datetime NOT NULL, \"iniciado_en\" datetime NULL, \"terminado_en\" datetime NULL, \"evento_id\" bigint NULL REFERENCES \"evento\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"clave\" varchar(64) NULL, \"huella\" varchar(64) NULL, \"parametros\" text NULL CHECK ((JSON_VALID(\"parametros\") OR \"parametros\" IS NULL)))",
   "tabla": "lote_envio",
   "type": "table"
  },
@@ -375,6 +387,12 @@
   "name": "mensaje_chat",
   "sql": "CREATE TABLE \"mensaje_chat\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"remitente\" varchar(12) NOT NULL, \"texto\" text NOT NULL, \"tipo\" varchar(20) NOT NULL, \"proveedor_id\" varchar(128) NULL, \"estado\" varchar(10) NOT NULL, \"error_detalle\" text NOT NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
   "tabla": "mensaje_chat",
+  "type": "table"
+ },
+ {
+  "name": "mensaje_lote",
+  "sql": "CREATE TABLE \"mensaje_lote\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"estado\" varchar(10) NOT NULL, \"clave\" varchar(64) NOT NULL, \"error_codigo\" varchar(50) NOT NULL, \"creado_en\" datetime NOT NULL, \"actualizado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"lote_id\" bigint NOT NULL REFERENCES \"lote_envio\" (\"id\") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT \"mensaje_lote_uno_por_invitado\" UNIQUE (\"lote_id\", \"invitado_id\"))",
+  "tabla": "mensaje_lote",
   "type": "table"
  },
  {

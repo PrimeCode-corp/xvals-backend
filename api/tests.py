@@ -107,7 +107,7 @@ class RolesPermisosTests(TestCase):
         _usuario_con_rol("lucia", "cliente")
         c, _ = _cliente_http("lucia")
         for url in ("/api/invitados/", f"/api/invitados/{self.inv.pk}/", f"/api/invitados/{self.inv.pk}/respuestas/",
-                    "/api/envios/", "/api/configuracion/", "/api/status/", f"/api/invitados/token/{self.inv.token}/",
+                    "/api/envios/", "/api/configuracion/", "/api/status/",
                     "/api/cuenta/", "/api/cuenta/sesiones/", "/api/salud/"):
             self.assertEqual(c.get(url).status_code, 200, url)
         # Los datos son los mismos que ve un administrador
@@ -126,6 +126,9 @@ class RolesPermisosTests(TestCase):
             ("post", f"/api/invitados/{self.inv.pk}/invitacion-manual/", {}),
             ("post", "/api/invitados/enviar-masivo-correo/", {}),
             ("post", "/api/invitados/pedir-datos/", {}),
+            ("get", "/api/envios/lotes/", None),
+            ("post", "/api/envios/lotes/1/continuar/", {}),
+            ("post", f"/api/eventos/{self.inv.evento_id}/desvincular/", {"conserva": "planner"}),
             ("post", f"/api/invitados/{self.inv.pk}/limpiar-respuesta/", {}),
             ("get", f"/api/invitados/{self.inv.pk}/mensajes/", None),
             ("post", f"/api/invitados/{self.inv.pk}/mensajes/", {"texto": "hola"}),
