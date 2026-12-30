@@ -92,7 +92,7 @@ class CupoTests(TestCase):
         return eventos_service.crear(self.planner, {"nombre_quinceanera": "Ana", **datos})
 
     def actualizar(self, evento, **datos):
-        return eventos_service.actualizar("planner", evento, datos)
+        return eventos_service.actualizar(self.planner, evento, datos)
 
     def assert_limite(self, accion):
         with self.assertRaises(EventoError) as e:
@@ -120,7 +120,7 @@ class CupoTests(TestCase):
 class EventosApiTests(TestCase):
     CLAVES = {"id", "nombre_quinceanera", "fecha", "hora", "zona_horaria", "lugar_nombre", "lugar_direccion",
               "lugar_maps_url", "codigo_vestimenta", "estado", "planner", "anfitrion", "total_invitados",
-              "invitacion_expira_en", "invitacion_expirada", "permisos", "uuid_publico",
+              "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico",
               "formato_enlace", "enlace_disponible", "creado_en", "actualizado_en"}
 
     def setUp(self):
@@ -237,6 +237,7 @@ class SeparacionDeEventosTests(TestCase):
         ("get", "/api/invitados/"), ("post", "/api/invitados/"), ("get", "/api/invitados/exportar/"),
         ("get", "/api/invitados/exportar/columnas/"), ("post", "/api/invitados/importar/"),
         ("post", "/api/invitados/eliminar/"), ("post", "/api/invitados/pedir-datos/"),
+        ("get", "/api/invitados/eliminados/"), ("post", "/api/invitados/restaurar/"),
         ("post", "/api/invitados/avisar-datos/"), ("post", "/api/invitados/enviar-masivo-waba/"),
         ("post", "/api/invitados/enviar-masivo-correo/"), ("get", "/api/mesas/"), ("post", "/api/mesas/"),
         ("post", "/api/mesas/asignar/"),

@@ -24,8 +24,8 @@ from invitations.serializers import (
 )
 from invitations.services.enlaces import enlace_de_ejemplo
 from invitations.services import (
-    acompanantes_service, cancelacion_service, eventos_service, exportacion_service, importacion_service,
-    inscripcion_service, plazo_service, respuestas_service,
+    acompanantes_service, cancelacion_service, eliminados_service, eventos_service, exportacion_service,
+    importacion_service, inscripcion_service, plazo_service, respuestas_service,
 )
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
 from invitations.services.salida import CanalNoDisponible, validar_canal
@@ -298,29 +298,18 @@ class InvitadoDetailView(VistaDeEvento):
         return Response(InvitadoSerializer(invitado).data)
 
     def patch(self, request, pk):
-        invitado = self.invitado(pk=pk)
-        serializer = InvitadoSerializer(invitado, data=request.data, partial=True)
-        if serializer.is_valid():
-            # Solo llega aquí una edad distinta de la guardada: se corrige en su respuesta vigente
-            edad = serializer.validated_data.pop('edad', None)
-            try:  # "marcar como confirmado" exige la inscripción; el panel envía `estado` en cada edición
-                respuestas_service.exigir_inscripcion(invitado, serializer.validated_data.get('estado'))
-                if edad is None:
-                    serializer.save()
-                    return Response(serializer.data)
-                # 409 `edad_no_editable` | 400 `{edad}`: no se guarda nada de esta edición
-                es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
-                invitado = inscripcion_service.editar_con_edad(
-                    serializer, edad, usuario=request.user if es_usuario else None, ip=_ip_cliente(request))
-            except respuestas_service.RespuestasError as e:
-                return Response(e.data, status=e.status)
-            return Response(InvitadoSerializer(invitado).data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        es_usuario = isinstance(request.auth, dict) and request.auth.get("type") == "access"
+        try:
+            invitado = inscripcion_service.editar(self.invitados(), pk, request.data,
+                                                  usuario=request.user if es_usuario else None, ip=_ip_cliente(request))
+        except respuestas_service.RespuestasError as e:
+            return Response(e.data, status=e.status)
+        return Response(InvitadoSerializer(invitado).data)
 
     def delete(self, request, pk):
         # Borrado lógico (`registro_activo=False`): deja de listarse, pero se conserva su historial
         invitado = self.invitado(pk=pk)
-        invitado.eliminar()
+        invitado.eliminar(**cancelacion_service.autor(actor_de(request)))
         return Response({"message": "Participante eliminado exitosamente."}, status=status.HTTP_204_NO_CONTENT)
 
 
@@ -475,11 +464,37 @@ class EliminarInvitadosView(VistaDeEvento):
         except CanalNoDisponible as e:
             return Response(e.data, status=status.HTTP_400_BAD_REQUEST)
         try:
-            eliminados, aviso = cancelacion_service.eliminar(self.evento, ids, self.avisar(), request.data.get('clave'))
+            eliminados, aviso = cancelacion_service.eliminar(self.evento, ids, self.avisar(), request.data.get('clave'),
+                                                             actor_de(request))
         except LoteError as e:
             return Response(e.data, status=e.status)
         return Response({"eliminados": eliminados, "message": f"{eliminados} participante(s) eliminado(s).",
                          "aviso": aviso})
+
+
+class VistaDeEliminados(VistaDeEvento):
+    """Solo superadmin y administrador, nunca una aplicación (`eliminados_service`)."""
+    area = None  # sin área no entran los demás roles
+    solo_usuarios = True
+
+
+class InvitadosEliminadosView(VistaDeEliminados):
+    """`GET /api/invitados/eliminados/` → `{total, invitados}`, del eliminado más reciente al más antiguo."""
+
+    def get(self, request):
+        return Response(eliminados_service.listar(self.evento))
+
+
+class RestaurarInvitadosView(VistaDeEliminados):
+    """
+    `POST /api/invitados/restaurar/ {ids, confirmar_duplicado?}` → 200 `{restaurados, no_restaurados}`, aunque alguno no
+    entre (`motivo` en cada uno). 400 `errores.ids`.
+    """
+
+    def post(self, request):
+        ids = eliminados_service.validar_ids(request.data.get('ids'))
+        return Response(eliminados_service.restaurar(actor_de(request), self.evento, ids,
+                                                     es_verdadero(request.data.get('confirmar_duplicado'))))
 
 
 class InvitadoByTokenView(VistaDeEvento):

@@ -1,5 +1,6 @@
 """Vistas de envíos a los participantes: invitación por correo (individual y masiva) y a mano, pedir y avisar datos, historial de envíos y chat directo por WhatsApp."""
 from django.conf import settings
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import APIException
@@ -182,8 +183,10 @@ class SimularRespuestaInvitadoView(VistaDeChat):
     """
     Permite simular la recepción de un mensaje de WhatsApp enviado por el invitado para probar la conversación.
     """
+    @transaction.atomic
     def post(self, request, pk):
-        invitado = self.invitado(pk=pk)
+        # Bloqueado antes de leerlo: si alguien lo elimina a la vez, no vuelve a la lista
+        invitado = get_object_or_404(self.invitados().select_for_update(), pk=pk)
         texto = request.data.get('texto', '').strip()
         if not texto:
             texto = "¡Hola! Muchas gracias por la invitación, con gusto asistiré."
@@ -204,6 +207,6 @@ class SimularRespuestaInvitadoView(VistaDeChat):
             invitado.estado = EstadoInvitado.CONFIRMADO
             if invitado.pases_confirmados == 0:
                 invitado.pases_confirmados = invitado.pases_totales
-            invitado.save()
+            invitado.save(update_fields=["estado", "pases_confirmados", "actualizado_en"])
 
         return Response(MensajeChatSerializer(msg).data, status=status.HTTP_201_CREATED)

@@ -12,18 +12,20 @@ Los datos llegan ya validados por `InscripcionPanelSerializer` (las reglas del "
 inscriben aquí). Como toda acción del panel sobre la respuesta vigente, invalida los OTP y permisos pendientes.
 "Marcar como confirmado" a mano exige esta inscripción: `respuestas_service.exigir_inscripcion`.
 
-- `corregir_edad` / `editar_con_edad` (`PATCH /api/invitados/<id>/ {edad}`): el anfitrión corrige la edad de quien ya
-  está confirmado con su inscripción, sobre su respuesta vigente (no agrega una entrada al historial).
+- `editar` (`PATCH /api/invitados/<id>/`): la edición del panel. Con `edad`, `corregir_edad` corrige la de quien ya está
+  confirmado con su inscripción, sobre su respuesta vigente (no agrega una entrada al historial).
 """
 import logging
 
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from api.models import (
     EDAD_CONSENTIMIENTO_PROPIO, CodigoVerificacion, EstadoInvitado, Invitado, Pase, VerificadoPor,
     configuracion_panel,
 )
+from invitations.serializers import InvitadoSerializer
 from invitations.services import invitacion_service, respuestas_service
 from invitations.services.respuestas_service import (
     MENSAJE_CANCELADO, MENSAJE_YA_INSCRITO, RespuestasError, _bloquear,
@@ -91,7 +93,7 @@ def corregir_edad(invitado: Invitado, edad: int, usuario=None, ip=None) -> Invit
     vigente (así la conservan "Revertir", "Restaurar" y el "sí" sin formulario) y la de lo que se deriva de ella
     (`Invitado.edad` y el pase 1). No crea una fila, no cambia `respondido_en` ni el consentimiento, no anula
     códigos ni permisos y no envía nada. Quién la corrigió queda solo en el log.
-    Dentro de una transacción (`editar_con_edad`). Devuelve el invitado bloqueado.
+    Dentro de una transacción (`editar`). Devuelve el invitado bloqueado.
     409 `edad_no_editable`: no está confirmado con un "sí" con edad vigente (`respuestas_service.puede_editar_edad`).
     400 `{edad}`: menos de 14 años cuando la confirmación no la autorizó un tutor (no hay a quién atribuírsela).
     """
@@ -113,14 +115,22 @@ def corregir_edad(invitado: Invitado, edad: int, usuario=None, ip=None) -> Invit
     return invitado
 
 
-def editar_con_edad(serializer, edad: int, usuario=None, ip=None) -> Invitado:
+@transaction.atomic
+def editar(invitados, pk: int, datos, usuario=None, ip=None) -> Invitado:
     """
-    Edición del panel (`PATCH /api/invitados/<id>/`) que trae una edad nueva: la corrige (`corregir_edad`) y guarda
-    el resto de lo validado por `serializer` sobre la misma fila bloqueada, todo o nada. La corrección se decide con
-    el estado que el invitado tiene guardado, antes de aplicar lo demás (un `estado` que llegue en la misma edición
-    es el cambio manual de siempre y queda encima).
+    Edición del panel (`PATCH /api/invitados/<id>/`), todo o nada. `invitados`: los que puede tocar quien llama; fuera
+    de ellos, 404. Se bloquea la fila antes de leerla porque guardar la reescribe entera: con una copia anterior,
+    devolvería a la lista (y a su mesa) a quien otro acaba de eliminar.
+    400 con los errores por campo; 409 `sin_inscripcion`: "marcar como confirmado" la exige (el panel envía `estado`
+    en cada edición). Una edad distinta de la guardada se corrige (`corregir_edad`) con el estado que el invitado tiene
+    guardado, antes de aplicar lo demás (un `estado` en la misma edición es el cambio manual de siempre y queda encima).
     """
-    with transaction.atomic():
+    serializer = InvitadoSerializer(get_object_or_404(invitados.select_for_update(), pk=pk), data=datos, partial=True)
+    if not serializer.is_valid():
+        raise RespuestasError(400, serializer.errors)
+    edad = serializer.validated_data.pop("edad", None)
+    respuestas_service.exigir_inscripcion(serializer.instance, serializer.validated_data.get("estado"))
+    if edad is not None:
         serializer.instance = corregir_edad(serializer.instance, edad, usuario=usuario, ip=ip)
-        serializer.save()
-    return Invitado.objects.get(pk=serializer.instance.pk)  # sin el `tutor` en caché
+    serializer.save()
+    return Invitado.objects.get(pk=pk)  # sin el `tutor` en caché

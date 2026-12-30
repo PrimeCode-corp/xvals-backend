@@ -296,7 +296,7 @@ def crear(actor, datos: dict) -> dict:
         perfil.creado_por = actor
         perfil.save(update_fields=["creado_por"])
         if evento:
-            eventos_service.dar_anfitrion(evento, user)
+            eventos_service.dar_anfitrion(evento, user, actor)
     invitacion = _enviar_invitacion(user, actor)
     return {**datos_usuario(user, actor, rol_actor), "invitacion": invitacion}
 

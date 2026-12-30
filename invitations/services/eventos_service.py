@@ -22,13 +22,15 @@ import secrets
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from django.utils.text import slugify
 
 from api.models import (
-    ConfiguracionPanel, EstadoInvitado, Evento, FormatoEnlace, Rol, rol_usuario,
+    ConfiguracionPanel, EstadoInvitado, EstadoSolicitud, Evento, FormatoEnlace, Rol, SolicitudDesvinculacion,
+    rol_usuario,
 )
+from invitations.services import desvinculacion_avisos
 from security.permissions import (
     APLICACION, ASIGNABLES, DUENOS_EDITABLES, EQUIPO, SIN_PERMISO, Area, Nivel, nivel, puede_escribir,
 )
@@ -81,19 +83,62 @@ def exigir_escritura(rol: str, area, evento) -> None:
     raise EventoError(403, SIN_PERMISO)
 
 
+def solicitud_vigente(evento):
+    """La última `SolicitudDesvinculacion` entre sus dueños actuales, o None. Sin consulta si viene de `_con_solicitudes`."""
+    if None in (evento.planner_id, evento.anfitrion_id):
+        return None
+    filas = getattr(evento, "solicitudes_recientes", None)
+    if filas is None:
+        filas = evento.solicitudes_desvinculacion.order_by("-pk")
+    ultima = next((s for s in filas if (s.planner_id, s.anfitrion_id) == (evento.planner_id, evento.anfitrion_id)), None)
+    return None if ultima is None or ultima.estado == EstadoSolicitud.ATENDIDA else ultima
+
+
+def solicitud_viva(solicitud) -> bool:
+    """
+    Si la solicitud del anfitrión sigue abierta o aún puede reportarla: entonces, al separarse, el quinceaños es para él
+    (pedido del dueño). Deja de estarlo cuando el equipo rechaza el reporte. `solicitud`: la de `solicitud_vigente`.
+    """
+    return solicitud is not None and (solicitud.estado != EstadoSolicitud.RECHAZADA or solicitud.reportada_en is None)
+
+
+def _para_el_anfitrion() -> EventoError:
+    return EventoError(409, {"error": "El anfitrión pidió desvincularse: el quinceaños se queda con él.",
+                             "motivo": "solicitud_del_anfitrion"})
+
+
+def _impide_eliminar(rol: str, solicitud) -> bool:
+    """Eliminarlo dejaría al anfitrión sin el quinceaños que pidió (pedido del dueño). El equipo sí puede: lo restaura."""
+    return rol == Rol.PLANNER and solicitud_viva(solicitud)
+
+
+def permisos_desvinculacion(rol: str, evento, solicitud) -> dict:
+    """Qué puede hacer quien llama con la solicitud (`desvinculacion_service`). La rechaza el planner; reportada, el equipo."""
+    duenos, estado = DUENOS_EDITABLES.get(rol, ()), solicitud and solicitud.estado
+    pide = "solicitar_desvinculacion" in duenos and None not in (evento.planner_id, evento.anfitrion_id)
+    return {
+        "solicitar_desvinculacion": pide and estado in (None, EstadoSolicitud.RECHAZADA),
+        "reportar_desvinculacion": pide and solicitud is not None and solicitud.reportada_en is None,
+        "rechazar_desvinculacion": (estado == EstadoSolicitud.PENDIENTE and rol == Rol.PLANNER) or (
+            estado == EstadoSolicitud.REPORTADA and rol in EQUIPO),
+    }
+
+
 def permisos(rol: str, evento) -> dict:
     """Lo que quien llama puede hacer en ese evento (que ya ve), para que el panel no repita las reglas."""
     def escribe(area):
         return puede_escribir(rol, area, evento)
 
-    duenos = DUENOS_EDITABLES.get(rol, ())
+    duenos, solicitud = DUENOS_EDITABLES.get(rol, ()), solicitud_vigente(evento)
+    desvincula = "desvincular" in duenos and None not in (evento.planner_id, evento.anfitrion_id)
     return {
         "editar": escribe(Area.EVENTOS),
-        "eliminar": escribe(Area.EVENTOS),
+        "eliminar": escribe(Area.EVENTOS) and not _impide_eliminar(rol, solicitud),
         "configurar": escribe(Area.CONFIGURACION),
         "gestionar_invitados": escribe(Area.INVITADOS),
         "gestionar_mesas": escribe(Area.MESAS),
         "registrar_asistencia": escribe(Area.ASISTENCIA),
+        "restaurar_invitados": rol in EQUIPO,  # verlos eliminados y restaurarlos (`eliminados_service`)
         "exportar": nivel(rol, Area.EXPORTACION) >= Nivel.LEER,
         "ver_envios": nivel(rol, Area.ENVIOS) >= Nivel.LEER,
         "enviar": escribe(Area.ENVIOS),
@@ -102,9 +147,12 @@ def permisos(rol: str, evento) -> dict:
         "asistente": escribe(Area.ASISTENTE),
         "asignar_planner": "asignar_planner" in duenos,
         "asignar_anfitrion": "asignar_anfitrion" in duenos,
-        "desvincular_anfitrion": "desvincular_anfitrion" in duenos and evento.anfitrion_id is not None,
-        "desvincular": "desvincular" in duenos and None not in (evento.planner_id, evento.anfitrion_id),
+        "desvincular_anfitrion": "desvincular_anfitrion" in duenos and evento.anfitrion_id is not None and (
+            "asignar_anfitrion" in duenos or not solicitud_viva(solicitud)),
+        "desvincular": desvincula,
+        "conservar_planner": desvincula and not solicitud_viva(solicitud),
         "crear_anfitrion": Rol.ANFITRION in ASIGNABLES.get(rol, ()) and evento.anfitrion_id is None,
+        **permisos_desvinculacion(rol, evento, solicitud),
     }
 
 
@@ -117,6 +165,23 @@ def _bloquear_evento(pk) -> Evento:
     evento = Evento.objects.select_for_update().filter(pk=pk).first()
     if evento is None:
         raise _no_encontrado()
+    return evento
+
+
+def bloquear_visible(actor, evento_id) -> Evento:
+    """El evento bloqueado, si quien llama lo ve. 404 también si dejó de ser suyo mientras esperaba."""
+    evento = _bloquear_evento(resolver_evento(actor, evento_id).pk)
+    resolver_evento(actor, evento_id)
+    return evento
+
+
+def _bloquear_para_escribir(actor, evento_id) -> Evento:
+    """
+    Como `bloquear_visible`, y además 403 si ya no puede editarlo. Lo que se comprobó antes del bloqueo pudo cambiar mientras
+    esperaba: quien decide quién se queda un quinceaños lo repite aquí.
+    """
+    evento = bloquear_visible(actor, evento_id)
+    exigir_escritura(rol_de(actor), Area.EVENTOS, evento)
     return evento
 
 
@@ -146,12 +211,17 @@ def _con_datos(eventos):
     return eventos.select_related("planner", "anfitrion").annotate(total_invitados=Count("invitados", filter=vigentes))
 
 
+def _con_solicitudes(eventos):
+    return eventos.prefetch_related(Prefetch("solicitudes_desvinculacion", to_attr="solicitudes_recientes",
+                                             queryset=SolicitudDesvinculacion.objects.order_by("-pk")))
+
+
 def listar(actor):
-    return _con_datos(eventos_visibles(actor)).order_by("-creado_en", "-pk")[:MAX_EVENTOS]
+    return _con_solicitudes(_con_datos(eventos_visibles(actor))).order_by("-creado_en", "-pk")[:MAX_EVENTOS]
 
 
 def obtener(actor, evento_id) -> Evento:
-    return _con_datos(Evento.objects.filter(pk=resolver_evento(actor, evento_id).pk)).get()
+    return _con_solicitudes(_con_datos(Evento.objects.filter(pk=resolver_evento(actor, evento_id).pk))).get()
 
 
 def _total(planner_id) -> int:
@@ -261,16 +331,33 @@ def crear(actor, datos: dict) -> Evento:
 
 
 @transaction.atomic
-def actualizar(rol: str, evento: Evento, datos: dict) -> Evento:
-    """Con el permiso para editarlo ya comprobado (`exigir_escritura`); aquí, el de cambiar a sus dueños."""
-    evento, datos = _bloquear_evento(evento.pk), dict(datos)
+def actualizar(actor, evento: Evento, datos: dict) -> Evento:
+    """404 si dejó de ser suyo; 403 si no puede editarlo o cambiar a esos dueños (`_asignar`)."""
+    evento, rol, datos = _bloquear_para_escribir(actor, evento.pk), rol_de(actor), dict(datos)
     _asignar(rol, datos, evento)
     _exigir_cupo(datos.get("planner_id"))  # `_asignar` solo lo deja si cambia
+    solicitud = solicitud_vigente(evento) if {"planner_id", "anfitrion_id"} & datos.keys() else None
+    if solicitud_viva(solicitud) and "asignar_anfitrion" not in DUENOS_EDITABLES.get(rol, ()):
+        raise _para_el_anfitrion()  # el planner quitándolo por aquí; el equipo sí reasigna lo que necesite
     for campo, valor in datos.items():
         setattr(evento, campo, valor)
     if datos:
         evento.save(update_fields=[*datos, "actualizado_en"])
+    _atender(solicitud, evento, actor)
     return evento
+
+
+def _atender(solicitud, evento: Evento, actor) -> None:
+    """
+    Sus dueños acaban de separarse, por el camino que sea: cierra la solicitud del anfitrión y le avisa. La que el equipo ya
+    rechazó se queda así y sin correo: esta separación no la atiende.
+    """
+    if not solicitud_viva(solicitud):
+        return
+    solicitud.estado, solicitud.respondida_en = EstadoSolicitud.ATENDIDA, timezone.now()
+    solicitud.respondida_por = None if actor is APLICACION else actor
+    solicitud.save(update_fields=["estado", "respondida_en", "respondida_por"])
+    desvinculacion_avisos.atendida(solicitud, evento)
 
 
 CONSERVA = (Rol.PLANNER, Rol.ANFITRION)
@@ -281,10 +368,10 @@ def desvincular(actor, evento_id, conserva: str) -> Evento:
     """
     Separa al planner y al anfitrión de un quinceaños: se queda con `conserva` y se quita al otro (pedido del dueño). Solo
     entre esos dos; a un tercero lo pasa el equipo con `planner_id` / `anfitrion_id`. 404 si no lo ve; 403
-    `asignacion_no_permitida`; 409 `sin_vinculo` si no tiene a los dos, `anfitrion_no_disponible` si nadie podría abrirlo.
+    `asignacion_no_permitida`; 409 `sin_vinculo` si no tiene a los dos, `anfitrion_no_disponible` si nadie podría abrirlo,
+    `solicitud_del_anfitrion` si lo pidió él (`solicitud_viva`) y se le quiere dejar al planner.
     """
-    evento = _bloquear_evento(resolver_evento(actor, evento_id).pk)
-    resolver_evento(actor, evento_id)  # con la fila bloqueada: pudo dejar de ser suyo mientras esperaba
+    evento = bloquear_visible(actor, evento_id)
     if "desvincular" not in DUENOS_EDITABLES.get(rol_de(actor), ()):
         raise _sin_asignar()
     if None in (evento.planner_id, evento.anfitrion_id):
@@ -296,16 +383,23 @@ def desvincular(actor, evento_id, conserva: str) -> Evento:
         except EventoError:
             raise EventoError(409, {"error": "La cuenta del anfitrión no está habilitada: nadie podría abrir el "
                                              "quinceaños.", "motivo": "anfitrion_no_disponible"})
+    solicitud = solicitud_vigente(evento)
+    if conserva == Rol.PLANNER and solicitud_viva(solicitud):
+        raise _para_el_anfitrion()
     quitado = "planner" if conserva == Rol.ANFITRION else "anfitrion"
     setattr(evento, quitado, None)
     evento.save(update_fields=[quitado, "actualizado_en"])
+    _atender(solicitud, evento, actor)
     logger.info("Evento %s: %s quitó al %s", evento.pk, _quien(actor), quitado)
     return evento
 
 
-def dar_anfitrion(evento: Evento, user) -> None:
-    """Un usuario recién creado (`usuarios_service.crear`) queda como anfitrión. 409 `evento_con_anfitrion`."""
-    evento = _bloquear_evento(evento.pk)
+def dar_anfitrion(evento: Evento, user, actor=None) -> None:
+    """
+    Un usuario recién creado (`usuarios_service.crear`) queda como anfitrión. 409 `evento_con_anfitrion`; 404 si dejó de ser
+    de `actor`, quien lo crea (None: un comando, sin nadie que comprobar).
+    """
+    evento = _bloquear_evento(evento.pk) if actor is None else bloquear_visible(actor, evento.pk)
     if evento.anfitrion_id is not None:
         raise EventoError(409, {"error": "Este quinceaños ya tiene un anfitrión.", "motivo": "evento_con_anfitrion"})
     evento.anfitrion = user
@@ -314,8 +408,15 @@ def dar_anfitrion(evento: Evento, user) -> None:
 
 @transaction.atomic
 def eliminar(actor, evento: Evento) -> None:
-    """Con el permiso ya comprobado (`exigir_escritura`). Conserva todo; `restaurar` lo deshace."""
-    evento = _bloquear_evento(evento.pk)
+    """
+    Conserva todo; `restaurar` lo deshace. 404 si dejó de ser suyo; 403 si no puede editarlo; 409
+    `solicitud_del_anfitrion` al planner si el anfitrión pidió separarse (`solicitud_viva`).
+    """
+    evento = _bloquear_para_escribir(actor, evento.pk)
+    if _impide_eliminar(rol_de(actor), solicitud_vigente(evento)):
+        raise EventoError(409, {"error": "No puedes eliminar este quinceaños: el anfitrión pidió desvincularse. Acepta su "
+                                         "solicitud para dejárselo o acude a los administradores.",
+                                "motivo": "solicitud_del_anfitrion"})
     evento.eliminado_en = timezone.now()
     evento.eliminado_por = None if actor is APLICACION else actor
     evento.anfitrion_al_eliminar_id, evento.anfitrion = evento.anfitrion_id, None

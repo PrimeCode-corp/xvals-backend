@@ -30,3 +30,37 @@ def con_inscripcion(invitado):
                                                  verificado_por="panel")
     Invitado.objects.filter(pk=invitado.pk).update(respuesta_vigente=respuesta)
     return invitado
+
+
+def esperar_bloqueo(hilo):
+    """
+    Con PostgreSQL y dentro de una transacción: vuelve cuando el otro hilo ya espera por una fila que esta tiene bloqueada.
+    Así un test de simultaneidad provoca el cruce en cada ronda, sin depender del azar.
+    """
+    import time
+    from django.db import connection
+    limite = time.monotonic() + 15
+    while time.monotonic() < limite and hilo.is_alive():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM pg_locks WHERE NOT granted"
+                           " AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")
+            if cursor.fetchone()[0]:
+                return
+        time.sleep(0.005)
+    raise AssertionError("El otro hilo no llegó a esperar el bloqueo: el cruce no ocurrió.")
+
+
+def en_otro_hilo(accion) -> tuple:
+    """`(hilo sin iniciar, resultados)`: al terminar, el resultado de `accion()` o su excepción."""
+    import threading
+    from django.db import connections
+    resultados = []
+
+    def correr():
+        try:
+            resultados.append(accion())
+        except Exception as e:
+            resultados.append(e)
+        finally:
+            connections.close_all()
+    return threading.Thread(target=correr), resultados

@@ -66,8 +66,9 @@ class BaseRoles(TestCase):
 
 
 class MatrizTests(BaseRoles):
+    SOLO_EQUIPO = {("get", "/api/invitados/eliminados/"), ("post", "/api/invitados/restaurar/")}
     # Lo que un anfitrión no puede en ningún caso; en lo demás de `RUTAS` entra
-    NEGADO_ANFITRION = {
+    NEGADO_ANFITRION = SOLO_EQUIPO | {
         ("post", "/api/chat/"), ("post", "/api/invitados/pedir-datos/"), ("post", "/api/invitados/avisar-datos/"),
         ("post", "/api/invitados/enviar-masivo-waba/"), ("post", "/api/invitados/enviar-masivo-correo/"),
         ("post", "/api/invitados/{i}/enviar-waba/"), ("post", "/api/invitados/{i}/enviar-correo/"),
@@ -79,7 +80,8 @@ class MatrizTests(BaseRoles):
 
     def test_toda_vista_del_panel_declara_su_area(self):
         """Sin `area` la vista queda cerrada para planner y anfitrión: que sea una decisión, no un olvido."""
-        solo_equipo = {"EventosEliminadosView", "RestaurarEventoView"}
+        solo_equipo = {"EventosEliminadosView", "RestaurarEventoView", "InvitadosEliminadosView",
+                       "RestaurarInvitadosView"}
         from api.urls import urlpatterns
         for patron in urlpatterns:
             vista = getattr(patron.callback, "cls", None) or patron.callback.view_class
@@ -112,8 +114,7 @@ class MatrizTests(BaseRoles):
     def test_planner_todo_en_lo_suyo(self):
         evento = _evento("suyo", planner=self.planner)
         respuestas, envios = self.recorrer(self.c_planner, evento)
-        for ruta, res in respuestas.items():
-            self.assertNotEqual(res.status_code, 403, ruta)
+        self.assertEqual({ruta for ruta, res in respuestas.items() if res.status_code == 403}, self.SOLO_EQUIPO)
         self.assertGreater(envios, 0)
 
     def test_anfitrion_sin_planner(self):
@@ -145,7 +146,7 @@ class MatrizTests(BaseRoles):
         inv, mesa = _invitado(self.ajeno, "Iris"), Mesa.objects.create(evento=self.ajeno, numero=1)
         _evento("p", planner=self.planner)
         _evento("a", anfitrion=self.anfitrion)
-        for c, negado in ((self.c_planner, set()), (self.c_anfitrion, self.NEGADO_ANFITRION)):
+        for c, negado in ((self.c_planner, self.SOLO_EQUIPO), (self.c_anfitrion, self.NEGADO_ANFITRION)):
             for metodo, ruta in RUTAS:
                 url = ruta.format(i=inv.pk, t=inv.token, m=mesa.pk, l=1) + f"?evento={self.ajeno.pk}"
                 res = self.pedir(c, metodo, url, {**CUERPO, "invitado_ids": [inv.pk], "ids": [inv.pk], "mesa": None})
@@ -372,19 +373,23 @@ class EventosPorRolTests(BaseRoles):
             return {k for k, v in c.get(f"{URL}{evento.pk}/").data["permisos"].items() if v}
 
         todos = set(self.c_admin.get(f"{URL}{con_planner.pk}/").data["permisos"])
-        self.assertEqual(len(todos), 17)
-        self.assertEqual(si(self.c_admin), todos - {"crear_anfitrion"})
+        self.assertEqual(len(todos), 22)
+        self.assertIn("restaurar_invitados", si(self.c_admin))
+        todos -= {"restaurar_invitados"}  # solo el equipo
+        todos -= {"solicitar_desvinculacion", "reportar_desvinculacion", "rechazar_desvinculacion"}  # `test_desvinculacion`
+        self.assertEqual(si(self.c_admin), (todos | {"restaurar_invitados"}) - {"crear_anfitrion"})
         self.assertEqual(si(self.c_planner), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion"})
         limitado = {"gestionar_invitados", "gestionar_mesas", "registrar_asistencia", "exportar", "ver_envios",
                     "invitar_manual"}
-        self.assertEqual(si(self.c_anfitrion), limitado)
+        self.assertEqual(si(self.c_anfitrion), limitado | {"solicitar_desvinculacion"})
         Evento.objects.filter(pk=con_planner.pk).update(planner=None)
         self.assertEqual(si(self.c_anfitrion), limitado | {"editar", "eliminar", "configurar"})
         self.assertEqual(si(self.aplicacion()), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion",
-                                                         "desvincular_anfitrion", "desvincular"})
+                                                         "desvincular_anfitrion", "desvincular", "conservar_planner"})
         sin_anfitrion = _evento("sa", planner=self.planner)
         self.assertEqual(si(self.c_planner, sin_anfitrion),
-                         todos - {"asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"})
+                         todos - {"asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular",
+                                  "conservar_planner"})
         Evento.objects.all().delete()
         antiguo = _evento("antiguo")
         _usuario_con_rol("cli", "cliente")

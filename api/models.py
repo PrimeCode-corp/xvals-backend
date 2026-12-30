@@ -455,6 +455,36 @@ class Evento(models.Model):
         return f"XV {self.nombre_quinceanera}"
 
 
+class EstadoSolicitud(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente"
+    RECHAZADA = "rechazada", "Rechazada"
+    REPORTADA = "reportada", "Reportada a los administradores"
+    ATENDIDA = "atendida", "Atendida"  # el planner y el anfitrión ya no están juntos en ese quinceaños
+
+
+class SolicitudDesvinculacion(models.Model):
+    """
+    El anfitrión pide separarse del planner de su quinceaños (`desvinculacion_service`). Cuenta la última entre los dos
+    dueños actuales (`eventos_service.solicitud_vigente`); las anteriores quedan de historial.
+    """
+    evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="solicitudes_desvinculacion")
+    anfitrion = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    planner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    estado = models.CharField(max_length=10, choices=EstadoSolicitud.choices, default=EstadoSolicitud.PENDIENTE)
+    motivo = models.CharField(max_length=500, blank=True)
+    respuesta = models.CharField(max_length=500, blank=True)  # por qué se rechazó
+    reporte = models.CharField(max_length=500, blank=True)  # lo que el anfitrión cuenta a los administradores
+    respuesta_equipo = models.CharField(max_length=500, blank=True)  # por qué ellos rechazaron el reporte
+    respondida_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    respondida_en = models.DateTimeField(null=True, blank=True)
+    reportada_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "solicitud_desvinculacion"
+        ordering = ["-pk"]
+
+
 CAPACIDAD_MESA_DEFECTO = 10
 
 
@@ -486,14 +516,16 @@ class InvitadoActivoManager(models.Manager):
     def get_queryset(self):
         return super().get_queryset().filter(registro_activo=True)
 
-    def eliminar(self, ids) -> int:
+    def eliminar(self, ids, usuario=None, aplicacion: bool = False) -> int:
         """
         Borrado lógico de varios invitados (dejan libre su asiento en la mesa). Devuelve cuántos se eliminaron
-        (los ya eliminados no cuentan).
+        (los ya eliminados no cuentan, y conservan quién los eliminó). Lo deshace `eliminados_service.restaurar`.
         """
         ahora = timezone.now()
-        return self.filter(pk__in=ids).update(registro_activo=False, eliminado_en=ahora, actualizado_en=ahora,
-                                              mesa=None)
+        mesa = Mesa.objects.filter(pk=models.OuterRef("mesa_id")).values("numero")
+        return self.filter(pk__in=ids).update(
+            registro_activo=False, eliminado_en=ahora, actualizado_en=ahora, eliminado_por=usuario,
+            eliminado_por_aplicacion=aplicacion, mesa_al_eliminar=models.Subquery(mesa), mesa=None)
 
 
 class Invitado(models.Model):
@@ -552,6 +584,12 @@ class Invitado(models.Model):
     registro_activo = models.BooleanField(default=True, db_index=True,
                                           help_text="False = eliminado desde el panel (no se lista ni se envía)")
     eliminado_en = models.DateTimeField(null=True, blank=True)
+    # Sin usuario ni aplicación: no se sabe (eliminado antes de que se guardara)
+    eliminado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name="+")
+    eliminado_por_aplicacion = models.BooleanField(default=False, db_default=False)
+    # El número de la mesa que tenía: informativo, al restaurarlo vuelve sin mesa
+    mesa_al_eliminar = models.PositiveSmallIntegerField(null=True, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -565,12 +603,10 @@ class Invitado(models.Model):
         ordering = ["-creado_en"]
         base_manager_name = "todos"  # relaciones (respuesta.invitado, envio.invitado) siguen funcionando
 
-    def eliminar(self):
+    def eliminar(self, usuario=None, aplicacion: bool = False):
         """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan. Deja libre su asiento."""
-        self.registro_activo = False
-        self.eliminado_en = timezone.now()
-        self.mesa = None
-        self.save(update_fields=["registro_activo", "eliminado_en", "mesa", "actualizado_en"])
+        Invitado.objects.eliminar([self.pk], usuario, aplicacion)
+        self.refresh_from_db()
 
     def __str__(self):
         return f"{self.nombre_completo} ({self.telefono or 'Sin teléfono'})"

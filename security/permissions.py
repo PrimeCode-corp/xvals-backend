@@ -62,15 +62,16 @@ ASIGNABLES = {
     Rol.PLANNER: (Rol.ANFITRION,),  # solo para un quinceaños suyo
 }
 # Quién cambia el planner y el anfitrión de un quinceaños. `desvincular`: separarlos eligiendo cuál de los dos lo conserva
-# (pedido del dueño); que el anfitrión no pueda iniciarlo es un supuesto: para dárselo, agregarlo aquí
+# (pedido del dueño). El anfitrión no puede: lo solicita, y si no le atienden lo reporta al equipo (pedido del dueño)
 DUENOS_EDITABLES = {
     Rol.SUPERADMIN: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"),
     Rol.ADMINISTRADOR: ("asignar_planner", "asignar_anfitrion", "desvincular_anfitrion", "desvincular"),
     Rol.PLANNER: ("desvincular_anfitrion", "desvincular"),
+    Rol.ANFITRION: ("solicitar_desvinculacion",),
 }
 EQUIPO = (Rol.SUPERADMIN, Rol.ADMINISTRADOR)  # también: quién desactiva a otro usuario, cierra sus sesiones y crea un
 #                                               anfitrión sin quinceaños. Ven y restauran los
-#                                               quinceaños eliminados
+#                                               quinceaños y los invitados eliminados
 APLICACION = "aplicacion"  # no es un rol: un `ClienteApi` con acceso al panel
 
 

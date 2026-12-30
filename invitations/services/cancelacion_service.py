@@ -4,7 +4,7 @@ Cancelar, reactivar y eliminar invitados desde el panel, con aviso opcional al i
 - `cancelar`: `estado=cancelado` + `activa=False` (el enlace público responde 404). Invalida los OTP y permisos
   pendientes. Conserva respuestas, pases y acompañantes: `reactivar` los recupera. 409 si ya ingresó a la fiesta.
 - `reactivar`: `activa=True` y el estado que tenía antes de cancelar. Nunca toca pases, tutor ni `pases_confirmados`.
-- `eliminar`: borrado lógico de varios; sus avisos van por tandas (`lotes_service`).
+- `eliminar`: borrado lógico de varios; sus avisos van por tandas (`lotes_service`). Lo deshace `eliminados_service`.
 
 Los avisos salen después del commit, sin bloqueo de fila: un fallo de envío nunca revierte la acción.
 """
@@ -14,6 +14,7 @@ from django.utils import timezone
 from api.models import Asistencia, CodigoVerificacion, EstadoInvitado, Invitado, TipoLote
 from invitations.services import avisos_service, lotes_service
 from invitations.services.respuestas_service import RespuestasError, _bloquear
+from security.permissions import APLICACION
 
 MENSAJE_YA_CANCELADO = "La invitación ya está cancelada."
 MENSAJE_NO_CANCELADO = "La invitación no está cancelada."
@@ -62,7 +63,12 @@ def reactivar(invitado: Invitado) -> Invitado:
     return invitado
 
 
-def eliminar(evento, ids: list, avisar: bool = False, clave=None) -> tuple:
+def autor(actor) -> dict:
+    """Quién elimina, como lo guarda `Invitado.eliminar`. `actor`: el de `eventos_service`."""
+    return {"aplicacion": True} if actor is APLICACION else {"usuario": actor}
+
+
+def eliminar(evento, ids: list, avisar: bool = False, clave=None, actor=None) -> tuple:
     """
     Devuelve `(eliminados, aviso | None)`. Los de otro evento se ignoran. Solo se avisa a los que se eliminan en esta
     llamada, y no a los que ya estaban cancelados (`omitidos_cancelados`). Todos se eliminan ahora; `aviso` es la primera
@@ -70,7 +76,7 @@ def eliminar(evento, ids: list, avisar: bool = False, clave=None) -> tuple:
     """
     if not avisar:
         return Invitado.objects.eliminar(list(Invitado.objects.filter(evento=evento, pk__in=ids)
-                                              .values_list("pk", flat=True))), None
+                                              .values_list("pk", flat=True)), **autor(actor)), None
     clave = lotes_service.validar_clave(clave)
     with transaction.atomic():
         # El lote se guarda con la eliminación: si el proceso muere aquí, o están las dos cosas o ninguna
@@ -85,5 +91,5 @@ def eliminar(evento, ids: list, avisar: bool = False, clave=None) -> tuple:
 
         lote, retomado = lotes_service.abrir(evento, TipoLote.CANCELACION, {"ids": sorted(set(ids))}, clave, congelar)
         eliminados = Invitado.objects.eliminar(list(Invitado.objects.filter(evento=evento, pk__in=ids)
-                                                    .values_list("pk", flat=True)))
+                                                    .values_list("pk", flat=True)), **autor(actor))
     return eliminados, lotes_service.enviar_tanda(lote, retomado)

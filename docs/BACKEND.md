@@ -106,7 +106,8 @@ Campos de `Invitado` que conviene conocer:
 Eliminar un participante (uno o varios) solo pone `registro_activo = False` y guarda `eliminado_en`. El manager por
 defecto `Invitado.objects` **oculta los eliminados** en todo el sistema: lista del panel, exportación, envíos,
 estadísticas y la invitación pública (404). Para verlos se usa `Invitado.todos`. El historial (envíos, respuestas)
-se conserva. Un invitado eliminado deja su mesa (su asiento queda libre).
+se conserva. Un invitado eliminado deja su mesa (su asiento queda libre). También guarda quién lo eliminó y el número de la
+mesa que tenía. El equipo puede verlos y restaurarlos: ver "Invitados eliminados".
 
 ## Autenticación
 
@@ -214,9 +215,11 @@ No cambian: la verificación del código, el permiso de un solo uso y sus 401, `
 | `GET/POST /api/eventos/` | Quinceaños que ve quien llama, y alta de uno (ver "Eventos") |
 | `GET/PATCH/DELETE /api/eventos/<id>/` | Detalle, edición y eliminación (lógica) de un quinceaños |
 | `POST /api/eventos/<id>/desvincular/` | Separa al planner y al anfitrión eligiendo quién lo conserva (ver "Roles") |
+| `POST /api/eventos/<id>/solicitar-desvinculacion/`, `/rechazar-desvinculacion/`, `/reportar-desvinculacion/` | El anfitrión pide separarse de su planner (ver "Solicitud de desvinculación") |
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"? }`; con `avisar` les avisa que su invitación se canceló |
+| `GET /api/invitados/eliminados/`, `POST /api/invitados/restaurar/` | Ver y restaurar eliminados; solo superadmin y administrador (ver "Invitados eliminados") |
 | `GET /api/invitados/exportar/` | Excel: DNI, NOMBRE, APELLIDO PATERNO, APELLIDO MATERNO, CORREO, TELEFONO, PASES EXTRA. Al superadmin (Prime Code) le agrega las columnas informativas: mesa, estado, pases, edad, alergias, mensaje, respuesta, consentimiento y tutor, datos faltantes, últimos envíos, ingreso, enlace, notas, origen y fechas (`exportacion_service.CATALOGO`; sin las de campos inactivos). Con `?columnas=` salen solo las elegidas y con `?estado=`, solo los de ese estado. Si sale PASES EXTRA, trae además la hoja "Balance" (ver "Exportación a Excel") |
 | `GET /api/invitados/exportar/columnas/` | Columnas que quien llama puede elegir al exportar (ver "Exportación a Excel") |
 | `POST /api/invitados/importar/` | Excel (`archivo`) o filas corregidas (`{filas}`); ver abajo |
@@ -602,7 +605,7 @@ plantillas y las imágenes de cabecera.
 
 Borrado lógico (pedido del dueño): nada se borra, tampoco si está vacío. Reglas en `eventos_service.eliminar` y
 `restaurar`; migración `0038_evento_borrado_logico`. Elimina quien puede editarlo, aunque la
-fiesta no haya pasado; los eliminados solo los ven y restauran superadmin y administrador.
+fiesta no haya pasado, salvo el planner con una solicitud de desvinculación viva (ver "Solicitud de desvinculación"); los eliminados solo los ven y restauran superadmin y administrador.
 
 - Para todos, equipo incluido, el evento y sus recursos responden 404 y desaparecen de las listas. `Evento.objects` no lo
   ve; `Evento.todos`, sí. Código nuevo que parta de `Invitado` sin pasar por el evento debe tenerlo en cuenta.
@@ -662,6 +665,41 @@ lleva datos fijos de una familia, no abre la invitación de otra. `POST /api/res
 **Quién tiene el token** abre los datos enmascarados y puede pedir el código, que llega al contacto del invitado. El panel
 entrega el token a todos los roles que ven al invitado, también al `cliente` de solo lectura.
 
+### Invitados eliminados (30/12/2026)
+
+Pedido del dueño; `eliminados_service.py`, migración `0043_quien_elimino_invitado`. Solo superadmin y administrador
+(`permisos.restaurar_invitados` del evento); los demás roles y toda aplicación, 403. Las dos rutas usan `?evento=<id>`; con el
+evento eliminado dan 404 `evento_no_encontrado` (se restaura primero) y con uno finalizado funcionan igual.
+
+**`GET /api/invitados/eliminados/`** → 200 `{total, invitados}`, del más reciente al más antiguo. Trae hasta 2000; `total` los
+cuenta todos. Cada uno: `{id, nombre_completo, correo, telefono, tipo_doc, documento, estado, activa, pases_asignados,
+eliminado_en, eliminado_por, eliminado_por_tipo, mesa_anterior, aviso_cancelacion}`.
+
+- `eliminado_por_tipo`: `usuario` (con `eliminado_por: {id, name}`), `aplicacion` o `desconocido` (eliminado antes de esta
+  migración); en los dos últimos, `eliminado_por` es null.
+- `mesa_anterior`: el número de la mesa que tenía, o null si no tenía o no se sabe.
+- `aviso_cancelacion`, si el invitado cree que su invitación se canceló por un aviso enviado al eliminarlo: `enviado`, `dudoso`
+  (pudo llegar), `pendiente` (espera en un lote a medias) o null (no salió, o después se le volvió a invitar). Cuenta también
+  el de una eliminación anterior. El de `cancelar/` a uno solo no queda registrado: se nota en `estado: "cancelado"`.
+- Con el documento inactivo en Ajustes, `tipo_doc` y `documento` salen null.
+
+**`POST /api/invitados/restaurar/`** `{ids, confirmar_duplicado?}` → 200, aunque alguno no entre. Hasta 2000 (400 `errores.ids`):
+
+- `restaurados`: `{id, nombre_completo, estado, mesa_anterior, aviso_cancelacion, envios_pendientes}`. `envios_pendientes`: los
+  envíos a medias que lo incluyen (`invitacion`, `pedir_datos`, `avisar_datos`); le llegarán si alguien los continúa.
+- `no_restaurados`: `{id, nombre_completo, motivo, error, duplicados}`. `motivo`: `posible_duplicado`, `no_eliminado` (ya está
+  activo) o `no_encontrado` (no existe o es de otro evento).
+- `posible_duplicado`: ya hay otro con los mismos nombres, apellidos, correo y celular (`coincide: "datos"`) o el mismo
+  documento, si está activo en Ajustes (`"documento"`). `duplicados`: `[{id, nombre, coincide}]`. Se comparan también entre sí.
+  Con `confirmar_duplicado: true` entran igual.
+
+Vuelve con sus datos, estado, respuestas, pases y acompañantes, **sin mesa**, y se borra el rastro de la eliminación (quién lo
+restauró queda en el log). Su enlace abre otra vez con el mismo token; los códigos y permisos de antes no sirven. No sale ningún
+correo, y si el aviso de cancelación aún esperaba en un lote, ya no sale. Un lote terminado no se reabre.
+
+Solo `restaurar/` lo devuelve: guardar una edición (`PATCH /api/invitados/<id>/`) de quien otro acaba de eliminar da 404 y no
+guarda nada (igual cualquier otra acción sobre él, y su respuesta pública, que no gasta el permiso), y la importación con `modo=completar` lo cuenta en `omitidos`.
+
 ### Roles (29/12/2026)
 
 `rol`: `superadmin`, `administrador`, `planner`, `anfitrion` y `cliente` (el anterior: solo lectura, ya no se asigna). La
@@ -682,17 +720,19 @@ su `area`. Donde este documento dice "el rol `cliente` solo lee", planner y anfi
 
 El administrador hace todo en todos los eventos, menos las credenciales, el diagnóstico y cambiar roles.
 
-**`permisos` de un evento:** `editar` (incluye finalizar y reabrir), `eliminar`, `configurar`, `gestionar_invitados`,
+**`permisos` de un evento:** `editar` (incluye finalizar y reabrir), `eliminar`, `configurar`, `gestionar_invitados`, `restaurar_invitados` (ver y restaurar los eliminados: solo el equipo),
 `gestionar_mesas`, `registrar_asistencia`, `exportar`, `ver_envios`, `enviar`, `invitar_manual`, `chat` (false con el chat apagado), `asistente`, `asignar_planner`,
-`asignar_anfitrion`, `desvincular_anfitrion` (quitarlo con `PATCH`), `desvincular` (true solo si tiene planner y anfitrión),
-`crear_anfitrion` (false si ya tiene).
+`asignar_anfitrion`, `desvincular_anfitrion` (quitarlo con `PATCH`), `desvincular` (true solo si tiene planner y anfitrión), `conservar_planner` (si ahora puede desvincular con `conserva: "planner"`),
+`crear_anfitrion` (false si ya tiene), y `solicitar_desvinculacion`, `reportar_desvinculacion`, `rechazar_desvinculacion` (lo que
+quien llama puede hacer ahora mismo con la solicitud).
 
 **Planner y anfitrión de un evento** (`planner_id`, `anfitrion_id` en `POST` y `PATCH`): los cambian superadmin y
 administrador; el planner dueño solo puede enviar `anfitrion_id: null`. Otro cambio → 403 `asignacion_no_permitida` (el anfitrión de
 un evento con planner recibe antes `evento_con_planner`). Reenviar el valor que ya tiene no es un cambio: 200. La
 id se acepta como texto (la forma en que sale en `/usuarios/`) o número; vale quien aún no acepta su invitación. La
 cuenta no existe, no tiene ese rol o está desactivada → 400 `errores.<campo>`. Además 409 `anfitrion_con_evento` y
-`limite_eventos`.
+`limite_eventos`. Si el evento cambia de dueño mientras se guarda, se elimina o se crea a su anfitrión, vale el nuevo: 404
+`evento_no_encontrado` a quien dejó de verlo, 403 `evento_con_planner` al anfitrión que acaba de recibir un planner.
 
 **`/api/cuenta/`** agrega `chat_activo`, `roles_asignables` (vacía = no gestiona usuarios), `puede_crear_anfitrion_sin_evento`, `puede_restaurar_eventos` y `eventos: {puede_crear, motivo, total,
 limite}`; `motivo` es el del error que daría el alta (`limite_eventos`, `anfitrion_con_evento`, `sin_permiso`) o null.
@@ -708,8 +748,8 @@ Al crear, un rol que no existe o que ya no se asigna (`cliente`) → 400 `errore
 dar → 403 `rol_no_permitido`.
 
 **Desvincular** (`POST /api/eventos/<id>/desvincular/ {conserva: "planner" | "anfitrion"}`): separa a los dos y elige quién se
-queda el quinceaños. Pueden el planner dueño, administrador y superadmin (`DUENOS_EDITABLES`; que el anfitrión no pueda
-iniciarlo es un supuesto sin confirmar). No acepta a un tercero: eso es `planner_id` / `anfitrion_id`, del equipo.
+queda el quinceaños. Pueden el planner dueño, administrador y superadmin (`DUENOS_EDITABLES`); el
+anfitrión no, pero puede solicitarlo (abajo). No acepta a un tercero: eso es `planner_id` / `anfitrion_id`, del equipo.
 
 - 200 `{conserva, evento}`; `evento` es null si quien llama deja de verlo (el planner que lo entrega).
 - `planner`: el anfitrión queda sin evento y puede crear el suyo. `anfitrion`: el planner lo pierde y recupera un lugar de su
@@ -717,9 +757,53 @@ iniciarlo es un supuesto sin confirmar). No acepta a un tercero: eso es `planner
 - Finalizado, igual. Eliminado, 404. Las dos cuentas siguen activas. No toca invitados, mesas ni envíos.
 - 400 `errores.conserva`; 403 `asignacion_no_permitida`; 409 `sin_vinculo` (no tiene a los dos) o `anfitrion_no_disponible` (su
   cuenta está desactivada o cambió de rol: nadie podría abrirlo).
+- Si lo pidió el anfitrión, solo vale `conserva: "anfitrion"`: con `planner`, 409 `solicitud_del_anfitrion` (abajo).
 - El planner no puede deshacerlo: ni volver a vincular a ese anfitrión ni recuperar el evento. Lo hace el equipo.
 
-**Orden de despliegue:** backend (migraciones 0034 a 0040), panel de administración, `convertir_clientes`, invitación
+**Solicitud de desvinculación** (30/12/2026, pedido del dueño; `desvinculacion_service.py`, migración
+`0042_solicitud_desvinculacion`). El anfitrión pide separarse y, si el planner no lo atiende o lo rechaza, lo reporta a
+los administradores. Las tres rutas son `POST` bajo `/api/eventos/<id>/` y responden 200 con el evento:
+
+| Ruta | Quién | Cuerpo | 409 |
+|---|---|---|---|
+| `solicitar-desvinculacion/` | su anfitrión | `{motivo?}` | `sin_vinculo` (no tiene planner), `solicitud_abierta` (pendiente o reportada) |
+| `rechazar-desvinculacion/` | su planner; reportada, superadmin y administrador | `{respuesta}` obligatoria | `sin_solicitud`, `solicitud_reportada` (al planner), `solicitud_sin_reportar` (al equipo) |
+| `reportar-desvinculacion/` | su anfitrión | `{reporte?}` | `sin_solicitud`, `ya_reportada` |
+
+- Textos de hasta 500 caracteres (400 `errores.<campo>`). Otro rol, 403 `sin_permiso`; evento ajeno, 404.
+- **Aceptarla es desvincular** con la ruta de siempre, y **el quinceaños se queda con el anfitrión** (decisión del dueño),
+  la acepte el planner o el equipo: `conserva: "planner"` → 409 `solicitud_del_anfitrion`. Rige mientras la solicitud esté
+  viva (`eventos_service.solicitud_viva`): pendiente, reportada, o rechazada por el planner y aún sin reportar. El planner
+  tampoco puede quitarlo con `PATCH {anfitrion_id: null}` (mismo 409; `permisos.desvincular_anfitrion` en false).
+  Cuando el equipo rechaza el reporte se vuelve a elegir, hasta que el anfitrión pida otra.
+- **Mientras esté viva, el planner tampoco puede eliminar el evento** (decisión del dueño): `DELETE /api/eventos/<id>/` → 409
+  `solicitud_del_anfitrion` y `permisos.eliminar` en false. Superadmin y administrador sí pueden.
+- La solicitud viva se cierra sola al separarse, también si el equipo cambia al planner o al anfitrión con `PATCH` (eso no
+  se le limita). La que el equipo rechazó no se cierra ni avisa: desvincular después es como sin solicitud. Reportada, el planner ya no puede rechazarla, pero sí desvincular.
+- Se puede reportar en cualquier momento, sin plazo, una vez por solicitud. Rechazada, el anfitrión puede pedir otra.
+- `solicitud_desvinculacion` en cada evento (lista y detalle): `{id, estado: "pendiente" | "rechazada" | "reportada", motivo,
+  respuesta, reporte, respuesta_equipo, creado_en, respondida_en, reportada_en}`, o null si no hay o ya se atendió.
+  `respuesta` es la del planner y `respuesta_equipo`, la de los administradores. Al planner `reporte` le llega null. Los
+  administradores encuentran las reportadas en `GET /api/eventos/` (`estado: "reportada"`).
+- Solo viaja la última solicitud: al pedir otra tras un rechazo, la anterior deja de verse (queda en la base).
+- Eliminar el evento no avisa a nadie y las tres rutas dan 404; restaurado con los mismos dueños, la solicitud sigue igual.
+- El botón de los correos abre `{PANEL_BASE_URL}/quinceanos/<id>`, o `PANEL_BASE_URL` sin ruta si quien lo recibe ya no ve el
+  evento (el anfitrión, si el equipo lo quita con `PATCH`).
+- Correos, en segundo plano: la solicitud al planner, el reporte a superadmin y administradores activos, y el resultado
+  (rechazada o atendida) al anfitrión. Si uno falla, solo queda en el log.
+
+Lo que puede cada uno según el estado (`permisos.<acción>_desvinculacion`). `permisos.desvincular` no depende de la solicitud:
+true para el planner y el equipo mientras haya planner y anfitrión; false para el anfitrión.
+
+| Estado | Anfitrión | Planner | superadmin y administrador | `conservar_planner` (planner y equipo) | `eliminar` del planner (el equipo, siempre true) |
+|---|---|---|---|---|---|
+| null (sin solicitud) | solicitar | — | — | true | true |
+| `pendiente` | reportar | rechazar | — | false | false |
+| `rechazada` por el planner (`reportada_en` null) | solicitar, reportar | — | — | false | false |
+| `reportada` | — | — | rechazar | false | false |
+| `rechazada` por el equipo (`reportada_en` con fecha) | solicitar | — | — | true | true |
+
+**Orden de despliegue:** backend (migraciones 0034 a 0043), panel de administración, `convertir_clientes`, invitación
 pública sin datos fijos de un evento y, recién entonces, un segundo quinceaños. Con el panel anterior, un usuario ya
 convertido no podría iniciar sesión: no conoce el rol `anfitrion`.
 

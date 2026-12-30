@@ -698,6 +698,63 @@
   "vista": "DesvincularEventoView"
  },
  {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-solicitar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/solicitar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "SolicitarDesvinculacionView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-rechazar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/rechazar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RechazarDesvinculacionView"
+ },
+ {
+  "area": "eventos",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-reportar-desvinculacion",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/reportar-desvinculacion/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "ReportarDesvinculacionView"
+ },
+ {
   "area": null,
   "autenticacion": [
    "BearerTokenAuthentication"
@@ -832,6 +889,44 @@
   "throttle_scope": null,
   "throttles": [],
   "vista": "EliminarInvitadosView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET"
+  ],
+  "name": "invitados-eliminados",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/eliminados/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitadosEliminadosView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "invitados-restaurar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/restaurar/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RestaurarInvitadosView"
  },
  {
   "area": "envios",

@@ -176,8 +176,13 @@ def asignar(evento, mesa_id, ids: list) -> dict:
                               f"{len(por_cambiar)} participante(s)."),
                     "capacidad": mesa.capacidad, "ocupados": ocupados, "disponibles": libres,
                 })
+        sin_cambio = len(actuales) - len(por_cambiar)
         if por_cambiar:
+            # A quien eliminaron desde que se leyó no se le sienta ni se le cuenta
+            quedan = set(Invitado.objects.select_for_update().filter(pk__in=por_cambiar).order_by("pk")
+                         .values_list("pk", flat=True))
+            por_cambiar = [pk for pk in por_cambiar if pk in quedan]
             Invitado.objects.filter(pk__in=por_cambiar).update(mesa=mesa, actualizado_en=timezone.now())
     movidos = sum(1 for pk in por_cambiar if actuales[pk] is not None) if mesa_id is not None else 0
     return {"mesa": mesa_id, "asignados": len(por_cambiar), "movidos": movidos,
-            "sin_cambio": len(actuales) - len(por_cambiar)}
+            "sin_cambio": sin_cambio}

@@ -68,6 +68,17 @@ def _abierta(invitado: Invitado) -> bool:
     return invitado.activa and not (invitado.evento and invitado.evento.eliminado_en)
 
 
+def _bloquear_abierta(invitado: Invitado) -> Invitado:
+    """
+    El invitado con la fila bloqueada, dentro de una transacción. 404 si lo cancelaron o eliminaron (a él o a su evento)
+    después de validar el permiso: no se guarda nada y el permiso no se consume.
+    """
+    invitado = Invitado.objects.select_for_update().filter(pk=invitado.pk).first()
+    if invitado is None or not _abierta(invitado):
+        raise _no_existe()
+    return invitado
+
+
 def comprobar_evento(token: str, uuid_evento) -> None:
     """404 si el invitado no es del evento que dice la llamada (`enlaces.es_su_evento`)."""
     invitado = Invitado.objects.select_related("evento").filter(token=token).first()
@@ -533,9 +544,7 @@ def registrar_respuesta_publica(invitado: Invitado, datos: dict, canal: str, ip=
     asiste = datos["asistencia"] == Asistencia.SI
 
     with transaction.atomic():
-        invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
-        if not _abierta(invitado):  # la cancelaron o eliminaron el evento después de validar el permiso
-            raise _no_existe()
+        invitado = _bloquear_abierta(invitado)
         # Dentro del bloqueo: dos envíos simultáneos con el mismo permiso no pasan los dos
         if permiso_id and RespuestaInvitado.objects.filter(permiso_id=permiso_id).exists():
             raise _sin_permiso("permiso_usado", invitado.token)
@@ -625,9 +634,7 @@ def completar_datos(invitado: Invitado, limpios: dict) -> dict:
     Devuelve `{"completados": [campos], **datos_completos}`.
     """
     with transaction.atomic():
-        invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
-        if not _abierta(invitado):
-            raise _no_existe()
+        invitado = _bloquear_abierta(invitado)
         llenados = _aplicar_datos_faltantes(invitado, limpios)
         if llenados:
             invitado.save()

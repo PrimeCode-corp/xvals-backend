@@ -162,18 +162,21 @@ def claves_persona(nombres, ap_paterno, correo, telefono, config: ConfiguracionP
     return claves
 
 
+def identidad(nombres, ap_paterno, ap_materno, correo, telefono) -> tuple:
+    """Lo que hace iguales a dos invitados al crear uno a mano (`identicos`) y al restaurar (`eliminados_service`)."""
+    return *(_normalizar(p) for p in (nombres, ap_paterno, ap_materno, correo)), telefono or ""
+
+
 def identicos(evento, datos: dict) -> list:
     """
     Los ya registrados en el evento con los mismos nombres, apellidos, correo y celular que `datos` (validados por
     `InvitadoSerializer`), para avisar al crear uno a mano. Más estricto que la importación a propósito: en una familia es
     normal compartir correo o celular.
     """
-    def nombre(*partes):
-        return tuple(_normalizar(p) for p in partes)
-
-    buscado = nombre(*(datos.get(c) for c in ("nombres", "ap_paterno", "ap_materno")))
+    campos = ("nombres", "ap_paterno", "ap_materno", "correo", "telefono")
+    buscado = identidad(*(datos.get(c) for c in campos))
     mismos = Invitado.objects.filter(evento=evento, correo__iexact=datos["correo"], telefono=datos["telefono"])
-    return [i for i in mismos.order_by("id") if nombre(i.nombres, i.ap_paterno, i.ap_materno) == buscado]
+    return [i for i in mismos.order_by("id") if identidad(*(getattr(i, c) for c in campos)) == buscado]
 
 
 class _Registrados:
@@ -212,24 +215,29 @@ class _Registrados:
         return None, None
 
 
-def _completar(invitado, datos: dict, activos: list, config: ConfiguracionPanel):
+@transaction.atomic
+def _completar(pk: int, datos: dict, activos: list, config: ConfiguracionPanel):
     """
-    Llena solo los datos vacíos del participante con los de la fila. Devuelve (campos completados, errores):
-    `([], None)` si no había nada que completar. Los pases extra no entran: 0 es un valor válido, no un vacío.
+    Llena solo los datos vacíos del participante con los de la fila. Devuelve (invitado, campos completados, errores):
+    sin campos ni errores si no había nada que completar; `(None, [], None)` si lo eliminaron desde que se leyó la
+    lista (se vuelve a leer, bloqueado: guardar reescribe la fila entera y lo devolvería).
+    Los pases extra no entran: 0 es un valor válido, no un vacío.
     """
+    invitado = Invitado.objects.select_for_update().filter(pk=pk).first()
+    if invitado is None:
+        return None, [], None
     vacios = {}
     for campo in ("nombres", "ap_paterno", "ap_materno", "dni", "correo", "telefono"):
         actual = invitado.documento if campo == "dni" else getattr(invitado, campo)
         if campo in activos and datos[campo] and not str(actual or "").strip():
             vacios[campo] = datos[campo]
     if not vacios:
-        return [], None
+        return invitado, [], None
     serializer = InvitadoSerializer(invitado, data=vacios, partial=True, context={"config": config})
     if not serializer.is_valid():
-        return [], _plano(serializer.errors)  # solo errores de formato (DNI, correo o celular inválidos)
-    with transaction.atomic():
-        serializer.save()
-    return list(vacios), None
+        return invitado, [], _plano(serializer.errors)  # solo errores de formato (DNI, correo o celular inválidos)
+    serializer.save()
+    return invitado, list(vacios), None
 
 
 def importar_filas(evento, filas: list, completar: bool = False) -> dict:
@@ -267,9 +275,11 @@ def importar_filas(evento, filas: list, completar: bool = False) -> dict:
             continue
 
         existente, por = registrados.buscar(datos)
+        campos = error = None
+        if existente and completar:
+            existente, campos, error = _completar(existente.pk, datos, activos, config)
         if existente:
             if completar:
-                campos, error = _completar(existente, datos, activos, config)
                 if error:
                     errores.append({"fila": numero, "datos": datos, "errores": error})
                     continue

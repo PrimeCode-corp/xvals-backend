@@ -1,5 +1,6 @@
 """Base de las vistas del panel que trabajan con un quinceaños (`eventos_service`)."""
 from django.conf import settings
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
@@ -90,4 +91,7 @@ class VistaDeEvento(APIView):
     def handle_exception(self, exc):
         if isinstance(exc, eventos_service.EventoError):
             return Response(exc.data, status=exc.status)
+        if isinstance(exc, Invitado.DoesNotExist):
+            # Lo eliminaron entre que la vista lo leyó y el servicio lo bloqueó: el mismo 404 de `invitado()`
+            exc = Http404("No Invitado matches the given query.")
         return super().handle_exception(exc)

@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from rest_framework import serializers
 from api.models import (
-    Evento, Invitado, Envio, Pase, MensajeChat, Mesa,
+    Evento, Invitado, Envio, Pase, MensajeChat, Mesa, Rol, SolicitudDesvinculacion,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
     Tutor, ConfiguracionPanel, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
     configuracion_panel, separar_nombre_completo,
@@ -12,6 +12,7 @@ from api.models import (
 from common.services.utilidades import normalizar_telefono_e164
 from invitations.services import acompanantes_service, eventos_service, plazo_service
 from invitations.services.enlaces import enlace_disponible, enlace_invitacion
+from security.permissions import DUENOS_EDITABLES
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
 
@@ -169,6 +170,24 @@ class ConfiguracionPanelSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class SolicitudDesvinculacionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SolicitudDesvinculacion
+        fields = ['id', 'estado', 'motivo', 'respuesta', 'reporte', 'respuesta_equipo', 'creado_en', 'respondida_en',
+                  'reportada_en']
+        read_only_fields = fields
+
+
+class TextoOpcionalSerializer(serializers.Serializer):
+    """`motivo` al solicitar y `reporte` al reportar."""
+    motivo, reporte = (serializers.CharField(max_length=500, required=False, allow_blank=True, default="") for _ in range(2))
+
+
+class RechazarDesvinculacionSerializer(serializers.Serializer):
+    respuesta = serializers.CharField(max_length=500, error_messages={
+        clave: 'Escribe por qué rechazas la solicitud.' for clave in ('required', 'blank', 'null')})
+
+
 class EventoSerializer(serializers.ModelSerializer):
     """
     `/api/eventos/`. `total_invitados` viene anotado por `eventos_service`; `permisos` son los de `context["rol"]`.
@@ -188,12 +207,13 @@ class EventoSerializer(serializers.ModelSerializer):
     invitacion_expirada = serializers.SerializerMethodField()
     enlace_disponible = serializers.SerializerMethodField()
     permisos = serializers.SerializerMethodField()
+    solicitud_desvinculacion = serializers.SerializerMethodField()
 
     class Meta:
         model = Evento
         fields = ['id', 'nombre_quinceanera', 'fecha', 'hora', 'zona_horaria', 'lugar_nombre', 'lugar_direccion',
                   'lugar_maps_url', 'codigo_vestimenta', 'estado', 'planner', 'anfitrion', 'planner_id',
-                  'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos',
+                  'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos', 'solicitud_desvinculacion',
                   'uuid_publico', 'formato_enlace', 'enlace_disponible', 'creado_en', 'actualizado_en']
         read_only_fields = ['uuid_publico', 'formato_enlace', 'creado_en', 'actualizado_en']
 
@@ -218,6 +238,14 @@ class EventoSerializer(serializers.ModelSerializer):
 
     def get_permisos(self, obj):
         return eventos_service.permisos(self.context["rol"], obj)
+
+    def get_solicitud_desvinculacion(self, obj):
+        """La vigente, para sus dueños y el equipo. Al planner no se le muestra lo que el anfitrión reportó de él."""
+        rol, solicitud = self.context["rol"], eventos_service.solicitud_vigente(obj)
+        if solicitud is None or rol not in DUENOS_EDITABLES:
+            return None
+        datos = SolicitudDesvinculacionSerializer(solicitud).data
+        return {**datos, "reporte": None} if rol == Rol.PLANNER else datos
 
     def validate_zona_horaria(self, value):
         try:
@@ -324,7 +352,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
     """
     nombre_completo = serializers.CharField(max_length=150, required=False)
     dni = serializers.CharField(max_length=8, required=False, allow_blank=True)
-    # Sale de la respuesta vigente. Al editar, una edad distinta la corrige `inscripcion_service.editar_con_edad`
+    # Sale de la respuesta vigente. Al editar, una edad distinta la corrige `inscripcion_service.editar`
     # (solo a un confirmado con inscripción: `puede_editar_edad`), en la respuesta y en lo que se deriva de ella
     edad = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=120, error_messages={
         clave: MENSAJE_EDAD for clave in ('invalid', 'min_value', 'max_value', 'max_string_length')})
@@ -529,7 +557,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             attrs.pop('estado', None)
             attrs.pop('activa', None)
         # La edad no es un dato del registro: al crear se ignora, y al editar solo cuenta una distinta de la
-        # guardada (la vista la saca de aquí y la corrige en la respuesta vigente: `inscripcion_service.editar_con_edad`)
+        # guardada (`inscripcion_service.editar` la saca de aquí y la corrige en la respuesta vigente)
         if attrs.get('edad') is None or self.instance is None or attrs['edad'] == self.instance.edad:
             attrs.pop('edad', None)
         # Compatibilidad: nombre_completo → partes; dni → documento

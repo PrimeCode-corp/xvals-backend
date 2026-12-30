@@ -142,13 +142,13 @@ class AvisarDatos(TipoDeLote):
 class Cancelacion(TipoDeLote):
     """
     Al eliminar varios. `parametros` trae congelados los `destinatarios` y los omitidos (`cancelacion_service.eliminar`):
-    ya eliminados, no se podrían calcular.
+    ya eliminados, no se podrían calcular. A quien restauraron mientras tanto ya no se le avisa.
     """
     tipo = TipoLote.CANCELACION
     con_eliminados = True
 
     def seleccionar(self, base, evento_id, parametros) -> tuple:
-        destinatarios = base.filter(pk__in=parametros["destinatarios"])
+        destinatarios = base.filter(pk__in=parametros["destinatarios"], registro_activo=False)
         return destinatarios.exclude(correo=""), lambda: {
             "omitidos_sin_contacto": destinatarios.filter(correo="").count(), **parametros["omitidos"]}
 

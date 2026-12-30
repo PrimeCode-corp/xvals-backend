@@ -39,11 +39,13 @@ from invitations.views.panel import (
     InvitadoByTokenView,
     InvitadoDetailView,
     InvitadoListCreateView,
+    InvitadosEliminadosView,
     LimpiarRespuestaView,
     ReactivarInvitadoView,
     InscripcionInvitadoView,
     InscribirInvitadoView,
     RespuestasInvitadoView,
+    RestaurarInvitadosView,
     RestaurarRespuestaView,
     RevertirRespuestaView,
 )
@@ -62,7 +64,8 @@ from invitations.views.envios import (
 )
 from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
 from invitations.views.eventos import (
-    DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView, RestaurarEventoView,
+    DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView, RechazarDesvinculacionView,
+    ReportarDesvinculacionView, RestaurarEventoView, SolicitarDesvinculacionView,
 )
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
@@ -130,6 +133,12 @@ urlpatterns = [
     path('eventos/<int:pk>/', EventoDetailView.as_view(), name='evento-detail'),
     path('eventos/eliminados/', EventosEliminadosView.as_view(), name='eventos-eliminados'),
     path('eventos/<int:pk>/desvincular/', DesvincularEventoView.as_view(), name='evento-desvincular'),
+    path('eventos/<int:pk>/solicitar-desvinculacion/', SolicitarDesvinculacionView.as_view(),
+         name='evento-solicitar-desvinculacion'),
+    path('eventos/<int:pk>/rechazar-desvinculacion/', RechazarDesvinculacionView.as_view(),
+         name='evento-rechazar-desvinculacion'),
+    path('eventos/<int:pk>/reportar-desvinculacion/', ReportarDesvinculacionView.as_view(),
+         name='evento-reportar-desvinculacion'),
     path('eventos/<int:pk>/restaurar/', RestaurarEventoView.as_view(), name='evento-restaurar'),
 
     # Opciones del registro de participantes (p. ej. pedir o no el DNI)
@@ -141,6 +150,8 @@ urlpatterns = [
     path('invitados/exportar/columnas/', ColumnasExportacionView.as_view(), name='invitados-exportar-columnas'),
     path('invitados/importar/', ImportarInvitadosExcelView.as_view(), name='invitados-importar'),
     path('invitados/eliminar/', EliminarInvitadosView.as_view(), name='invitados-eliminar'),
+    path('invitados/eliminados/', InvitadosEliminadosView.as_view(), name='invitados-eliminados'),
+    path('invitados/restaurar/', RestaurarInvitadosView.as_view(), name='invitados-restaurar'),
     path('invitados/pedir-datos/', PedirDatosFaltantesView.as_view(), name='invitados-pedir-datos'),
     path('invitados/avisar-datos/', AvisarDatosView.as_view(), name='invitados-avisar-datos'),
     path('invitados/<int:pk>/', InvitadoDetailView.as_view(), name='invitado-detail'),

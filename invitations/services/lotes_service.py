@@ -250,9 +250,19 @@ def iniciar(evento, tipo: str, datos: dict) -> dict:
     return enviar_tanda(*abrir(evento, tipo, TIPOS[tipo].pedido(datos), clave))
 
 
-def abiertos(evento) -> list:
+def sin_terminar(evento):
     """Los que quedaron a medias y aún se pueden retomar, del más reciente al más antiguo."""
-    lotes = LoteEnvio.objects.filter(evento=evento, tipo__in=TIPOS, estado=EstadoLote.EN_CURSO, creado_en__gte=_desde())
+    return LoteEnvio.objects.filter(evento=evento, tipo__in=TIPOS, estado=EstadoLote.EN_CURSO,
+                                    creado_en__gte=_desde()).order_by("-creado_en", "-pk")[:MAX_ABIERTOS]
+
+
+def pendientes(lote) -> set:
+    """Los ids de a quiénes les escribiría si alguien lo continuara ahora."""
+    return {i.pk for i in _faltan(lote)[0]}
+
+
+def abiertos(evento) -> list:
+    """`sin_terminar`, con cuánto les falta."""
     filas = [{"id": lote.pk, "tipo": lote.tipo, "creado_en": lote.creado_en,
-              **avance(lote)[0]} for lote in lotes.order_by("-creado_en", "-pk")[:MAX_ABIERTOS]]
+              **avance(lote)[0]} for lote in sin_terminar(evento)]
     return [f for f in filas if f["pendientes"]]

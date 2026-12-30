@@ -2,8 +2,11 @@
 from rest_framework import status
 from rest_framework.response import Response
 
-from invitations.serializers import EventoEliminadoSerializer, EventoSerializer, RestaurarEventoSerializer
-from invitations.services import eventos_service
+from invitations.serializers import (
+    EventoEliminadoSerializer, EventoSerializer, RechazarDesvinculacionSerializer, RestaurarEventoSerializer,
+    TextoOpcionalSerializer,
+)
+from invitations.services import desvinculacion_service, eventos_service
 from invitations.views.base import VistaDeEvento, actor_de
 from security.permissions import Area
 
@@ -51,7 +54,7 @@ class EventoDetailView(VistaEventos):
     """
     `GET | PATCH | DELETE /api/eventos/<id>/`. Finalizar o reabrir: `PATCH {estado}`. `DELETE` → 204: borrado
     lógico, el equipo puede restaurarlo. 404 `evento_no_encontrado`, también si es ajeno; 403 `evento_con_planner` a su
-    anfitrión. `planner_id` y `anfitrion_id`: mismos errores que en el alta.
+    anfitrión; 409 `solicitud_del_anfitrion` al planner si el anfitrión pidió separarse. `planner_id` y `anfitrion_id`: mismos errores que en el alta.
     """
 
     def get(self, request, pk):
@@ -59,7 +62,7 @@ class EventoDetailView(VistaEventos):
 
     def patch(self, request, pk):
         evento = self.para_escribir(pk)
-        eventos_service.actualizar(self.rol, evento, _validar(request.data, evento))
+        eventos_service.actualizar(actor_de(request), evento, _validar(request.data, evento))
         return Response(self.detalle(pk))
 
     def delete(self, request, pk):
@@ -81,6 +84,36 @@ class DesvincularEventoView(VistaEventos):
         eventos_service.desvincular(actor_de(request), pk, conserva)
         visible = eventos_service.eventos_visibles(actor_de(request)).filter(pk=pk).exists()
         return Response({"conserva": conserva, "evento": self.detalle(pk) if visible else None})
+
+
+class SolicitarDesvinculacionView(VistaEventos):
+    """
+    `POST /api/eventos/<id>/solicitar-desvinculacion/ {motivo?}` → 200 el evento. Solo su anfitrión. Errores de las tres
+    rutas: `desvinculacion_service`.
+    """
+
+    def post(self, request, pk):
+        datos = _limpios(TextoOpcionalSerializer(data=request.data))
+        desvinculacion_service.solicitar(actor_de(request), pk, datos["motivo"])
+        return Response(self.detalle(pk))
+
+
+class RechazarDesvinculacionView(VistaEventos):
+    """`POST /api/eventos/<id>/rechazar-desvinculacion/ {respuesta}` → 200 el evento. Su planner o, reportada, el equipo."""
+
+    def post(self, request, pk):
+        datos = _limpios(RechazarDesvinculacionSerializer(data=request.data))
+        desvinculacion_service.rechazar(actor_de(request), pk, datos["respuesta"])
+        return Response(self.detalle(pk))
+
+
+class ReportarDesvinculacionView(VistaEventos):
+    """`POST /api/eventos/<id>/reportar-desvinculacion/ {reporte?}` → 200 el evento. Solo su anfitrión."""
+
+    def post(self, request, pk):
+        datos = _limpios(TextoOpcionalSerializer(data=request.data))
+        desvinculacion_service.reportar(actor_de(request), pk, datos["reporte"])
+        return Response(self.detalle(pk))
 
 
 class EventosEliminadosView(VistaEventos):
