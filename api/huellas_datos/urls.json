@@ -974,6 +974,25 @@
    "BearerTokenAuthentication"
   ],
   "metodos": [
+   "PUT"
+  ],
+  "name": "invitado-acompanantes",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/invitados/<int:pk>/acompanantes/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "AcompanantesView"
+ },
+ {
+  "area": "invitados",
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
    "GET"
   ],
   "name": "invitado-respuestas",

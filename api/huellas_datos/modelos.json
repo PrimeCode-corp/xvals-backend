@@ -2786,6 +2786,18 @@
     "unique": false
    },
    {
+    "columna": "apellidos",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 150,
+    "nombre": "apellidos",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "columna": "dni",
     "db_default": null,
     "db_index": false,

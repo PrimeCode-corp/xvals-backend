@@ -244,6 +244,7 @@ class SeparacionDeEventosTests(TestCase):
     # Rutas con el id del recurso (`{i}` invitado, `{t}` su token, `{m}` mesa)
     DEL_RECURSO = (
         ("get", "/api/invitados/{i}/"), ("patch", "/api/invitados/{i}/"), ("delete", "/api/invitados/{i}/"),
+        ("put", "/api/invitados/{i}/acompanantes/"),
         ("get", "/api/invitados/{i}/respuestas/"), ("post", "/api/invitados/{i}/respuestas/1/restaurar/"),
         ("post", "/api/invitados/{i}/limpiar-respuesta/"), ("post", "/api/invitados/{i}/revertir-respuesta/"),
         ("post", "/api/invitados/{i}/cancelar/"), ("post", "/api/invitados/{i}/reactivar/"),
@@ -256,7 +257,8 @@ class SeparacionDeEventosTests(TestCase):
         ("post", "/api/envios/lotes/{l}/continuar/"), ("get", "/api/mesas/{m}/"), ("patch", "/api/mesas/{m}/"), ("delete", "/api/mesas/{m}/"),
     )
     # Cuerpo que cada ruta acepta: así, si dejara pasar un recurso ajeno, no la frenaría una validación
-    CUERPO = {"texto": "hola", "message": "resumen", "ingreso": False, "nombres": "Cambiado", "nombre": "Cambiada"}
+    CUERPO = {"texto": "hola", "message": "resumen", "ingreso": False, "nombres": "Cambiado", "nombre": "Cambiada",
+              "acompanantes": [{"nombres": "Cambiado"}]}
 
     def setUp(self):
         cache.clear()

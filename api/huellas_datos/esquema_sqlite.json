@@ -403,7 +403,7 @@
  },
  {
   "name": "pase",
-  "sql": "CREATE TABLE \"pase\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"es_titular\" bool NOT NULL, \"nombre_completo\" varchar(150) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"ingreso_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"dni\" varchar(8) NOT NULL, \"fecha_nacimiento\" date NULL)",
+  "sql": "CREATE TABLE \"pase\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"numero\" smallint unsigned NOT NULL CHECK (\"numero\" >= 0), \"es_titular\" bool NOT NULL, \"nombre_completo\" varchar(150) NOT NULL, \"edad\" smallint unsigned NULL CHECK (\"edad\" >= 0), \"ingreso_en\" datetime NULL, \"creado_en\" datetime NOT NULL, \"invitado_id\" bigint NOT NULL REFERENCES \"invitado\" (\"id\") DEFERRABLE INITIALLY DEFERRED, \"dni\" varchar(8) NOT NULL, \"fecha_nacimiento\" date NULL, \"apellidos\" varchar(150) NULL)",
   "tabla": "pase",
   "type": "table"
  },

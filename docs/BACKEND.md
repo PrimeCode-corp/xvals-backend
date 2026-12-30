@@ -230,6 +230,7 @@ No cambian: la verificación del código, el permiso de un solo uso y sus 401, `
 | `GET/POST /api/invitados/<id>/mensajes/` | Chat de WhatsApp con el invitado. Apagado: 409 `chat_desactivado` |
 | `GET/POST /api/invitados/token/<token>/` | Retirada: 410 `ruta_retirada` |
 | `GET /api/invitados/<id>/inscripcion/` | Lo que debe pedir el formulario de inscripción manual |
+| `PUT /api/invitados/<id>/acompanantes/` | Reemplaza la lista de acompañantes de un invitado (ver "Acompañantes") |
 | `POST /api/invitados/<id>/inscribir/` | Inscripción manual: el anfitrión registra el "sí" por el invitado, sin código |
 | `POST /api/invitados/<id>/cancelar/` y `/reactivar/` | Cancela la invitación (cierra su enlace) o la abre otra vez |
 | `POST /api/invitados/avisar-datos/` | Envía a cada invitado sus datos actuales, por tandas |
@@ -403,6 +404,40 @@ consentimiento. Además se anulan los códigos OTP y permisos pendientes del inv
 
 **Correo al catering.** Si hay alergias y `CATERING_CORREO` está definido, el aviso al catering sale siempre, con
 o sin `avisar`: no es un mensaje al invitado.
+
+### Acompañantes
+
+`PUT /api/invitados/<id>/acompanantes/` con `{"acompanantes": [{"id"?, "nombres"?, "apellidos"?, "dni"?,
+"fecha_nacimiento"?}]}`. La lista es la que queda; todos los datos son opcionales. Responde 200 con el invitado, como en
+el detalle. Puede quien tiene `permisos.gestionar_invitados`, también el anfitrión.
+
+- Con `id` (el de cada elemento de `pases`) se edita; sin él se crea; quien existe y no viene se quita. `[]` los quita a
+  todos. `numero` no identifica a nadie: al quitar a alguien no se renumera a los demás, pero ese número se reutiliza.
+- Un campo ausente no cambia. `dni` y `fecha_nacimiento` se borran con `""` o null; `nombres` y `apellidos`, solo con `""`.
+- Una fila sin datos es válida: un pase extra sin nombre. Si después la puerta corrige a menos sus ingresos, ese pase
+  puede desaparecer (ver "Asistencia").
+- El tope es `pases_asignados`, sea cual sea el estado. Bajar los pases del invitado no borra acompañantes: con sobrantes
+  se puede editar y quitar, no añadir.
+- No cambia `pases_asignados`, `pases_confirmados`, el estado, la respuesta ni el consentimiento. Limpiar la respuesta o
+  volver a un "no" desde el historial sigue borrando a los acompañantes que no ingresaron.
+- Si dos personas editan a la vez, queda lo que guardó la última.
+
+En `pases`, `nombres` y `apellidos` salen null en el titular (los suyos están en el invitado) y en los acompañantes
+registrados antes del 30/12/2026, que solo tienen `nombre_completo`. Reenviar esos null no cambia nada; para separar el
+nombre hay que enviar los dos.
+
+`dni`: 8 dígitos; con el DNI inactivo en Ajustes sale null y lo que llegue se ignora. Repetirlo no es un error.
+`fecha_nacimiento`: `AAAA-MM-DD`, no futura; al cambiarla se recalcula `edad`.
+
+| Error | Cuándo |
+|---|---|
+| 400 `{error, errores: {acompanantes: [{}, {"dni": ["…"]}]}}` | Datos no válidos: un objeto por fila enviada, en su orden (`{}` = sin error). Sin `errores` si no llegó una lista |
+| 409 `cancelado` | La invitación está cancelada |
+| 409 `acompanante_no_encontrado` | Un `id` ya no existe o no es de este invitado: hay que volver a cargarlo |
+| 409 `ingreso_registrado` | Falta en la lista alguien que ya ingresó. Sus datos sí se corrigen |
+| 409 `excede_pases` | Más acompañantes que pases extra; trae `pases_asignados` |
+
+La puerta registra cuántos pases extra entran, no quiénes: `ingreso_en` cae en los primeros libres.
 
 ### "Marcar como confirmado" exige la inscripción
 

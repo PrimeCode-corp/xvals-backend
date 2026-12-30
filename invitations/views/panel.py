@@ -20,11 +20,11 @@ from api.models import (
 from common.red import _ip_cliente
 from invitations.serializers import (
     InvitadoSerializer, ConfiguracionPanelSerializer,
-    RespuestaHistorialSerializer, InscripcionPanelSerializer,
+    RespuestaHistorialSerializer, InscripcionPanelSerializer, validar_acompanantes,
 )
 from invitations.services.enlaces import enlace_de_ejemplo
 from invitations.services import (
-    cancelacion_service, eventos_service, exportacion_service, importacion_service,
+    acompanantes_service, cancelacion_service, eventos_service, exportacion_service, importacion_service,
     inscripcion_service, plazo_service, respuestas_service,
 )
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
@@ -322,6 +322,24 @@ class InvitadoDetailView(VistaDeEvento):
         invitado = self.invitado(pk=pk)
         invitado.eliminar()
         return Response({"message": "Participante eliminado exitosamente."}, status=status.HTTP_204_NO_CONTENT)
+
+
+class AcompanantesView(VistaDeEvento):
+    """
+    `PUT /api/invitados/<id>/acompanantes/ {acompanantes: [{id?, nombres?, apellidos?, dni?, fecha_nacimiento?}]}`:
+    reemplaza la lista de acompañantes (`acompanantes_service`). 200 con el invitado; 400 `{error, errores?}`; 409 con
+    `motivo` en `cancelado|acompanante_no_encontrado|ingreso_registrado|excede_pases`.
+    """
+    area = Area.INVITADOS
+
+    def put(self, request, pk):
+        invitado = self.invitado(pk=pk)
+        try:
+            lista = validar_acompanantes(request.data, configuracion_panel(invitado.evento_id))
+            invitado = acompanantes_service.reemplazar(invitado, lista)
+        except acompanantes_service.AcompanantesError as e:
+            return Response(e.data, status=e.status)
+        return Response(InvitadoSerializer(invitado).data)
 
 
 class RespuestasInvitadoView(VistaDeEvento):

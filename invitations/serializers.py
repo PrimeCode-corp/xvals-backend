@@ -10,7 +10,7 @@ from api.models import (
     configuracion_panel, separar_nombre_completo,
 )
 from common.services.utilidades import normalizar_telefono_e164
-from invitations.services import eventos_service, plazo_service
+from invitations.services import acompanantes_service, eventos_service, plazo_service
 from invitations.services.enlaces import enlace_disponible, enlace_invitacion
 
 NOMBRE_PERSONA = r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' \-]+$"
@@ -84,13 +84,16 @@ def ocultar_inactivos(data: dict, config: ConfiguracionPanel) -> dict:
 
 
 class PaseSerializer(serializers.ModelSerializer):
+    """`nombres` y `apellidos`: los del acompañante; null si nunca se separaron, y en el titular."""
     class Meta:
         model = Pase
-        fields = ['numero', 'es_titular', 'nombre_completo', 'dni', 'fecha_nacimiento', 'edad', 'ingreso_en']
+        fields = ['id', 'numero', 'es_titular', 'nombre_completo', 'dni', 'fecha_nacimiento', 'edad', 'ingreso_en']
         read_only_fields = fields
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data['nombres'], data['apellidos'] = (
+            (None, None) if instance.es_titular else acompanantes_service.partes(instance))
         if not dni_visible(self):
             data['dni'] = None
         return data
@@ -259,6 +262,52 @@ class TutorSerializer(serializers.ModelSerializer):
 
 
 # Lo único que el panel exige (crear, editar, importar). Los "obligatorios" de Ajustes rigen solo el formulario público
+class AcompananteSerializer(serializers.Serializer):
+    """
+    Una fila de `PUT /api/invitados/<id>/acompanantes/` (`acompanantes_service`). Lo ausente no cambia; en `nombres` y
+    `apellidos` tampoco null, que es como salen los que nunca se separaron.
+    """
+    id = serializers.IntegerField(required=False, allow_null=True)
+    nombres = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True)
+    apellidos = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True)
+    dni = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    fecha_nacimiento = serializers.DateField(required=False, allow_null=True, error_messages={
+        'invalid': 'Ingresa una fecha válida (AAAA-MM-DD).'})
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = {**data}
+            if not dni_visible(self):
+                data.pop('dni', None)  # inactivo en Ajustes: se conserva el guardado
+            if data.get('fecha_nacimiento') == '':
+                data['fecha_nacimiento'] = None
+        return super().to_internal_value(data)
+
+    def validate_dni(self, value):
+        return _validar_dni(value)
+
+    def validate_fecha_nacimiento(self, value):
+        return _validar_fecha_nacimiento(value)
+
+
+def validar_acompanantes(datos, config: ConfiguracionPanel) -> list:
+    """Las filas limpias de `{acompanantes: [...]}`. 400 si no es una lista o si alguna fila tiene errores."""
+    lista = datos.get('acompanantes') if isinstance(datos, dict) else None
+    if not isinstance(lista, list):
+        raise acompanantes_service.AcompanantesError(400, {'error': 'Envía `acompanantes` con una lista.'})
+    filas = [AcompananteSerializer(data=fila, context={'config': config}) for fila in lista]
+    errores = [{} if fila.is_valid() else dict(fila.errors) for fila in filas]
+    vistos = set()
+    for fila, error in zip(filas, errores):
+        pk = None if error else fila.validated_data.get('id')
+        if pk is not None and pk in vistos:
+            error['id'] = ['Este acompañante está repetido en la lista.']
+        vistos.add(pk)
+    if any(errores):
+        raise acompanantes_service.error_en_filas(errores)
+    return [fila.validated_data for fila in filas]
+
+
 MENSAJES_CONTACTO = {'correo': 'Ingresa el correo.', 'telefono': 'Ingresa el celular.'}
 MENSAJE_EDAD = 'Ingresa una edad entre 1 y 120.'
 

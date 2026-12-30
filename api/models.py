@@ -635,6 +635,8 @@ class Pase(models.Model):
     numero = models.PositiveSmallIntegerField()
     es_titular = models.BooleanField(default=False)
     nombre_completo = models.CharField(max_length=150, blank=True)
+    # Dónde se separa `nombre_completo` en un acompañante; null = nunca se separó (`acompanantes_service.partes`)
+    apellidos = models.CharField(max_length=150, null=True, blank=True)
     dni = models.CharField(max_length=8, blank=True)
     fecha_nacimiento = models.DateField(null=True, blank=True)
     edad = models.PositiveSmallIntegerField(null=True, blank=True)

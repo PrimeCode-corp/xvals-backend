@@ -27,6 +27,7 @@ from messaging.views import (
     ConfiguracionCorreoView, ConfiguracionWABAView, CorreoTestView, MetaWebhookView, WABATestConnectionView,
 )
 from invitations.views.panel import (
+    AcompanantesView,
     api_status,
     CancelarInvitadoView,
     ChatAssistantView,
@@ -149,6 +150,7 @@ urlpatterns = [
     # Inscripción manual: el anfitrión llena el formulario del "sí" por el invitado (sin código)
     path('invitados/<int:pk>/inscripcion/', InscripcionInvitadoView.as_view(), name='invitado-inscripcion'),
     path('invitados/<int:pk>/inscribir/', InscribirInvitadoView.as_view(), name='invitado-inscribir'),
+    path('invitados/<int:pk>/acompanantes/', AcompanantesView.as_view(), name='invitado-acompanantes'),
     path('invitados/<int:pk>/respuestas/', RespuestasInvitadoView.as_view(), name='invitado-respuestas'),
     path('invitados/<int:pk>/respuestas/<int:rid>/restaurar/', RestaurarRespuestaView.as_view(),
          name='invitado-respuesta-restaurar'),
