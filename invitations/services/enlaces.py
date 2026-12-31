@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from django.conf import settings
 
-from api.models import FormatoEnlace
+from api.models import FormatoEnlace, InvitacionWeb
 
 HOSTS_LOCALES = {"localhost", "127.0.0.1", "0.0.0.0"}
 
@@ -54,8 +54,22 @@ def enlace_de_ejemplo(evento) -> str:
 
 
 def enlace_disponible(evento) -> bool:
-    """Si ya hay un sitio que abre los enlaces de ese evento: todavía ninguno atiende el formato con UUID."""
-    return evento.formato_enlace == FormatoEnlace.TOKEN
+    """
+    Si hay un sitio que abre los enlaces de ese evento: su tarjeta está publicada. Los de formato `token` tienen el suyo
+    desde antes, así que solo dejan de abrir si se retiran.
+    """
+    if evento.formato_enlace == FormatoEnlace.TOKEN:
+        return evento.invitacion_web != InvitacionWeb.RETIRADA
+    return evento.invitacion_web == InvitacionWeb.PUBLICADA
+
+
+def error_sin_enlace(evento) -> dict | None:
+    """`{motivo, error}` si no hay que mandar a nadie a su enlace (`enlace_disponible`); None si se puede."""
+    if enlace_disponible(evento):
+        return None
+    porque = ("fue retirada" if evento.invitacion_web == InvitacionWeb.RETIRADA else "todavía no está publicada")
+    return {"motivo": "enlace_no_disponible",
+            "error": f"La invitación web de este quinceaños {porque}: el enlace no abriría."}
 
 
 def es_su_evento(invitado, uuid_evento) -> bool:

@@ -287,7 +287,7 @@ class BloqueoLoginTests(TestCase):
         self.assertIn("Retry-After", res.headers)
 
     def test_token_cliente_429_conserva_detail(self):
-        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"login": "1/min"}):
+        with patch("rest_framework.throttling.ScopedRateThrottle.THROTTLE_RATES", {"credencial": "1/min"}):
             self.client.post("/api/auth/token", {"auth_token": "x", "secret_token": "y"}, format="json")
             res = self.client.post("/api/auth/token", {"auth_token": "x", "secret_token": "y"}, format="json")
         self.assertEqual(res.status_code, 429)

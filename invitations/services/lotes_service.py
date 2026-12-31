@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from api.models import EstadoLote, EstadoMensajeLote, Evento, Invitado, LoteEnvio, MensajeLote, TipoLote
 from invitations.services import avisos_service, envio_masivo_service, pedir_datos_service
+from invitations.services.enlaces import error_sin_enlace
 from invitations.services.utilidades_lote import LoteError
 
 logger = logging.getLogger(__name__)
@@ -148,6 +149,8 @@ def _detencion(resultado: dict):
                 "reintentar_en": None}
     if codigo == "EVENTO_ELIMINADO":
         return {"motivo": "evento_eliminado", "error": resultado["error"], "reintentar_en": None}
+    if codigo == "ENLACE_NO_DISPONIBLE":  # los que faltan siguen pendientes, por si se publica
+        return {"motivo": "enlace_no_disponible", "error": resultado["error"], "reintentar_en": None}
     return None
 
 
@@ -245,9 +248,15 @@ def enviar_tanda(lote, retomado: bool = True) -> dict:
 
 
 def iniciar(evento, tipo: str, datos: dict) -> dict:
-    """Abre (o retoma) el lote que pide `datos`, el cuerpo de la petición, y envía su primera tanda."""
-    clave = validar_clave(datos.get("clave"))
-    return enviar_tanda(*abrir(evento, tipo, TIPOS[tipo].pedido(datos), clave))
+    """
+    Abre (o retoma) el lote que pide `datos`, el cuerpo de la petición, y envía su primera tanda. 409
+    `enlace_no_disponible` si el enlace del evento no abre: lo que se pide por aquí siempre lo lleva.
+    """
+    clave, pedido = validar_clave(datos.get("clave")), TIPOS[tipo].pedido(datos)
+    sin_enlace = error_sin_enlace(evento)
+    if sin_enlace:
+        raise LoteError(409, sin_enlace)
+    return enviar_tanda(*abrir(evento, tipo, pedido, clave))
 
 
 def sin_terminar(evento):

@@ -118,7 +118,7 @@ mesa que tenía. El equipo puede verlos y restaurarlos: ver "Invitados eliminado
 |---|---|---|
 | Usuario del panel | `POST /api/auth/login` → `access_token` (60 min) + `refresh_token` (7 días) | Todo |
 | Cliente `panel` | `POST /api/auth/token` con AUTH TOKEN + SECRET TOKEN | Todo salvo credenciales (WABA, Mailtrap) |
-| Cliente `invitacion` | Igual | Solo los endpoints de la invitación pública |
+| Cliente `invitacion` | Igual | Solo los endpoints de la invitación pública; el de un quinceaños, solo sus invitados |
 | Permiso del OTP | `POST …/otp/verificar/` | Solo `POST /api/respuestas/`, una vez |
 
 El frontend público de la invitación **solo** debe llevar un token de acceso `invitacion`: lo que va en un build de
@@ -134,6 +134,7 @@ navegador es público.
 | ↳ clave `evento` (29/12/2026) | `{nombre_quinceanera, fecha, hora, zona_horaria, lugar_nombre, lugar_direccion, lugar_maps_url, codigo_vestimenta}` del quinceaños del invitado. `fecha` es `YYYY-MM-DD` y `hora`, `HH:MM:SS` en la zona del evento. Lo que no esté registrado va en null. No viene en los 404 ni en el 410 |
 | `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos (5 min) por correo; WhatsApp solo de respaldo. Reglas y errores en "Pedir el código". 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
 | `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
+| `GET /api/tarjeta/` | Lo que la tarjeta de un quinceaños muestra solo con su credencial (ver "Tarjeta y credencial por quinceaños") |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
 | `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). 410 `plazo_vencido` pasada la fecha límite. |
 
@@ -216,6 +217,8 @@ No cambian: la verificación del código, el permiso de un solo uso y sus 401, `
 | `GET/PATCH/DELETE /api/eventos/<id>/` | Detalle, edición y eliminación (lógica) de un quinceaños |
 | `POST /api/eventos/<id>/desvincular/` | Separa al planner y al anfitrión eligiendo quién lo conserva (ver "Roles") |
 | `POST /api/eventos/<id>/solicitar-desvinculacion/`, `/rechazar-desvinculacion/`, `/reportar-desvinculacion/` | El anfitrión pide separarse de su planner (ver "Solicitud de desvinculación") |
+| `GET/POST /api/eventos/<id>/credencial/`, `POST …/credencial/rotar/`, `POST …/credencial/revocar/` | La credencial de API de su tarjeta; solo superadmin y administrador (ver "Tarjeta y credencial por quinceaños") |
+| `POST /api/eventos/<id>/invitacion-web/` | Marca su tarjeta como publicada o retirada; solo superadmin y administrador |
 | `GET/POST /api/invitados/` | Lista (solo activos, `?search=`) y registro |
 | `GET/PATCH/DELETE /api/invitados/<id>/` | Detalle, edición y eliminación (lógica) |
 | `POST /api/invitados/eliminar/` | Eliminación de varios: `{ "ids": [1, 2], "avisar"? }`; con `avisar` les avisa que su invitación se canceló |
@@ -581,7 +584,8 @@ Error de validación: 400 `{error, errores: {campo: [...]}}`.
 | `invitacion_expira_en`, `invitacion_expirada` | ISO con desfase o null, bool | Solo lectura. Las 23:59:59 de `fecha`, en su zona; null y false sin fecha. No dependen de `estado` |
 | `uuid_publico` | UUID | Solo lectura. Va en los enlaces de los invitados; nunca cambia |
 | `formato_enlace` | `token` \| `uuid` | Solo lectura. Ver "Enlaces de la invitación" |
-| `enlace_disponible` | bool | Solo lectura. False si todavía no hay un sitio que abra los enlaces de ese formato. No bloquea nada |
+| `invitacion_web` | `sin_tarjeta` \| `publicada` \| `retirada` | Solo lectura aquí: se cambia con `POST /api/eventos/<id>/invitacion-web/` |
+| `enlace_disponible` | bool | Solo lectura. Si sus enlaces abren. En false no se puede invitar: 409 `enlace_no_disponible` (ver "Tarjeta y credencial por quinceaños") |
 | `permisos` | objeto de bool | Solo lectura. Lo que puede quien llama en ese evento (ver "Roles") |
 | `total_invitados` | entero | Solo lectura, sin los eliminados |
 | `creado_en`, `actualizado_en` | fecha y hora | Solo lectura |
@@ -653,9 +657,8 @@ El token es el mismo de siempre y sigue siendo el secreto: el UUID es público y
 invitado, 404, igual que un token inexistente. En un evento `uuid` es obligatorio: así el sitio de `/i/<token>`, que
 lleva datos fijos de una familia, no abre la invitación de otra. `POST /api/respuestas/` no lo lleva.
 
-**Pendiente para invitar desde un evento `uuid`:**
+**Para invitar desde un evento `uuid`** su tarjeta tiene que estar publicada (sección siguiente).
 
-- Un sitio que atienda `/<uuid>/i/<token>`. Hoy no existe: `enlace_disponible` es false, pero los envíos no se bloquean.
 - Solo si algún día se vuelve a invitar por la API de WhatsApp (hoy ninguna plantilla con enlace se envía): plantillas
   nuevas aprobadas por Meta. La URL del botón queda fija al aprobarlas, y las actuales dicen
   `https://www.xvals.net/i/{{1}}`: el texto llevaría el enlace correcto y el botón, uno que da "no se encontró". Hacen
@@ -664,6 +667,139 @@ lleva datos fijos de una familia, no abre la invitación de otra. `POST /api/res
 
 **Quién tiene el token** abre los datos enmascarados y puede pedir el código, que llega al contacto del invitado. El panel
 entrega el token a todos los roles que ven al invitado, también al `cliente` de solo lectura.
+
+### Tarjeta y credencial por quinceaños (30/12/2026)
+
+Las invitaciones públicas vivirán en un proyecto estático aparte (`invitaciones.xvals.net`), con la tarjeta de cada
+quinceaños en su carpeta. Cada tarjeta usa la credencial de su quinceaños. Migración `0044_credencial_por_evento`;
+`credencial_service.py`, `enlaces.py`.
+
+**La credencial es pública.** La tarjeta es estática: cualquiera puede leer su AUTH TOKEN y su SECRET TOKEN en el navegador.
+Lo que protege los datos es que solo alcanza a un quinceaños, más el token del invitado, el código y los límites. Es un
+`ClienteApi` con acceso `invitacion` y `evento`; la base impide que una credencial de evento tenga acceso `panel`.
+
+Las cuatro rutas son de superadmin y administrador (`permisos.gestionar_credencial`); los demás, 403 `sin_permiso`:
+
+| Ruta | Respuesta | 409 |
+|---|---|---|
+| `GET /api/eventos/<id>/credencial/` | 200 `{credencial}` (null si nunca se generó) | |
+| `POST /api/eventos/<id>/credencial/` | 201 `{credencial, secret_token}` | `credencial_existente` |
+| `POST /api/eventos/<id>/credencial/rotar/` | 200 `{credencial, secret_token}`: mismo AUTH, otro SECRET | `sin_credencial` |
+| `POST /api/eventos/<id>/credencial/revocar/` | 200 `{credencial}`, con `activa: false` | `sin_credencial` |
+
+- `credencial`: `{auth_token, activa, creada_en, rotada_en, ultimo_uso}`. `secret_token` solo viene al generar y al rotar: no
+  se puede volver a ver.
+- **Rotar o revocar deja sin servicio a la tarjeta publicada** hasta que se despliegue con el par nuevo. Revocada, se genera
+  otra con otro AUTH.
+- Con ella, `/api/invitacion/<token>/…` responde a un invitado de otro quinceaños el mismo 404 que a un token inexistente.
+  `?evento=<uuid>` sigue siendo obligatorio en los eventos `uuid`. No abre ninguna ruta del panel.
+- Eliminar el quinceaños no la toca: se puede canjear, pero toda llamada da 404. Al restaurarlo vuelve a servir la misma.
+- Las credenciales globales (`manage.py cliente_api crear`) siguen igual y alcanzan a todos los eventos.
+- Volver al código anterior a la 0044 convierte estas credenciales en globales: revocarlas antes.
+
+**`GET /api/tarjeta/`**, con el Bearer de la credencial de un quinceaños:
+
+```json
+{"uuid_publico": "…", "invitacion_web": "publicada",
+ "evento": {"nombre_quinceanera": "Lía", "fecha": "2027-05-01", "hora": "20:00:00", "zona_horaria": "America/Lima",
+            "codigo_vestimenta": "Elegante"}}
+```
+
+`evento` es null si está `retirada`. 404 si el quinceaños se eliminó; 403 `credencial_sin_evento` con una credencial global o un
+usuario. **No trae el lugar a propósito**: lo puede leer quien no está invitado, y es la fiesta de una menor. El lugar viene en
+`evento` de `GET /api/invitacion/<token>/`. Tampoco trae el regalo: la base tiene esos campos, pero nada permite editarlos.
+
+**Estado de la invitación web** (`invitacion_web`). No cambia solo ni caduca. `POST /api/eventos/<id>/invitacion-web/ {estado}` →
+200 el evento; 400 `errores.estado`. Superadmin y administrador (`permisos.gestionar_invitacion_web`), de cualquier estado a
+cualquier otro.
+
+| Estado | Cuándo se marca | API pública de sus invitados | `enlace_disponible` |
+|---|---|---|---|
+| `sin_tarjeta` | Así nace | Funciona, para poder probar la tarjeta | false (true si el formato es `token`: su sitio es otro) |
+| `publicada` | El pull request se fusionó y se desplegó | Funciona | true |
+| `retirada` | El equipo lo decide | 410 `invitacion_retirada` en todas las rutas | false |
+
+El 410 `invitacion_retirada` va después del 404 (no existe, cancelada, evento eliminado) y antes de `invitacion_expirada`.
+
+**Con `enlace_disponible` en false no se invita.** Responden 409 `{motivo: "enlace_no_disponible", error}` sin enviar ni guardar
+nada: `enviar-correo/`, `enviar-masivo-correo/`, `pedir-datos/`, `avisar-datos/` e `invitacion-manual/` (`GET` y `POST`). Si se retira
+con un envío a medias, la siguiente tanda trae ese motivo en `detenido`: los que faltan siguen pendientes y salen si se vuelve
+a publicar. Siguen saliendo el código, la confirmación y el aviso de cancelación. Antes salían correos con un enlace roto.
+
+**Límites.** Las rutas públicas comparten 30 peticiones por minuto por IP (`THROTTLE_INVITACION`); canjear la credencial
+(`/auth/token`) tiene su propio contador, `THROTTLE_CREDENCIAL`, que sin variable vale lo mismo; ya no gasta el del login. No hay límite por credencial: siendo pública,
+cualquiera podría agotarlo y dejar sin invitación a todos los invitados de ese quinceaños.
+
+#### Guía para construir una tarjeta
+
+La API es `https://api.xvals.net/api` (QA: `https://qa-api.xvals.net/api`). La página se abre en `/<uuid_publico>/i/<token>` y también
+en `…/confirmar` y `…/datos`. `<token>` es el secreto del invitado. Todo va y vuelve en JSON.
+
+1. **Bearer.** `POST /auth/token {auth_token, secret_token}` → `{access_token, expira_en}`. Dura `expira_en` segundos: guardarlo en
+   `sessionStorage` y reutilizarlo, no pedir uno por llamada. Con 401 en otra llamada, pedir uno nuevo una sola vez.
+2. **Estado, opcional.** `GET /tarjeta/`. Con `retirada`, mostrar la página genérica.
+3. **Invitación.** `GET /invitacion/<token>/?evento=<uuid>` → nombre, contactos enmascarados, `evento` (con el lugar) y qué pide el
+   formulario: `campos`, `campos_obligatorios`, `datos_faltantes_si_asiste`, `datos_opcionales`, `canal_otp`, `bloqueada`,
+   `respuestas_cerradas`. No escribir esas reglas en la tarjeta: cambian por quinceaños.
+4. **Código.** `POST /invitacion/<token>/otp/?evento=<uuid> {}`. Ofrecer WhatsApp solo cuando lo diga `alternativa`.
+5. **Verificar.** `POST /invitacion/<token>/otp/verificar/?evento=<uuid> {canal, otp}`, con el `canal` que devolvió el paso 4 →
+   `token` (el permiso), `expira_en` y los datos completos.
+6. **Responder.** `POST /respuestas/` con `Authorization: Bearer <permiso>`, no el de la credencial, y sin `?evento=`:
+   `{codigo: <token del invitado>, asistencia: "si" | "no", …}`. Campos, todos como texto: `edad`, `consentimiento` (`on` desde los
+   14 años; `tutor` antes, con `tutor_nombre`, `tutor_dni` y `tutor_parentesco`: `Madre`, `Padre` o `Tutor legal`), `alergias`, `mensaje`
+   y los de `datos_faltantes_si_asiste` y `datos_opcionales`. El permiso sirve para una sola respuesta.
+7. **Completar datos** (`…/datos`): `POST /invitacion/<token>/datos/?evento=<uuid>`, también con el permiso, que no se gasta.
+
+| Respuesta | Qué mostrar |
+|---|---|
+| 404, 410 `invitacion_retirada` | Página genérica, sin decir cuál de los casos es |
+| 410 `invitacion_expirada` | La invitación ya venció |
+| 410 `plazo_vencido` | El `error` de la respuesta: ya no se puede responder |
+| 401 con `pedir_otp: true` | Volver a pedir el código |
+| 400 con `errores` | Cada mensaje junto a su campo |
+| 409 | El `error`; con `motivo: "datos_incompletos"`, llevar a completar datos |
+| 429 | Esperar `reenviar_en` segundos (`reintentar_en` en `/auth/token`) |
+| 502 `envio_fallido` | El `error`, y WhatsApp si viene `alternativa` |
+
+**Nunca:**
+
+- Escribir en los archivos el lugar, la dirección o el mapa. Cualquiera con la ruta los leería sin ser invitado: se muestran
+  solo con lo que devuelve `GET /invitacion/<token>/`. Lo mismo con nombres, correos o celulares de invitados.
+- Guardar el código, el permiso o los datos del invitado en `localStorage`, `sessionStorage`, cookies o la URL: solo en memoria.
+  Todas las tarjetas comparten dominio, así que una puede leer lo que otra guardó.
+- Enviar datos o el token del invitado a otro servidor: ni analítica, ni registro de errores, ni formularios de terceros.
+- Cargar scripts de terceros. Tipografías e imágenes, dentro de la carpeta.
+- Insertar como HTML un texto que viene de la API: siempre como texto.
+- Usar una credencial global, una del panel o la de otro quinceaños.
+
+**Revisión del equipo antes de aprobar un pull request:**
+
+- [ ] Sin lugar, dirección, mapa ni datos personales en los archivos (también en imágenes y sus metadatos).
+- [ ] Sin scripts ni rastreadores de terceros, ni código ofuscado o minificado que no se pueda leer.
+- [ ] Las únicas llamadas de red van a la API de XVals.
+- [ ] Códigos, permisos y datos del invitado solo en memoria.
+- [ ] La credencial es la de ese quinceaños y ese entorno (`GET /tarjeta/` devuelve su `uuid_publico`).
+- [ ] El pull request solo toca su carpeta.
+
+**Probar en local.** Contra QA, con un quinceaños de prueba e invitados inventados cuyo correo sea del propio desarrollador, y
+la credencial de ese evento en QA. Sin tocar CORS: el servidor de desarrollo hace de intermediario y el navegador solo habla
+con localhost. Con Vite, y la API en `/api`:
+
+```js
+server: { proxy: { '/api': { target: 'https://qa-api.xvals.net', changeOrigin: true } } }
+```
+
+**Variables en Railway** para `invitaciones.xvals.net`:
+
+| Variable | Producción | QA |
+|---|---|---|
+| `CORS_ALLOWED_ORIGINS` | Agregar `https://invitaciones.xvals.net` a los que ya tiene | Agregar el dominio de QA del sitio, si lo hay |
+| `CORS_ALLOW_ALL_ORIGINS` | `False` | `False` |
+| `INVITACION_BASE_URL` | `https://invitaciones.xvals.net`, cuando el sitio ya atienda enlaces | El dominio de QA del sitio |
+| `THROTTLE_CREDENCIAL` | Opcional: sin ella vale lo que `THROTTLE_INVITACION` (30/min) | Igual |
+
+Nunca poner `localhost` en los orígenes de producción. `INVITACION_BASE_URL` es una sola: al cambiarla, los mensajes nuevos de los
+quinceaños de formato `token` también apuntan al dominio nuevo; los ya enviados conservan el anterior.
 
 ### Invitados eliminados (30/12/2026)
 
@@ -721,7 +857,7 @@ su `area`. Donde este documento dice "el rol `cliente` solo lee", planner y anfi
 El administrador hace todo en todos los eventos, menos las credenciales, el diagnóstico y cambiar roles.
 
 **`permisos` de un evento:** `editar` (incluye finalizar y reabrir), `eliminar`, `configurar`, `gestionar_invitados`, `restaurar_invitados` (ver y restaurar los eliminados: solo el equipo),
-`gestionar_mesas`, `registrar_asistencia`, `exportar`, `ver_envios`, `enviar`, `invitar_manual`, `chat` (false con el chat apagado), `asistente`, `asignar_planner`,
+`gestionar_invitacion_web` y `gestionar_credencial` (solo el equipo; ver "Tarjeta y credencial por quinceaños"), `gestionar_mesas`, `registrar_asistencia`, `exportar`, `ver_envios`, `enviar`, `invitar_manual`, `chat` (false con el chat apagado), `asistente`, `asignar_planner`,
 `asignar_anfitrion`, `desvincular_anfitrion` (quitarlo con `PATCH`), `desvincular` (true solo si tiene planner y anfitrión), `conservar_planner` (si ahora puede desvincular con `conserva: "planner"`),
 `crear_anfitrion` (false si ya tiene), y `solicitar_desvinculacion`, `reportar_desvinculacion`, `rechazar_desvinculacion` (lo que
 quien llama puede hacer ahora mismo con la solicitud).
@@ -803,7 +939,7 @@ true para el planner y el equipo mientras haya planner y anfitrión; false para 
 | `reportada` | — | — | rechazar | false | false |
 | `rechazada` por el equipo (`reportada_en` con fecha) | solicitar | — | — | true | true |
 
-**Orden de despliegue:** backend (migraciones 0034 a 0043), panel de administración, `convertir_clientes`, invitación
+**Orden de despliegue:** backend (migraciones 0034 a 0044), panel de administración, `convertir_clientes`, invitación
 pública sin datos fijos de un evento y, recién entonces, un segundo quinceaños. Con el panel anterior, un usuario ya
 convertido no podría iniciar sesión: no conoce el rol `anfitrion`.
 
@@ -1064,7 +1200,7 @@ error la fila repetida dentro del archivo.
 
 - `GET` → `{telefono: "51987654321", texto, enlace, url: "https://wa.me/51987654321?text=…"}`. No registra nada.
 - `POST` sin cuerpo → 200 con el invitado. Deja la marca; repetirlo agrega otra y no se puede deshacer.
-- 409 `cancelado` (también anulada), `datos_incompletos` (con `datos_faltantes`) o `sin_telefono`, en los dos.
+- 409 `cancelado` (también anulada), `enlace_no_disponible`, `datos_incompletos` (con `datos_faltantes`) o `sin_telefono`, en los dos.
 - Cada invitado trae `invitacion_manual: {registrada_en, registrada_por, total} | null` (la última; `registrada_por` es el
   nombre, o null si fue una aplicación). El sistema no sabe si el mensaje llegó a salir.
 - No es un envío: no aparece en `/envios/` ni en las estadísticas, y `omitir_enviados` no lo cuenta.
@@ -1072,7 +1208,7 @@ error la fila repetida dentro del archivo.
 **Invitar por correo a uno** (`POST /api/invitados/<id>/enviar-correo/`): 200 `{success: true, envio_id, message_id, sandbox,
 message}`. No usa 502 (ese es solo del código de la invitación pública).
 
-- 409 `{motivo, error}`: `cancelado`, `datos_incompletos` (con `datos_faltantes`) o `sin_correo`. No se intentó.
+- 409 `{motivo, error}`: `cancelado`, `enlace_no_disponible`, `datos_incompletos` (con `datos_faltantes`) o `sin_correo`. No se intentó.
 - 400 `{success: false, error, code, envio_id}`, sin `motivo`: no salió y quedó como fallido en el historial, o `dudoso: true` si no se sabe
   (ver "Dudoso").
 
@@ -1086,6 +1222,7 @@ del historial.
 | `NETWORK_ERROR` | No se pudo contactar a Mailtrap o no respondió en 15 s (10 en un envío a varios). Con `dudoso: true` si pudo salir | todos |
 | Un número como texto (`"401"`, `"429"`, `"500"`…) | El status HTTP con el que Mailtrap no lo aceptó | todos |
 | `EVENTO_ELIMINADO` | Eliminaron el quinceaños justo antes de enviar. No queda en el historial ni trae `envio_id` | todos |
+| `ENLACE_NO_DISPONIBLE` | Retiraron la tarjeta del quinceaños justo antes de enviar. No queda en el historial ni trae `envio_id` | los que llevan a la invitación |
 | `ERROR_INTERNO` | Fallo imprevisto del servidor al preparar un envío a varios; el detalle queda en su log | envíos a varios |
 | Sin `code` (`null` en `confirmacion`) | Fallo imprevisto del servidor; el detalle queda en su log | avisos y confirmación |
 
@@ -1120,8 +1257,8 @@ panel pide la siguiente hasta `terminado: true`. No hay cola: si nadie la pide, 
 | `omitidos_*` | De todo el lote, recalculados en cada respuesta: no se suman. `omitidos_ya_enviados` y `omitidos_dudosos` están siempre |
 
 `detenido.motivo`: `limite_proveedor` (429; `reintentar_en` sale de `Retry-After` o es 60), `proveedor_no_responde` (sin
-conexión, sin respuesta o 5xx; 60), y con `reintentar_en` null `credenciales_rechazadas` (401 o 403), `correo_sin_configurar` y
-`evento_eliminado`.
+conexión, sin respuesta o 5xx; 60), y con `reintentar_en` null `credenciales_rechazadas` (401 o 403), `correo_sin_configurar`,
+`evento_eliminado` y `enlace_no_disponible`.
 
 **Nadie recibe dos veces lo mismo:**
 

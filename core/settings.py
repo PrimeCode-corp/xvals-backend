@@ -317,6 +317,9 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'invitacion': os.getenv('THROTTLE_INVITACION', '30/min'),
         'login': os.getenv('THROTTLE_LOGIN', '10/min'),
+        # Canjear una credencial (`/api/auth/token`): lo hace cada visita a una tarjeta, así que sin variable vale lo
+        # mismo que la invitación y nunca corta antes que ella
+        'credencial': os.getenv('THROTTLE_CREDENCIAL') or os.getenv('THROTTLE_INVITACION', '30/min'),
         # Recuperación de contraseña (olvidé / validar / restablecer)
         'recuperacion': os.getenv('THROTTLE_RECUPERACION', '10/min'),
     },

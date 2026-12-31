@@ -163,6 +163,22 @@
     "unique": false
    },
    {
+    "columna": "evento_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "evento",
+    "max_length": null,
+    "nombre": "evento",
+    "null": true,
+    "on_delete": "CASCADE",
+    "primary_key": false,
+    "related_name": "credencial",
+    "tipo": "OneToOneField",
+    "unique": true
+   },
+   {
     "columna": "activo",
     "db_default": null,
     "db_index": false,
@@ -217,7 +233,13 @@
     "unique": false
    }
   ],
-  "constraints": [],
+  "constraints": [
+   {
+    "fields": [],
+    "name": "cliente_api_de_evento_sin_panel",
+    "tipo": "CheckConstraint"
+   }
+  ],
   "default_manager": "objects",
   "indices": [],
   "m2m": [],
@@ -1566,6 +1588,18 @@
     "default": "FormatoEnlace.TOKEN",
     "max_length": 8,
     "nombre": "formato_enlace",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "invitacion_web",
+    "db_default": "InvitacionWeb.SIN_TARJETA",
+    "db_index": false,
+    "default": "InvitacionWeb.SIN_TARJETA",
+    "max_length": 12,
+    "nombre": "invitacion_web",
     "null": false,
     "primary_key": false,
     "tipo": "CharField",

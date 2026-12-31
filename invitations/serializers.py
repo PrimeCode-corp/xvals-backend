@@ -6,7 +6,7 @@ from rest_framework import serializers
 from api.models import (
     Evento, Invitado, Envio, Pase, MensajeChat, Mesa, Rol, SolicitudDesvinculacion,
     EstadoInvitado, Canal, DNI_PERU, DOCUMENTO_OTRO, TELEFONO_E164, TipoDocumento, ParentescoTutor, Asistencia,
-    Tutor, ConfiguracionPanel, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
+    Tutor, ConfiguracionPanel, InvitacionWeb, RespuestaInvitado, EDAD_CONSENTIMIENTO_PROPIO,
     configuracion_panel, separar_nombre_completo,
 )
 from common.services.utilidades import normalizar_telefono_e164
@@ -214,8 +214,8 @@ class EventoSerializer(serializers.ModelSerializer):
         fields = ['id', 'nombre_quinceanera', 'fecha', 'hora', 'zona_horaria', 'lugar_nombre', 'lugar_direccion',
                   'lugar_maps_url', 'codigo_vestimenta', 'estado', 'planner', 'anfitrion', 'planner_id',
                   'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos', 'solicitud_desvinculacion',
-                  'uuid_publico', 'formato_enlace', 'enlace_disponible', 'creado_en', 'actualizado_en']
-        read_only_fields = ['uuid_publico', 'formato_enlace', 'creado_en', 'actualizado_en']
+                  'uuid_publico', 'formato_enlace', 'invitacion_web', 'enlace_disponible', 'creado_en', 'actualizado_en']
+        read_only_fields = ['uuid_publico', 'formato_enlace', 'invitacion_web', 'creado_en', 'actualizado_en']
 
     @staticmethod
     def _persona(usuario):
@@ -273,6 +273,11 @@ class EventoEliminadoSerializer(serializers.ModelSerializer):
 
     def get_eliminado_por(self, obj):
         return EventoSerializer._persona(obj.eliminado_por)
+
+
+class InvitacionWebSerializer(serializers.Serializer):
+    estado = serializers.ChoiceField(choices=InvitacionWeb.choices, error_messages={
+        clave: 'Elige sin_tarjeta, publicada o retirada.' for clave in ('required', 'null', 'invalid_choice')})
 
 
 class RestaurarEventoSerializer(serializers.Serializer):

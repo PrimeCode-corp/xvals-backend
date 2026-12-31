@@ -25,7 +25,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import (
-    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Invitado, Pase, RespuestaInvitado, Tutor,
+    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Evento, InvitacionWeb, Invitado, Pase, RespuestaInvitado, Tutor,
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
 from invitations.services import plazo_service, respuestas_service
@@ -79,18 +79,26 @@ def _bloquear_abierta(invitado: Invitado) -> Invitado:
     return invitado
 
 
-def comprobar_evento(token: str, uuid_evento) -> None:
-    """404 si el invitado no es del evento que dice la llamada (`enlaces.es_su_evento`)."""
+def comprobar_evento(token: str, uuid_evento, evento_credencial=None) -> None:
+    """
+    404 si el invitado no es del evento que dice la llamada (`enlaces.es_su_evento`) o al que está atada la credencial
+    (`evento_credencial`: su id, o None si es global).
+    """
     invitado = Invitado.objects.select_related("evento").filter(token=token).first()
-    if invitado and not es_su_evento(invitado, uuid_evento):
+    if invitado and (evento_credencial not in (None, invitado.evento_id) or not es_su_evento(invitado, uuid_evento)):
         raise _no_existe()
 
 
 def obtener_invitacion(token: str) -> Invitado:
-    """404 si no existe, está anulada o su evento fue eliminado; 410 `invitacion_expirada` si venció."""
+    """
+    404 si no existe, está anulada o su evento fue eliminado; 410 `invitacion_retirada` si el equipo retiró la tarjeta,
+    `invitacion_expirada` si venció.
+    """
     invitado = Invitado.objects.select_related("evento").filter(token=token).first()
     if not invitado or not _abierta(invitado):
         raise _no_existe()
+    if invitado.evento and invitado.evento.invitacion_web == InvitacionWeb.RETIRADA:
+        raise InvitacionError(410, {"error": "Esta invitación ya no está disponible.", "motivo": "invitacion_retirada"})
     if plazo_service.ya_paso(vencimiento(invitado)):
         raise InvitacionError(410, {"error": "La invitación ya venció.", "motivo": "invitacion_expirada"})
     return invitado
@@ -131,6 +139,20 @@ def evento_publico(evento) -> dict | None:
         "lugar_maps_url": evento.lugar_maps_url or None,
         "codigo_vestimenta": evento.codigo_vestimenta or None,
     }
+
+
+# De `evento_publico`, lo que se ve sin ser invitado. El lugar nunca: la credencial es pública y es la fiesta de una menor
+CAMPOS_TARJETA = ("nombre_quinceanera", "fecha", "hora", "zona_horaria", "codigo_vestimenta")
+
+
+def tarjeta(evento_id: int) -> dict:
+    """Lo que la tarjeta puede mostrar solo con su credencial. `evento` es null si se retiró; 404 si se eliminó."""
+    evento = Evento.objects.filter(pk=evento_id).first()
+    if evento is None:
+        raise _no_existe()
+    publico = evento_publico(evento)
+    return {"uuid_publico": str(evento.uuid_publico), "invitacion_web": evento.invitacion_web,
+            "evento": None if evento.invitacion_web == InvitacionWeb.RETIRADA else {c: publico[c] for c in CAMPOS_TARJETA}}
 
 
 def exigidos_si_asiste(invitado: Invitado, config: ConfiguracionPanel) -> list:
