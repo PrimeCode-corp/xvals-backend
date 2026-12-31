@@ -341,6 +341,9 @@ def actualizar(actor, evento: Evento, datos: dict) -> Evento:
     solicitud = solicitud_vigente(evento) if {"planner_id", "anfitrion_id"} & datos.keys() else None
     if solicitud_viva(solicitud) and "asignar_anfitrion" not in DUENOS_EDITABLES.get(rol, ()):
         raise _para_el_anfitrion()  # el planner quitándolo por aquí; el equipo sí reasigna lo que necesite
+    if datos.get("yape_numero", evento.yape_numero) != evento.yape_numero:  # a dónde va el dinero: queda quién lo cambió
+        logger.info("Evento %s: número de Yape cambiado por %s", evento.pk,
+                    "una aplicación" if actor is APLICACION else f"el usuario {actor.pk}")
     for campo, valor in datos.items():
         setattr(evento, campo, valor)
     if datos:

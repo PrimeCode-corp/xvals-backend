@@ -212,10 +212,13 @@ class EventoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Evento
         fields = ['id', 'nombre_quinceanera', 'fecha', 'hora', 'zona_horaria', 'lugar_nombre', 'lugar_direccion',
-                  'lugar_maps_url', 'codigo_vestimenta', 'estado', 'planner', 'anfitrion', 'planner_id',
+                  'lugar_maps_url', 'codigo_vestimenta', 'nombre_completo_quinceanera', 'padres', 'padrinos',
+                  'lugar_referencia', 'lugar_referencia_maps_url', 'regalo_modo', 'regalo_texto', 'yape_titular',
+                  'yape_numero', 'estado', 'planner', 'anfitrion', 'planner_id',
                   'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos', 'solicitud_desvinculacion',
                   'uuid_publico', 'formato_enlace', 'invitacion_web', 'enlace_disponible', 'creado_en', 'actualizado_en']
         read_only_fields = ['uuid_publico', 'formato_enlace', 'invitacion_web', 'creado_en', 'actualizado_en']
+        extra_kwargs = {'regalo_texto': {'max_length': 1000}, 'yape_numero': {'max_length': 20}}  # llega con +51 o espacios
 
     @staticmethod
     def _persona(usuario):
@@ -252,6 +255,20 @@ class EventoSerializer(serializers.ModelSerializer):
             return ZoneInfo(value).key
         except Exception:  # inexistente, vacía o con una ruta dentro
             raise serializers.ValidationError("Zona horaria no válida. Por ejemplo: America/Lima.")
+
+    def validate_yape_numero(self, value):
+        numero = re.sub(r"^\+?51(?=9\d{8}$)", "", re.sub(r"[\s-]", "", value))
+        if numero and not re.fullmatch(r"9[0-9]{8}", numero):
+            raise serializers.ValidationError("Ingresa un celular de 9 dígitos que empiece en 9.")
+        return numero
+
+    def validate(self, attrs):
+        """Un titular sin número no le sirve al invitado. Solo si se toca el Yape: lo ya guardado no impide editar lo demás."""
+        if {"yape_titular", "yape_numero"} & attrs.keys():
+            titular, numero = (attrs.get(c, getattr(self.instance, c, "")) for c in ("yape_titular", "yape_numero"))
+            if titular and not numero:
+                raise serializers.ValidationError({"yape_numero": "Ingresa el número de Yape del titular."})
+        return attrs
 
 
 class EventoEliminadoSerializer(serializers.ModelSerializer):

@@ -25,7 +25,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from api.models import (
-    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Evento, InvitacionWeb, Invitado, Pase, RespuestaInvitado, Tutor,
+    Asistencia, Canal, CodigoVerificacion, EstadoInvitado, Evento, InvitacionWeb, Invitado, Pase, RegaloModo, RespuestaInvitado, Tutor,
     TipoDocumento, ConfiguracionPanel, configuracion_panel, contacto_invitado,
 )
 from invitations.services import plazo_service, respuestas_service
@@ -125,7 +125,7 @@ def _asistencia(invitado: Invitado):
 def evento_publico(evento) -> dict | None:
     """
     Datos del quinceaños para la invitación, con lo vacío como null. Lista cerrada a propósito: se ve sin verificar el código, así que nunca lleva ids, dueños
-    (`planner`, `anfitrion`), estado ni el titular del Yape.
+    (`planner`, `anfitrion`), estado ni el regalo (`regalo_publico`).
     """
     if evento is None:
         return None
@@ -138,7 +138,26 @@ def evento_publico(evento) -> dict | None:
         "lugar_direccion": evento.lugar_direccion or None,
         "lugar_maps_url": evento.lugar_maps_url or None,
         "codigo_vestimenta": evento.codigo_vestimenta or None,
+        "nombre_completo_quinceanera": evento.nombre_completo_quinceanera or None,
+        "padres": evento.padres or None,
+        "padrinos": evento.padrinos or None,
+        "lugar_referencia": evento.lugar_referencia or None,
+        "lugar_referencia_maps_url": evento.lugar_referencia_maps_url or None,
     }
+
+
+def regalo_publico(evento) -> dict | None:
+    """
+    El regalo, solo para quien verificó su código: el enlace se reenvía y esto lleva un número de Yape. None si se marcó
+    `ninguno` o si nadie escribió un texto ni un número: `regalo_modo` nace en `opcional` sin que nadie lo elija.
+    """
+    if evento is None or evento.regalo_modo == RegaloModo.NINGUNO:
+        return None
+    texto, numero = evento.regalo_texto.strip(), evento.yape_numero
+    if not (texto or numero):
+        return None
+    return {"modo": evento.regalo_modo, "texto": texto or None,
+            "yape_titular": (evento.yape_titular or None) if numero else None, "yape_numero": numero or None}
 
 
 # De `evento_publico`, lo que se ve sin ser invitado. El lugar nunca: la credencial es pública y es la fiesta de una menor
@@ -257,6 +276,7 @@ def datos_completos(invitado: Invitado) -> dict:
         "respuesta": respuesta,
         # Solo tras verificar (nunca en `datos_publicos`): `pases_asignados` tal cual, ya son los extra
         "pases_extra": pases_extra(invitado),
+        "regalo": regalo_publico(invitado.evento),
     }
 
 

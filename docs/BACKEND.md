@@ -131,9 +131,9 @@ navegador es público.
 | Método y ruta | Qué hace |
 |---|---|
 | `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_otp`, `fecha_limite_respuesta` y `respuestas_cerradas`. 404 si no existe, está anulada o eliminada; 410 si venció. Pasada la fecha límite sigue en 200 (ver "Fecha límite para responder la invitación") |
-| ↳ clave `evento` (29/12/2026) | `{nombre_quinceanera, fecha, hora, zona_horaria, lugar_nombre, lugar_direccion, lugar_maps_url, codigo_vestimenta}` del quinceaños del invitado. `fecha` es `YYYY-MM-DD` y `hora`, `HH:MM:SS` en la zona del evento. Lo que no esté registrado va en null. No viene en los 404 ni en el 410 |
+| ↳ clave `evento` (29/12/2026) | `{nombre_quinceanera, fecha, hora, zona_horaria, lugar_nombre, lugar_direccion, lugar_maps_url, codigo_vestimenta, nombre_completo_quinceanera, padres, padrinos, lugar_referencia, lugar_referencia_maps_url}` del quinceaños del invitado (las cinco últimas, desde el 31/12/2026). `fecha` es `YYYY-MM-DD` y `hora`, `HH:MM:SS` en la zona del evento. Lo que no esté registrado va en null. No viene en los 404 ni en el 410 |
 | `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos (5 min) por correo; WhatsApp solo de respaldo. Reglas y errores en "Pedir el código". 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
-| `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra`, que el GET sin verificar no trae). |
+| `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra` y `regalo`, que el GET sin verificar no trae). |
 | `GET /api/tarjeta/` | Lo que la tarjeta de un quinceaños muestra solo con su credencial (ver "Tarjeta y credencial por quinceaños") |
 | `GET /api/invitacion/<token>/permiso/` | Vigencia restante del permiso. |
 | `POST /api/respuestas/` | Registra la respuesta con `Bearer <permiso>`. 201 con `confirmacion: {canal, enviada}` o `null` (ver "Confirmación al invitado"). 410 `plazo_vencido` pasada la fecha límite. |
@@ -578,6 +578,10 @@ Error de validación: 400 `{error, errores: {campo: [...]}}`.
 | `fecha` / `hora` | `YYYY-MM-DD` / `HH:MM[:SS]` o null | |
 | `zona_horaria` | IANA | Por defecto `America/Lima` |
 | `lugar_nombre`, `lugar_direccion`, `lugar_maps_url`, `codigo_vestimenta` | texto | Máximo 150, 255, 500 (URL válida) y 150. Pueden ir vacíos |
+| `nombre_completo_quinceanera`, `padres`, `padrinos`, `lugar_referencia`, `lugar_referencia_maps_url` | texto | Máximo 150, 500, 500, 255 y 500 (URL válida). Texto libre; `padres` y `padrinos` admiten saltos de línea. Pueden ir vacíos (`""`, no null) |
+| `regalo_modo` | `ninguno` \| `opcional` \| `obligatorio` | Por defecto `opcional`, que por sí solo no muestra nada (ver "Contenido adicional de la tarjeta") |
+| `regalo_texto`, `yape_titular` | texto | Máximo 1000 y 150. Pueden ir vacíos |
+| `yape_numero` | texto | Celular del Perú: 9 dígitos que empiezan en 9. Acepta `+51`, espacios y guiones; se guarda y se devuelve sin ellos. Un `yape_titular` sin número: 400 en `yape_numero` |
 | `estado` | `activo` \| `finalizado` | Por defecto `activo`. No depende de la fecha |
 | `planner`, `anfitrion` | `{id, name}` o null | Solo lectura; si se envían, se ignoran |
 | `planner_id`, `anfitrion_id` | id o null | Solo de entrada: cambian a los de arriba (ver "Roles") |
@@ -707,7 +711,23 @@ Las cuatro rutas son de superadmin y administrador (`permisos.gestionar_credenci
 
 `evento` es null si está `retirada`. 404 si el quinceaños se eliminó; 403 `credencial_sin_evento` con una credencial global o un
 usuario. **No trae el lugar a propósito**: lo puede leer quien no está invitado, y es la fiesta de una menor. El lugar viene en
-`evento` de `GET /api/invitacion/<token>/`. Tampoco trae el regalo: la base tiene esos campos, pero nada permite editarlos.
+`evento` de `GET /api/invitacion/<token>/`. Tampoco trae el contenido adicional ni el regalo.
+
+**Contenido adicional de la tarjeta** (31/12/2026, migración `0045_contenido_de_la_tarjeta`). Todo es opcional. Se edita con
+`PATCH /api/eventos/<id>/`, por quien ya edita el quinceaños: el equipo, su planner y el anfitrión solo si no hay planner.
+
+| Qué | Dónde le llega al invitado | Si viene null |
+|---|---|---|
+| `nombre_completo_quinceanera` | `evento` de `GET /invitacion/<token>/` | Usar `nombre_quinceanera` |
+| `padres`, `padrinos` (texto libre, con saltos de línea) | Igual | Ocultar esa sección |
+| `lugar_referencia`, `lugar_referencia_maps_url` | Igual. Cada una puede venir sin la otra | Ocultar esa parte |
+| `regalo`: `{modo, texto, yape_titular, yape_numero}` | Solo tras verificar el código: `otp/verificar/` y `datos/`, junto a `pases_extra` | Ocultar la sección |
+
+- El regalo va tras el código porque el enlace se reenvía y lleva un número de Yape. Quien no puede pedir el código (plazo
+  vencido y sin respuesta) no lo ve.
+- `regalo` es null si `regalo_modo` es `ninguno` o si no hay texto ni número, aunque el modo diga `opcional`: es el valor con que
+  nace y nadie lo eligió. Dentro, `texto`, `yape_titular` y `yape_numero` también pueden ser null; siempre viene texto o número.
+- Cambiar el número deja una línea en el log con quién lo hizo, sin el número.
 
 **Estado de la invitación web** (`invitacion_web`). No cambia solo ni caduca. `POST /api/eventos/<id>/invitacion-web/ {estado}` →
 200 el evento; 400 `errores.estado`. Superadmin y administrador (`permisos.gestionar_invitacion_web`), de cualquier estado a
@@ -738,12 +758,12 @@ en `…/confirmar` y `…/datos`. `<token>` es el secreto del invitado. Todo va 
 1. **Bearer.** `POST /auth/token {auth_token, secret_token}` → `{access_token, expira_en}`. Dura `expira_en` segundos: guardarlo en
    `sessionStorage` y reutilizarlo, no pedir uno por llamada. Con 401 en otra llamada, pedir uno nuevo una sola vez.
 2. **Estado, opcional.** `GET /tarjeta/`. Con `retirada`, mostrar la página genérica.
-3. **Invitación.** `GET /invitacion/<token>/?evento=<uuid>` → nombre, contactos enmascarados, `evento` (con el lugar) y qué pide el
+3. **Invitación.** `GET /invitacion/<token>/?evento=<uuid>` → nombre, contactos enmascarados, `evento` (con el lugar, la referencia, padres y padrinos) y qué pide el
    formulario: `campos`, `campos_obligatorios`, `datos_faltantes_si_asiste`, `datos_opcionales`, `canal_otp`, `bloqueada`,
    `respuestas_cerradas`. No escribir esas reglas en la tarjeta: cambian por quinceaños.
 4. **Código.** `POST /invitacion/<token>/otp/?evento=<uuid> {}`. Ofrecer WhatsApp solo cuando lo diga `alternativa`.
 5. **Verificar.** `POST /invitacion/<token>/otp/verificar/?evento=<uuid> {canal, otp}`, con el `canal` que devolvió el paso 4 →
-   `token` (el permiso), `expira_en` y los datos completos.
+   `token` (el permiso), `expira_en` y los datos completos, con `regalo` (null = no mostrar la sección).
 6. **Responder.** `POST /respuestas/` con `Authorization: Bearer <permiso>`, no el de la credencial, y sin `?evento=`:
    `{codigo: <token del invitado>, asistencia: "si" | "no", …}`. Campos, todos como texto: `edad`, `consentimiento` (`on` desde los
    14 años; `tutor` antes, con `tutor_nombre`, `tutor_dni` y `tutor_parentesco`: `Madre`, `Padre` o `Tutor legal`), `alergias`, `mensaje`
@@ -763,8 +783,8 @@ en `…/confirmar` y `…/datos`. `<token>` es el secreto del invitado. Todo va 
 
 **Nunca:**
 
-- Escribir en los archivos el lugar, la dirección o el mapa. Cualquiera con la ruta los leería sin ser invitado: se muestran
-  solo con lo que devuelve `GET /invitacion/<token>/`. Lo mismo con nombres, correos o celulares de invitados.
+- Escribir en los archivos el lugar, la dirección, el mapa, la referencia, los padres, los padrinos o el Yape. Cualquiera con la ruta los leería sin ser invitado: se muestran
+  solo con lo que devuelve `GET /invitacion/<token>/`. El regalo, con lo que devuelve la verificación. Lo mismo con nombres, correos o celulares de invitados.
 - Guardar el código, el permiso o los datos del invitado en `localStorage`, `sessionStorage`, cookies o la URL: solo en memoria.
   Todas las tarjetas comparten dominio, así que una puede leer lo que otra guardó.
 - Enviar datos o el token del invitado a otro servidor: ni analítica, ni registro de errores, ni formularios de terceros.
@@ -774,7 +794,7 @@ en `…/confirmar` y `…/datos`. `<token>` es el secreto del invitado. Todo va 
 
 **Revisión del equipo antes de aprobar un pull request:**
 
-- [ ] Sin lugar, dirección, mapa ni datos personales en los archivos (también en imágenes y sus metadatos).
+- [ ] Sin lugar, dirección, mapa, padres, padrinos, Yape ni datos personales en los archivos (también en imágenes y sus metadatos).
 - [ ] Sin scripts ni rastreadores de terceros, ni código ofuscado o minificado que no se pueda leer.
 - [ ] Las únicas llamadas de red van a la API de XVals.
 - [ ] Códigos, permisos y datos del invitado solo en memoria.
@@ -939,7 +959,7 @@ true para el planner y el equipo mientras haya planner y anfitrión; false para 
 | `reportada` | — | — | rechazar | false | false |
 | `rechazada` por el equipo (`reportada_en` con fecha) | solicitar | — | — | true | true |
 
-**Orden de despliegue:** backend (migraciones 0034 a 0044), panel de administración, `convertir_clientes`, invitación
+**Orden de despliegue:** backend (migraciones 0034 a 0045), panel de administración, `convertir_clientes`, invitación
 pública sin datos fijos de un evento y, recién entonces, un segundo quinceaños. Con el panel anterior, un usuario ya
 convertido no podría iniciar sesión: no conoce el rol `anfitrion`.
 

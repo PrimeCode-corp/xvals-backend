@@ -430,9 +430,17 @@ class Evento(models.Model):
     lugar_direccion = models.CharField(max_length=255, blank=True)
     lugar_maps_url = models.URLField(max_length=500, blank=True)
     codigo_vestimenta = models.CharField(max_length=150, blank=True, default="Elegante")
+    # Contenido adicional de la tarjeta. `db_default`: durante el despliegue el código anterior inserta sin estas columnas
+    nombre_completo_quinceanera = models.CharField(max_length=150, blank=True, default="", db_default="")
+    padres = models.CharField(max_length=500, blank=True, default="", db_default="")
+    padrinos = models.CharField(max_length=500, blank=True, default="", db_default="")
+    lugar_referencia = models.CharField(max_length=255, blank=True, default="", db_default="")
+    lugar_referencia_maps_url = models.URLField(max_length=500, blank=True, default="", db_default="")
+    # Regalo: el invitado lo ve solo tras verificar su código (`invitacion_service.regalo_publico`)
     regalo_modo = models.CharField(max_length=12, choices=RegaloModo.choices, default=RegaloModo.OPCIONAL)
     regalo_texto = models.TextField(blank=True)
     yape_titular = models.CharField(max_length=150, blank=True)
+    yape_numero = models.CharField(max_length=9, blank=True, default="", db_default="")  # celular del Perú, sin +51
     plantilla_diseno = models.CharField(max_length=80, default="librito")
     es_prueba = models.BooleanField(default=False)
     # Va en los enlaces de los invitados y nunca cambia. Es público: el secreto sigue siendo el token del invitado
