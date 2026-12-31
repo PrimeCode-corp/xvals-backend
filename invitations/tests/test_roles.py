@@ -81,7 +81,8 @@ class MatrizTests(BaseRoles):
     def test_toda_vista_del_panel_declara_su_area(self):
         """Sin `area` la vista queda cerrada para planner y anfitrión: que sea una decisión, no un olvido."""
         solo_equipo = {"EventosEliminadosView", "RestaurarEventoView", "InvitadosEliminadosView",
-                       "RestaurarInvitadosView"}
+                       "RestaurarInvitadosView", "InvitacionWebView", "CredencialEventoView", "RotarCredencialView",
+                       "RevocarCredencialView"}
         from api.urls import urlpatterns
         for patron in urlpatterns:
             vista = getattr(patron.callback, "cls", None) or patron.callback.view_class
@@ -373,11 +374,12 @@ class EventosPorRolTests(BaseRoles):
             return {k for k, v in c.get(f"{URL}{evento.pk}/").data["permisos"].items() if v}
 
         todos = set(self.c_admin.get(f"{URL}{con_planner.pk}/").data["permisos"])
-        self.assertEqual(len(todos), 22)
-        self.assertIn("restaurar_invitados", si(self.c_admin))
-        todos -= {"restaurar_invitados"}  # solo el equipo
+        self.assertEqual(len(todos), 24)
+        del_equipo = {"restaurar_invitados", "gestionar_invitacion_web", "gestionar_credencial"}
+        self.assertLessEqual(del_equipo, si(self.c_admin))
+        todos -= del_equipo
         todos -= {"solicitar_desvinculacion", "reportar_desvinculacion", "rechazar_desvinculacion"}  # `test_desvinculacion`
-        self.assertEqual(si(self.c_admin), (todos | {"restaurar_invitados"}) - {"crear_anfitrion"})
+        self.assertEqual(si(self.c_admin), (todos | del_equipo) - {"crear_anfitrion"})
         self.assertEqual(si(self.c_planner), todos - {"crear_anfitrion", "asignar_planner", "asignar_anfitrion"})
         limitado = {"gestionar_invitados", "gestionar_mesas", "registrar_asistencia", "exportar", "ver_envios",
                     "invitar_manual"}

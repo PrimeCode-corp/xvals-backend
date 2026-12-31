@@ -102,6 +102,27 @@
  },
  {
   "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET"
+  ],
+  "name": "tarjeta",
+  "permisos": [
+   "PermisoTarjeta"
+  ],
+  "ruta": "api/tarjeta/",
+  "solo_superadmin": false,
+  "solo_usuarios": false,
+  "throttle_scope": "invitacion",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "TarjetaView"
+ },
+ {
+  "area": null,
   "autenticacion": [],
   "metodos": [
    "POST"
@@ -284,7 +305,7 @@
   "ruta": "api/^auth/token/?$",
   "solo_superadmin": false,
   "solo_usuarios": false,
-  "throttle_scope": "login",
+  "throttle_scope": "credencial",
   "throttles": [
    "ThrottlePorIp"
   ],
@@ -772,6 +793,83 @@
   "throttle_scope": null,
   "throttles": [],
   "vista": "RestaurarEventoView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-invitacion-web",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/invitacion-web/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "InvitacionWebView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "GET",
+   "POST"
+  ],
+  "name": "evento-credencial",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/credencial/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "CredencialEventoView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-credencial-rotar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/credencial/rotar/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RotarCredencialView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
+   "POST"
+  ],
+  "name": "evento-credencial-revocar",
+  "permisos": [
+   "PermisoPanel"
+  ],
+  "ruta": "api/eventos/<int:pk>/credencial/revocar/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": null,
+  "throttles": [],
+  "vista": "RevocarCredencialView"
  },
  {
   "area": "configuracion",

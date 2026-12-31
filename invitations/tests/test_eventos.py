@@ -121,7 +121,7 @@ class EventosApiTests(TestCase):
     CLAVES = {"id", "nombre_quinceanera", "fecha", "hora", "zona_horaria", "lugar_nombre", "lugar_direccion",
               "lugar_maps_url", "codigo_vestimenta", "estado", "planner", "anfitrion", "total_invitados",
               "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico",
-              "formato_enlace", "enlace_disponible", "creado_en", "actualizado_en"}
+              "formato_enlace", "invitacion_web", "enlace_disponible", "creado_en", "actualizado_en"}
 
     def setUp(self):
         cache.clear()
@@ -285,7 +285,7 @@ class SeparacionDeEventosTests(TestCase):
         import re
         from api.urls import urlpatterns
         fuera = ("invitacion", "respuestas/", "auth", "^auth", "^cuenta", "^usuarios", "salud", "diagnostico", "waba/",
-                 "correo/", "webhook", "eventos/")
+                 "correo/", "webhook", "eventos/", "tarjeta/")
         rutas = {re.sub(r"<[^>]+>", "*", str(p.pattern)) for p in urlpatterns
                  if not str(p.pattern).startswith(fuera)}
         cubiertas = {re.sub(r"\{\w\}|/1/", lambda m: "/*/" if m.group() == "/1/" else "*", r[len("/api/"):])

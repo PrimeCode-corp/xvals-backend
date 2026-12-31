@@ -119,8 +119,9 @@ class TokenClienteView(AuthAbiertaView):
     """
     `POST /api/auth/token` con {auth_token, secret_token} → {access_token, token_type: "Bearer", expira_en}.
     Para clientes sin usuario (invitación pública, otros sistemas). Su 429 conserva `detail` y suma
-    `error`, `motivo` y `reintentar_en`.
+    `error`, `motivo` y `reintentar_en`. Límite propio: los invitados de una misma red no gastan el del login del panel.
     """
+    throttle_scope = "credencial"
 
     def post(self, request):
         try:

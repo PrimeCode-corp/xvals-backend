@@ -64,8 +64,9 @@ from invitations.views.envios import (
 )
 from invitations.views.asistencia import AsistenciaView, IngresoInvitadoView
 from invitations.views.eventos import (
-    DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView, RechazarDesvinculacionView,
-    ReportarDesvinculacionView, RestaurarEventoView, SolicitarDesvinculacionView,
+    CredencialEventoView, DesvincularEventoView, EventoDetailView, EventoListCreateView, EventosEliminadosView,
+    InvitacionWebView, RechazarDesvinculacionView, ReportarDesvinculacionView, RestaurarEventoView, RevocarCredencialView,
+    RotarCredencialView, SolicitarDesvinculacionView,
 )
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
 from invitations.views.publica import (
@@ -75,6 +76,7 @@ from invitations.views.publica import (
     InvitacionPermisoView,
     InvitacionPublicaView,
     RespuestaInvitacionView,
+    TarjetaView,
 )
 
 urlpatterns = [
@@ -85,6 +87,8 @@ urlpatterns = [
     path('invitacion/<str:token>/permiso/', InvitacionPermisoView.as_view(), name='invitacion-permiso'),
     # El invitado completa los datos obligatorios que le faltan (Bearer = permiso del OTP; no lo consume)
     path('invitacion/<str:token>/datos/', InvitacionDatosView.as_view(), name='invitacion-datos'),
+    # Lo que la tarjeta de un quinceaños muestra solo con su credencial
+    path('tarjeta/', TarjetaView.as_view(), name='tarjeta'),
     path('respuestas/', RespuestaInvitacionView.as_view(), name='respuestas'),
 
     # Sesión del panel
@@ -140,6 +144,11 @@ urlpatterns = [
     path('eventos/<int:pk>/reportar-desvinculacion/', ReportarDesvinculacionView.as_view(),
          name='evento-reportar-desvinculacion'),
     path('eventos/<int:pk>/restaurar/', RestaurarEventoView.as_view(), name='evento-restaurar'),
+    # Su tarjeta en el sitio de invitaciones: publicada o retirada, y la credencial que usa. Solo el equipo
+    path('eventos/<int:pk>/invitacion-web/', InvitacionWebView.as_view(), name='evento-invitacion-web'),
+    path('eventos/<int:pk>/credencial/', CredencialEventoView.as_view(), name='evento-credencial'),
+    path('eventos/<int:pk>/credencial/rotar/', RotarCredencialView.as_view(), name='evento-credencial-rotar'),
+    path('eventos/<int:pk>/credencial/revocar/', RevocarCredencialView.as_view(), name='evento-credencial-revocar'),
 
     # Opciones del registro de participantes (p. ej. pedir o no el DNI)
     path('configuracion/', ConfiguracionPanelView.as_view(), name='configuracion-panel'),

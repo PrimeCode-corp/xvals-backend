@@ -123,7 +123,7 @@ def enviar_invitacion_correo(invitado, base_url: str | None = None, lote=None, e
     (canal=correo; el message_id de Mailtrap queda en `proveedor_id`). Si no se sabe si salió (`dudoso`), el `Envio` se
     queda `en_cola` con su error.
     """
-    bloqueo = bloqueo_de_salida(invitado)
+    bloqueo = bloqueo_de_salida(invitado, con_enlace=True)
     if bloqueo:
         return bloqueo
     correo = (invitado.correo or "").strip()

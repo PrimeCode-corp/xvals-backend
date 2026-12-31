@@ -394,6 +394,13 @@ class FormatoEnlace(models.TextChoices):
     UUID = "uuid", "/<uuid_publico>/i/<token>"  # los que se crean desde el panel
 
 
+class InvitacionWeb(models.TextChoices):
+    """La tarjeta del quinceaños en el sitio de invitaciones. La cambia a mano el equipo; no caduca sola."""
+    SIN_TARJETA = "sin_tarjeta", "Sin tarjeta"
+    PUBLICADA = "publicada", "Publicada"  # su enlace ya abre
+    RETIRADA = "retirada", "Retirada"  # la API pública responde 410 a sus invitados
+
+
 class EventoVigenteManager(models.Manager):
     """Quinceaños no eliminados (`eliminado_en` vacío)."""
 
@@ -432,6 +439,9 @@ class Evento(models.Model):
     uuid_publico = models.UUIDField(unique=True, editable=False, default=uuid.uuid4, db_default=UUID4())
     formato_enlace = models.CharField(max_length=8, choices=FormatoEnlace.choices, default=FormatoEnlace.TOKEN,
                                       db_default=FormatoEnlace.TOKEN)
+    # Si su enlace abre lo dice `enlaces.enlace_disponible`: los de formato `token` tienen su sitio aparte
+    invitacion_web = models.CharField(max_length=12, choices=InvitacionWeb.choices, default=InvitacionWeb.SIN_TARJETA,
+                                      db_default=InvitacionWeb.SIN_TARJETA)
     # Borrado lógico (`eventos_service.eliminar` / `restaurar`). `anfitrion` se vacía para que esa persona pueda tener
     # otro quinceaños; quién era queda en `anfitrion_al_eliminar`
     eliminado_en = models.DateTimeField(null=True, blank=True)
@@ -864,11 +874,14 @@ class ClienteApi(models.Model):
     Canjea su AUTH TOKEN (público) + SECRET TOKEN en `POST /api/auth/token` por un Bearer.
     El secret solo se guarda como SHA-256; se muestra una única vez al crearlo.
     `acceso` limita qué endpoints puede usar (las credenciales de WABA/Mailtrap siempre piden usuario).
+    `evento`: la credencial de la tarjeta de ese quinceaños (`credencial_service`); solo alcanza a sus invitados. Los dos
+    tokens van en un sitio estático: se dan por conocidos, así que nunca puede tener acceso al panel.
     """
     nombre = models.CharField(max_length=80, unique=True)
     acceso = models.CharField(max_length=12, choices=AccesoCliente.choices, default=AccesoCliente.INVITACION)
     auth_token = models.CharField(max_length=64, unique=True)
     secret_hash = models.CharField(max_length=64)
+    evento = models.OneToOneField(Evento, on_delete=models.CASCADE, null=True, blank=True, related_name="credencial")
     activo = models.BooleanField(default=True)
     # Bearers emitidos antes de esta fecha ya no sirven (se fija al rotar el SECRET TOKEN)
     tokens_validos_desde = models.DateTimeField(null=True, blank=True)
@@ -880,6 +893,9 @@ class ClienteApi(models.Model):
         ordering = ["nombre"]
         verbose_name = "Cliente de la API"
         verbose_name_plural = "Clientes de la API"
+        constraints = [models.CheckConstraint(
+            condition=models.Q(evento=None) | models.Q(acceso=AccesoCliente.INVITACION),
+            name="cliente_api_de_evento_sin_panel")]
 
     def __str__(self):
         return f"{self.nombre} ({'activo' if self.activo else 'revocado'})"

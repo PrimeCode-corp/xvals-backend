@@ -139,6 +139,8 @@ def permisos(rol: str, evento) -> dict:
         "gestionar_mesas": escribe(Area.MESAS),
         "registrar_asistencia": escribe(Area.ASISTENCIA),
         "restaurar_invitados": rol in EQUIPO,  # verlos eliminados y restaurarlos (`eliminados_service`)
+        "gestionar_invitacion_web": rol in EQUIPO,  # publicar o retirar su tarjeta (`cambiar_invitacion_web`)
+        "gestionar_credencial": rol in EQUIPO,  # la que usa su tarjeta (`credencial_service`)
         "exportar": nivel(rol, Area.EXPORTACION) >= Nivel.LEER,
         "ver_envios": nivel(rol, Area.ENVIOS) >= Nivel.LEER,
         "enviar": escribe(Area.ENVIOS),
@@ -422,6 +424,17 @@ def eliminar(actor, evento: Evento) -> None:
     evento.anfitrion_al_eliminar_id, evento.anfitrion = evento.anfitrion_id, None
     evento.save(update_fields=["eliminado_en", "eliminado_por", "anfitrion_al_eliminar", "anfitrion", "actualizado_en"])
     logger.info("Evento %s eliminado por %s", evento.pk, _quien(actor))
+
+
+@transaction.atomic
+def cambiar_invitacion_web(actor, evento_id, estado: str) -> Evento:
+    """Anota que la tarjeta se publicó o se retiró (`InvitacionWeb`): de cualquier estado a cualquier otro. 404 si no lo ve."""
+    evento = bloquear_visible(actor, evento_id)
+    if evento.invitacion_web != estado:
+        logger.info("Evento %s: invitación web de %s a %s por %s", evento.pk, evento.invitacion_web, estado, _quien(actor))
+        evento.invitacion_web = estado
+        evento.save(update_fields=["invitacion_web", "actualizado_en"])
+    return evento
 
 
 def _quien(actor) -> str:

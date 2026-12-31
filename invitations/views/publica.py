@@ -16,7 +16,7 @@ from invitations.serializers import (
 )
 from invitations.services import invitacion_service
 from invitations.services.invitacion_service import InvitacionError
-from security.permissions import PermisoCliente
+from security.permissions import PermisoCliente, PermisoTarjeta, evento_de_credencial
 
 
 class LimiteExcedido(APIException):
@@ -31,6 +31,7 @@ class InvitacionPublicaBaseView(APIView):
     Las rutas con el token en la dirección aceptan `?evento=<uuid_publico>`: 404 si el invitado no es de ese evento. Es
     obligatorio en los eventos con formato de enlace `uuid`. `POST /api/respuestas/` no lo lleva: su permiso, que solo se
     obtiene por esas rutas, ya es de un invitado.
+    Con la credencial de un quinceaños (`credencial_service`), 404 también para los invitados de los demás.
     """
     permission_classes = [PermisoCliente]
     throttle_classes = [ThrottlePorIp]
@@ -39,7 +40,8 @@ class InvitacionPublicaBaseView(APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)  # primero el Bearer y el límite por IP
         if "token" in kwargs:
-            invitacion_service.comprobar_evento(kwargs["token"], request.query_params.get("evento"))
+            invitacion_service.comprobar_evento(kwargs["token"], request.query_params.get("evento"),
+                                                evento_de_credencial(request))
 
     def throttled(self, request, wait):
         espera = math.ceil(wait) if wait else 60
@@ -49,6 +51,14 @@ class InvitacionPublicaBaseView(APIView):
         if isinstance(exc, InvitacionError):
             return Response(exc.data, status=exc.status)
         return super().handle_exception(exc)
+
+
+class TarjetaView(InvitacionPublicaBaseView):
+    """`GET /api/tarjeta/`, con la credencial de un quinceaños: sus datos públicos y el estado de su invitación web."""
+    permission_classes = [PermisoTarjeta]
+
+    def get(self, request):
+        return Response(invitacion_service.tarjeta(evento_de_credencial(request)))
 
 
 class InvitacionPublicaView(InvitacionPublicaBaseView):

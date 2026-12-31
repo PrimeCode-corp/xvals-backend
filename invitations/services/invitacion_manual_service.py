@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from api.models import TELEFONO_E164, EstadoInvitado, InvitacionManual, configuracion_panel
 from common.services.utilidades import normalizar_telefono_e164
-from invitations.services.enlaces import enlace_invitacion
+from invitations.services.enlaces import enlace_invitacion, error_sin_enlace
 from invitations.services.invitacion_service import error_bloqueo
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
 from invitations.services.waba_service import nombre_saludo
@@ -33,12 +33,15 @@ class NoInvitableError(Exception):
 
 def exigir_invitable(invitado) -> None:
     """
-    409 `cancelado` (también anulada) o `datos_incompletos` (aviso "Faltan datos"): no se le invita, ni por correo ni a
-    mano, hasta que se reactive o complete sus datos.
+    409 `cancelado` (también anulada), `enlace_no_disponible` (la tarjeta no está publicada o se retiró) o
+    `datos_incompletos` (aviso "Faltan datos"): no se le invita, ni por correo ni a mano, hasta que se resuelva.
     """
     if not invitado.activa or invitado.estado == EstadoInvitado.CANCELADO:
         raise NoInvitableError({"motivo": "cancelado",
                                 "error": "La invitación está cancelada: reactívala para enviarla."})
+    sin_enlace = invitado.evento and error_sin_enlace(invitado.evento)
+    if sin_enlace:
+        raise NoInvitableError(sin_enlace)
     faltantes = configuracion_panel(invitado.evento_id).datos_faltantes_panel(invitado)
     if faltantes:
         raise NoInvitableError({**error_bloqueo(faltantes), "error": MENSAJE_FALTAN_DATOS})

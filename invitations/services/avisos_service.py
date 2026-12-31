@@ -61,8 +61,8 @@ def resumen_aviso(invitado: Invitado) -> dict:
     return resumen
 
 
-def _enviar(invitado: Invitado, categoria: str, construir_correo, espera=ESPERA) -> dict:
-    bloqueo = bloqueo_de_salida(invitado)
+def _enviar(invitado: Invitado, categoria: str, construir_correo, espera=ESPERA, con_enlace: bool = False) -> dict:
+    bloqueo = bloqueo_de_salida(invitado, con_enlace=con_enlace)
     if bloqueo:
         return bloqueo
     try:
@@ -136,7 +136,8 @@ class AvisarDatos(TipoDeLote):
                            algorithm="sha256").hexdigest()
 
     def enviar(self, invitado, lote=None, espera=ESPERA) -> dict:
-        return _enviar(invitado, "datos_actualizados", construir_contenido_datos_actualizados, espera)
+        return _enviar(invitado, "datos_actualizados", construir_contenido_datos_actualizados, espera,
+                       con_enlace=True)
 
 
 class Cancelacion(TipoDeLote):

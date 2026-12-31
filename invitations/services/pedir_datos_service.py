@@ -71,7 +71,7 @@ class PedirDatos(TipoDeLote):
                            algorithm="sha256").hexdigest()
 
     def enviar(self, invitado, lote, espera) -> dict:
-        bloqueo = bloqueo_de_salida(invitado)
+        bloqueo = bloqueo_de_salida(invitado, con_enlace=True)
         if bloqueo:
             return bloqueo
         contenido = contenido_correo(invitado, self._faltantes(invitado))

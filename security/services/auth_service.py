@@ -143,12 +143,15 @@ def hash_secret(secret_token: str) -> str:
     return hashlib.sha256(secret_token.encode()).hexdigest()
 
 
-def crear_cliente(nombre: str, acceso: str = "invitacion") -> tuple[ClienteApi, str, str]:
-    """Crea un cliente y devuelve (cliente, auth_token, secret_token). El secret no se puede volver a ver."""
+def crear_cliente(nombre: str, acceso: str = "invitacion", evento=None) -> tuple[ClienteApi, str, str]:
+    """
+    Crea un cliente y devuelve (cliente, auth_token, secret_token). El secret no se puede volver a ver.
+    `evento`: solo alcanza a los invitados de ese quinceaños (`credencial_service`).
+    """
     auth_token = PREFIJO_AUTH + secrets.token_urlsafe(24)
     secret_token = PREFIJO_SECRET + secrets.token_urlsafe(48)
     cliente = ClienteApi.objects.create(
-        nombre=nombre, acceso=acceso, auth_token=auth_token, secret_hash=hash_secret(secret_token),
+        nombre=nombre, acceso=acceso, evento=evento, auth_token=auth_token, secret_hash=hash_secret(secret_token),
     )
     return cliente, auth_token, secret_token
 
@@ -207,13 +210,13 @@ def validar_token(token: str):
 
     if payload.get("type") == "cliente":
         cliente = (ClienteApi.objects.filter(pk=payload.get("cid"), activo=True)
-                   .only("acceso", "tokens_validos_desde").first())
+                   .only("acceso", "tokens_validos_desde", "evento").first())
         if not cliente:
             raise TokenInvalido("El cliente de la API fue revocado.")
         if cliente.tokens_validos_desde and payload["iat"] < cliente.tokens_validos_desde.timestamp():
             raise TokenInvalido("Este token fue reemplazado. Pide uno nuevo.")
-        # El acceso se lee de la base: cambiarlo surte efecto sin esperar a que venza el Bearer
-        return AnonymousUser(), {**payload, "acceso": cliente.acceso}
+        # El acceso y el evento se leen de la base: cambiarlos surte efecto sin esperar a que venza el Bearer
+        return AnonymousUser(), {**payload, "acceso": cliente.acceso, "evento": cliente.evento_id}
     return validar_access_token(token)
 
 

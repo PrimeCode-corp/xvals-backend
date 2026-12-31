@@ -156,6 +156,22 @@ class PermisoCliente(BasePermission):
         return False
 
 
+def evento_de_credencial(request):
+    """Id del quinceaños al que está atada la credencial que llama, o None si no lo está (o no es una credencial)."""
+    return request.auth.get("evento") if _tipo_token(request) == "cliente" else None
+
+
+class PermisoTarjeta(BasePermission):
+    """
+    Solo la credencial de un quinceaños, siempre, aunque `API_REQUIERE_TOKEN=False`: ella dice de cuál se habla. Sin
+    Bearer → 401; una credencial global o un usuario → 403 `credencial_sin_evento`.
+    """
+    message = {"error": "Usa la credencial de un quinceaños.", "motivo": "credencial_sin_evento"}
+
+    def has_permission(self, request, view):
+        return evento_de_credencial(request) is not None
+
+
 class PermisoUsuario(BasePermission):
     """
     "Mi cuenta": solo un Bearer de **usuario** del panel (`type: access`), siempre, aunque

@@ -3,10 +3,10 @@ from rest_framework import status
 from rest_framework.response import Response
 
 from invitations.serializers import (
-    EventoEliminadoSerializer, EventoSerializer, RechazarDesvinculacionSerializer, RestaurarEventoSerializer,
-    TextoOpcionalSerializer,
+    EventoEliminadoSerializer, EventoSerializer, InvitacionWebSerializer, RechazarDesvinculacionSerializer,
+    RestaurarEventoSerializer, TextoOpcionalSerializer,
 )
-from invitations.services import desvinculacion_service, eventos_service
+from invitations.services import credencial_service, desvinculacion_service, eventos_service
 from invitations.views.base import VistaDeEvento, actor_de
 from security.permissions import Area
 
@@ -136,3 +136,50 @@ class RestaurarEventoView(VistaEventos):
     def post(self, request, pk):
         eventos_service.restaurar(actor_de(request), pk, _limpios(RestaurarEventoSerializer(data=request.data)))
         return Response(self.detalle(pk))
+
+
+class InvitacionWebView(VistaEventos):
+    """
+    `POST /api/eventos/<id>/invitacion-web/ {estado: "sin_tarjeta" | "publicada" | "retirada"}` → 200 el evento. Solo
+    superadmin y administrador.
+    """
+    area = None
+    solo_usuarios = True
+
+    def post(self, request, pk):
+        datos = _limpios(InvitacionWebSerializer(data=request.data))
+        eventos_service.cambiar_invitacion_web(actor_de(request), pk, datos["estado"])
+        return Response(self.detalle(pk))
+
+
+class CredencialEventoView(VistaEventos):
+    """
+    `/api/eventos/<id>/credencial/` (`credencial_service`). `GET` → `{credencial}`; `POST` → 201 `{credencial, secret_token}`,
+    la única vez que se ve el secret. 409 `credencial_existente`. Solo superadmin y administrador.
+    """
+    area = None
+    solo_usuarios = True
+
+    def get(self, request, pk):
+        return Response(credencial_service.ver(actor_de(request), pk))
+
+    def post(self, request, pk):
+        return Response(credencial_service.generar(actor_de(request), pk), status=status.HTTP_201_CREATED)
+
+
+class RotarCredencialView(VistaEventos):
+    """`POST /api/eventos/<id>/credencial/rotar/` → 200 `{credencial, secret_token}`. 409 `sin_credencial`."""
+    area = None
+    solo_usuarios = True
+
+    def post(self, request, pk):
+        return Response(credencial_service.rotar(actor_de(request), pk))
+
+
+class RevocarCredencialView(VistaEventos):
+    """`POST /api/eventos/<id>/credencial/revocar/` → 200 `{credencial}`. 409 `sin_credencial`."""
+    area = None
+    solo_usuarios = True
+
+    def post(self, request, pk):
+        return Response(credencial_service.revocar(actor_de(request), pk))
