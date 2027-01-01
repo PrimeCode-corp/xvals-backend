@@ -11,6 +11,7 @@ from api.models import (
 )
 from invitations.serializers import EnvioSerializer, InvitadoSerializer, MensajeChatSerializer
 from invitations.services import eventos_service, invitacion_manual_service, lotes_service, respuestas_service
+from invitations.services.anonimizacion_service import exigir_con_datos
 from invitations.services.invitacion_manual_service import NoInvitableError
 from invitations.services.mailtrap_service import enviar_invitacion_correo
 from invitations.services.salida import CanalNoDisponible
@@ -42,7 +43,7 @@ class EnvioWhatsappRetiradoView(VistaDeEvento):
 class InvitacionManualView(VistaDeEvento):
     """
     `/api/invitados/<id>/invitacion-manual/`. `GET`: el mensaje y el enlace para abrir WhatsApp; no registra nada.
-    `POST`: marca que se invitó a mano; 200 con el invitado. 409 `cancelado|datos_incompletos|sin_telefono`.
+    `POST`: marca que se invitó a mano; 200 con el invitado. 409 `invitado_anonimizado|cancelado|datos_incompletos|sin_telefono`.
     """
     area = Area.INVITACION_MANUAL
 
@@ -149,7 +150,10 @@ class ChatDesactivado(APIException):
 
 
 class VistaDeChat(VistaDeEvento):
-    """Con `CHAT_ACTIVO` apagado: 409 `chat_desactivado` a quien podría usarlo."""
+    """
+    Con `CHAT_ACTIVO` apagado: 409 `chat_desactivado` a quien podría usarlo. Escribir a un anonimizado o en su nombre:
+    409 `invitado_anonimizado`.
+    """
     area = Area.CHAT
 
     def initial(self, request, *args, **kwargs):
@@ -170,6 +174,7 @@ class InvitadoMensajesView(VistaDeChat):
 
     def post(self, request, pk):
         invitado = self.invitado(pk=pk)
+        exigir_con_datos(invitado)
         texto = request.data.get('texto', '').strip()
         if not texto:
             return Response({"error": "El mensaje no puede estar vacío."}, status=status.HTTP_400_BAD_REQUEST)
@@ -187,6 +192,7 @@ class SimularRespuestaInvitadoView(VistaDeChat):
     def post(self, request, pk):
         # Bloqueado antes de leerlo: si alguien lo elimina a la vez, no vuelve a la lista
         invitado = get_object_or_404(self.invitados().select_for_update(), pk=pk)
+        exigir_con_datos(invitado)
         texto = request.data.get('texto', '').strip()
         if not texto:
             texto = "¡Hola! Muchas gracias por la invitación, con gusto asistiré."

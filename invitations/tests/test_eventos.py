@@ -122,7 +122,7 @@ class EventosApiTests(TestCase):
               "lugar_maps_url", "codigo_vestimenta", "estado", "planner", "anfitrion", "total_invitados",
               "nombre_completo_quinceanera", "padres", "padrinos", "lugar_referencia", "lugar_referencia_maps_url",
               "regalo_modo", "regalo_texto", "yape_titular", "yape_numero",
-              "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico",
+              "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico", "referencia",
               "formato_enlace", "invitacion_web", "enlace_disponible", "creado_en", "actualizado_en"}
 
     def setUp(self):
@@ -192,6 +192,10 @@ class EventosApiTests(TestCase):
                 ("yape_numero", "٩٨٧٦٥٤٣٢١", None), ("yape_titular", "Rosa Paz", "yape_numero"), ("padres", None, None)):
             res = self.c.patch(f"{URL}{evento.pk}/", {campo: valor}, format="json")
             self.assertEqual((res.status_code, set(res.data.get("errores", ()))), (400, {error or campo}), (campo, valor))
+        for campo in ("lugar_maps_url", "lugar_referencia_maps_url"):
+            res = self.c.patch(f"{URL}{evento.pk}/", {campo: "frente al parque"}, format="json")
+            self.assertEqual((res.status_code, res.json()), (400, {
+                "error": "Revisa los datos del quinceaños.", "errores": {campo: ["Ingresa una URL válida."]}}))
         # Un titular guardado de antes, sin número, no impide editar lo demás
         Evento.objects.filter(pk=evento.pk).update(yape_titular="Rosa Paz")
         self.assertEqual(self.c.patch(f"{URL}{evento.pk}/", {"padres": "Rosa"}, format="json").status_code, 200)

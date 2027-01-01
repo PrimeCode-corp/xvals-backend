@@ -100,7 +100,7 @@ class EliminadosTests(BaseRoles):
         fila = res["invitados"][0]
         self.assertEqual(set(fila), {"id", "nombre_completo", "correo", "telefono", "tipo_doc", "documento", "estado",
                                      "activa", "pases_asignados", "eliminado_en", "eliminado_por", "eliminado_por_tipo",
-                                     "mesa_anterior", "aviso_cancelacion"})
+                                     "mesa_anterior", "aviso_cancelacion", "anonimizado", "referencia"})
         self.assertEqual((fila["nombre_completo"], fila["documento"], fila["estado"], fila["pases_asignados"]),
                          ("Beto Ruiz", "10000002", "rechazado", 2))
         with patch.object(eliminados_service, "MAX_ELIMINADOS", 1):

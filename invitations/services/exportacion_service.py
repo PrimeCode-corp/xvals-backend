@@ -70,6 +70,12 @@ def _si_no(valor) -> str:
     return "Sí" if valor else "No"
 
 
+def _referencia(invitado) -> str:
+    """La completa, `KX7M-4F2K` (`ConReferencia`): fuera del panel no se sabe de qué quinceaños es. Vacía si falta una."""
+    partes = (invitado.evento.referencia if invitado.evento else None, invitado.referencia)
+    return "-".join(partes) if all(partes) else ""
+
+
 def _tutor(invitado, campo: str):
     return getattr(invitado.tutor_o_none, campo, None)
 
@@ -143,6 +149,8 @@ CATALOGO = (
     _importable("pases_asignados", "PASES EXTRA", "Pases extra", lambda i, c: i.pases_asignados or 0),
     Columna("tipo_documento", "TIPO DE DOCUMENTO", "Tipo de documento", DATOS,
             lambda i, c: i.get_tipo_doc_display() if i.documento else "", activa=lambda c: c.activo("dni")),
+    # La que se dicta en soporte; al importar se ignora: cada alta genera la suya
+    Columna("referencia", "REFERENCIA", "Referencia", DATOS, lambda i, c: _referencia(i)),
     # Número de la mesa donde se sienta (vacío sin mesa). No es del formato de importación
     Columna("mesa", "MESA", "Mesa", DATOS, lambda i, c: i.mesa.numero if i.mesa_id else None, preseleccionada=True),
     Columna("estado", "ESTADO", "Estado", RESPUESTA, lambda i, c: i.get_estado_display(), preseleccionada=True),

@@ -64,8 +64,9 @@ def _no_existe() -> InvitacionError:
 
 
 def _abierta(invitado: Invitado) -> bool:
-    """Ni cancelada o anulada, ni de un quinceaños eliminado."""
-    return invitado.activa and not (invitado.evento and invitado.evento.eliminado_en)
+    """Ni cancelada o anulada, ni de un invitado anonimizado, ni de un quinceaños eliminado."""
+    return (invitado.activa and not invitado.anonimizado_en
+            and not (invitado.evento and invitado.evento.eliminado_en))
 
 
 def _bloquear_abierta(invitado: Invitado) -> Invitado:

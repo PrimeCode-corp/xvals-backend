@@ -1654,6 +1654,18 @@
     "unique": true
    },
    {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 4,
+    "nombre": "referencia",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": true
+   },
+   {
     "columna": "formato_enlace",
     "db_default": "FormatoEnlace.TOKEN",
     "db_index": false,
@@ -1958,6 +1970,18 @@
     "unique": true
    },
    {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 4,
+    "nombre": "referencia",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "columna": "estado",
     "db_default": null,
     "db_index": false,
@@ -2257,6 +2281,20 @@
    },
    {
     "auto_now": false,
+    "auto_now_add": false,
+    "columna": "anonimizado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "anonimizado_en",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
     "auto_now_add": true,
     "columna": "creado_en",
     "db_default": null,
@@ -2284,7 +2322,16 @@
     "unique": false
    }
   ],
-  "constraints": [],
+  "constraints": [
+   {
+    "fields": [
+     "evento",
+     "referencia"
+    ],
+    "name": "invitado_referencia_unica_por_evento",
+    "tipo": "UniqueConstraint"
+   }
+  ],
   "default_manager": "objects",
   "indices": [],
   "m2m": [],

@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from api.models import TELEFONO_E164, EstadoInvitado, InvitacionManual, configuracion_panel
 from common.services.utilidades import normalizar_telefono_e164
+from invitations.services.anonimizacion_service import exigir_con_datos
 from invitations.services.enlaces import enlace_invitacion, error_sin_enlace
 from invitations.services.invitacion_service import error_bloqueo
 from invitations.services.mailtrap_service import NOMBRE_QUINCEANERA_DEFECTO
@@ -34,8 +35,10 @@ class NoInvitableError(Exception):
 def exigir_invitable(invitado) -> None:
     """
     409 `cancelado` (también anulada), `enlace_no_disponible` (la tarjeta no está publicada o se retiró) o
-    `datos_incompletos` (aviso "Faltan datos"): no se le invita, ni por correo ni a mano, hasta que se resuelva.
+    `datos_incompletos` (aviso "Faltan datos"): no se le invita, ni por correo ni a mano, hasta que se resuelva. Antes que
+    ellos, `invitado_anonimizado` (`EventoError`): ese no se resuelve.
     """
+    exigir_con_datos(invitado)
     if not invitado.activa or invitado.estado == EstadoInvitado.CANCELADO:
         raise NoInvitableError({"motivo": "cancelado",
                                 "error": "La invitación está cancelada: reactívala para enviarla."})

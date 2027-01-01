@@ -171,11 +171,12 @@ def identicos(evento, datos: dict) -> list:
     """
     Los ya registrados en el evento con los mismos nombres, apellidos, correo y celular que `datos` (validados por
     `InvitadoSerializer`), para avisar al crear uno a mano. Más estricto que la importación a propósito: en una familia es
-    normal compartir correo o celular.
+    normal compartir correo o celular. Un anonimizado no se parece a nadie.
     """
     campos = ("nombres", "ap_paterno", "ap_materno", "correo", "telefono")
     buscado = identidad(*(datos.get(c) for c in campos))
-    mismos = Invitado.objects.filter(evento=evento, correo__iexact=datos["correo"], telefono=datos["telefono"])
+    mismos = Invitado.objects.filter(evento=evento, correo__iexact=datos["correo"], telefono=datos["telefono"],
+                                     anonimizado_en=None)
     return [i for i in mismos.order_by("id") if identidad(*(getattr(i, c) for c in campos)) == buscado]
 
 
@@ -185,7 +186,7 @@ class _Registrados:
     def __init__(self, evento, config: ConfiguracionPanel):
         self.config = config
         self.por_dni, self.por_persona = {}, {}
-        for invitado in Invitado.objects.filter(evento=evento):
+        for invitado in Invitado.objects.filter(evento=evento, anonimizado_en=None):
             self.agregar(invitado)
 
     def agregar(self, invitado):
@@ -219,11 +220,11 @@ class _Registrados:
 def _completar(pk: int, datos: dict, activos: list, config: ConfiguracionPanel):
     """
     Llena solo los datos vacíos del participante con los de la fila. Devuelve (invitado, campos completados, errores):
-    sin campos ni errores si no había nada que completar; `(None, [], None)` si lo eliminaron desde que se leyó la
+    sin campos ni errores si no había nada que completar; `(None, [], None)` si lo eliminaron o anonimizaron desde que se leyó la
     lista (se vuelve a leer, bloqueado: guardar reescribe la fila entera y lo devolvería).
     Los pases extra no entran: 0 es un valor válido, no un vacío.
     """
-    invitado = Invitado.objects.select_for_update().filter(pk=pk).first()
+    invitado = Invitado.objects.select_for_update().filter(pk=pk, anonimizado_en=None).first()
     if invitado is None:
         return None, [], None
     vacios = {}

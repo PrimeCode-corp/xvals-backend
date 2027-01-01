@@ -104,8 +104,9 @@ def ya_inscrito(invitado: Invitado) -> bool:
 
 
 def puede_inscribir(invitado: Invitado) -> bool:
-    """`POST …/inscribir/` no respondería 409 (`cancelado` | `ya_inscrito`)."""
-    return invitado.estado != EstadoInvitado.CANCELADO and not ya_inscrito(invitado)
+    """`POST …/inscribir/` no respondería 409 (`cancelado` | `ya_inscrito` | `invitado_anonimizado`)."""
+    return (invitado.estado != EstadoInvitado.CANCELADO and not invitado.anonimizado_en
+            and not ya_inscrito(invitado))
 
 
 MENSAJE_EDAD_NO_EDITABLE = ("La edad solo se puede corregir a un invitado confirmado con su inscripción registrada: "

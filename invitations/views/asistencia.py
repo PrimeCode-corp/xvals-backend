@@ -19,7 +19,8 @@ class VistaAsistencia(VistaDeEvento):
 class AsistenciaView(VistaAsistencia):
     """
     `GET /api/asistencia/` → 200 `{resumen, invitados}`: todos los del evento no eliminados, por nombre, cada uno con
-    `{id, nombre_completo, telefono, estado, puede_ingresar, pases_extra, mesa, ingreso_en, extras_ingresados}`.
+    `{id, nombre_completo, telefono, estado, anonimizado, puede_ingresar, pases_extra, mesa, ingreso_en,
+    extras_ingresados}`.
     `resumen`: `{invitados, invitados_ingresados, personas, personas_ingresadas}` (personas = titular + pases extra).
     """
 

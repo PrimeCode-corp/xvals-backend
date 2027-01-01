@@ -21,12 +21,12 @@ MAX_INVITADOS = 5000  # tope de la lista (`GET /api/asistencia/` no pagina)
 
 MENSAJE_INGRESO = "Envía `ingreso` con true (registrar) o false (deshacer)."
 MENSAJE_EXTRAS = "Envía `extras` con cuántos pases extra ingresan (un número desde 0)."
+INSCRIBIR = "Inscríbelo desde Participantes para registrar su ingreso."
+# (qué pasa, qué hacer). A un anonimizado ya no se le puede inscribir: solo se dice qué pasa
 MENSAJES_SIN_CONFIRMAR = {
-    EstadoInvitado.PENDIENTE: ("Este invitado aún no confirmó su asistencia. Inscríbelo desde Participantes para "
-                               "registrar su ingreso."),
-    EstadoInvitado.RECHAZADO: ("Este invitado respondió que no asistirá. Inscríbelo desde Participantes para "
-                               "registrar su ingreso."),
-    EstadoInvitado.CANCELADO: "La invitación de este invitado está cancelada. Reactívala para registrar su ingreso.",
+    EstadoInvitado.PENDIENTE: ("Este invitado aún no confirmó su asistencia.", INSCRIBIR),
+    EstadoInvitado.RECHAZADO: ("Este invitado respondió que no asistirá.", INSCRIBIR),
+    EstadoInvitado.CANCELADO: ("La invitación de este invitado está cancelada.", "Reactívala para registrar su ingreso."),
 }
 
 
@@ -51,9 +51,11 @@ def _fila(invitado, config) -> dict:
     mesa = invitado.mesa
     return {
         "id": invitado.pk,
+        "referencia": invitado.referencia or "",
         "nombre_completo": config.nombre_visible(invitado),
         "telefono": invitado.telefono,
         "estado": invitado.estado,
+        "anonimizado": invitado.anonimizado_en is not None,
         "puede_ingresar": invitado.estado == EstadoInvitado.CONFIRMADO,
         "pases_extra": invitado.pases_asignados,
         "mesa": {"id": mesa.pk, "numero": mesa.numero, "nombre": mesa.nombre} if mesa else None,
@@ -172,8 +174,9 @@ def registrar(invitados, pk: int, ingreso: bool, extras: int = None) -> dict:
             ya_ingreso = titular is not None and titular.ingreso_en is not None
             if invitado.estado != EstadoInvitado.CONFIRMADO and not ya_ingreso:
                 cancelado = invitado.estado == EstadoInvitado.CANCELADO
+                que_pasa, que_hacer = MENSAJES_SIN_CONFIRMAR[invitado.estado]
                 raise AsistenciaError(409, {"motivo": "cancelado" if cancelado else "no_confirmado",
-                                            "error": MENSAJES_SIN_CONFIRMAR[invitado.estado]})
+                                            "error": que_pasa if invitado.anonimizado_en else f"{que_pasa} {que_hacer}"})
             dentro = sum(1 for numero, p in pases.items() if numero > 1 and p.ingreso_en)
             extras = dentro if extras is None else extras
             # Bajar la cantidad siempre se puede (aunque el anfitrión le haya reducido los pases después)

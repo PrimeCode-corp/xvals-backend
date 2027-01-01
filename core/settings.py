@@ -164,6 +164,8 @@ AUTH_PASSWORD_VALIDATORS = [
 LANGUAGE_CODE = 'es-es'
 TIME_ZONE = 'UTC'
 USE_I18N = True
+# Textos por defecto de Django y DRF en tuteo; gana a los catálogos de los dos
+LOCALE_PATHS = [BASE_DIR / 'core' / 'locale']
 USE_TZ = True
 
 

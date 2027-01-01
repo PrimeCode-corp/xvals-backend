@@ -122,7 +122,8 @@ api_status.cls.area = Area.ESTADO
 
 def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel, incompletos: bool = False):
     """
-    Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene).
+    Búsqueda por nombre, celular, correo y DNI; nunca por un campo inactivo (revelaría quién lo tiene). También por la
+    referencia, pero entera: por partes, "98" traería a cualquiera que la tenga con esas cifras.
     `incompletos`: solo los que tienen vacío algún campo obligatorio hoy (`datos_faltantes`).
     """
     if incompletos:
@@ -132,7 +133,7 @@ def _filtrar_invitados(queryset, search: str, config: ConfiguracionPanel, incomp
         for apellido in ('ap_paterno', 'ap_materno'):
             if config.activo(apellido):
                 partes += [Value(' '), apellido]
-        filtro = Q(nombre_busqueda__icontains=search)
+        filtro = Q(nombre_busqueda__icontains=search) | Q(referencia__iexact=search)
         for campo, columna in (('telefono', 'telefono'), ('correo', 'correo'), ('dni', 'documento')):
             if config.activo(campo):
                 filtro |= Q(**{f'{columna}__icontains': search})
@@ -317,7 +318,7 @@ class AcompanantesView(VistaDeEvento):
     """
     `PUT /api/invitados/<id>/acompanantes/ {acompanantes: [{id?, nombres?, apellidos?, dni?, fecha_nacimiento?}]}`:
     reemplaza la lista de acompañantes (`acompanantes_service`). 200 con el invitado; 400 `{error, errores?}`; 409 con
-    `motivo` en `cancelado|acompanante_no_encontrado|ingreso_registrado|excede_pases`.
+    `motivo` en `invitado_anonimizado|cancelado|acompanante_no_encontrado|ingreso_registrado|excede_pases`.
     """
     area = Area.INVITADOS
 
@@ -420,7 +421,7 @@ class InscribirInvitadoView(VistaDeEvento):
     `POST /api/invitados/<id>/inscribir/ {edad, nombres?, ap_paterno?, ap_materno?, dni?, alergias?, mensaje?,
     consentimiento: "on", avisar?}`: el anfitrión registra el "sí" con los datos del invitado, sin código
     (`inscripcion_service`). 200 `{invitado, confirmacion | null}`; 400 `{error, errores}`; 409 con `motivo` en
-    `cancelado|ya_inscrito`.
+    `invitado_anonimizado|cancelado|ya_inscrito`.
     """
     area = Area.INSCRIPCION
     def post(self, request, pk):

@@ -1,0 +1,40 @@
+# Textos por defecto de Django y DRF que llegan al panel o a la invitación y venían en "usted".
+# Este catálogo gana a los suyos (LOCALE_PATHS). Tras editarlo: python core/locale/compilar.py
+# Cada msgid y cada msgstr en una sola línea.
+msgid ""
+msgstr "Language: es\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+
+# --- Django REST Framework
+msgid "Enter a valid URL."
+msgstr "Ingresa una URL válida."
+
+msgid "Enter a valid email address."
+msgstr "Ingresa un correo electrónico válido."
+
+msgid "A valid integer is required."
+msgstr "Ingresa un número entero válido."
+
+msgid "Ensure this field has no more than {max_length} characters."
+msgstr "Este campo admite hasta {max_length} caracteres."
+
+msgid "Ensure this value is less than or equal to {max_value}."
+msgstr "Ingresa un valor menor o igual a {max_value}."
+
+msgid "Ensure this value is greater than or equal to {min_value}."
+msgstr "Ingresa un valor mayor o igual a {min_value}."
+
+msgid "Date has wrong format. Use one of these formats instead: {format}."
+msgstr "Fecha no válida. Usa uno de estos formatos: {format}."
+
+msgid "Time has wrong format. Use one of these formats instead: {format}."
+msgstr "Hora no válida. Usa uno de estos formatos: {format}."
+
+msgid "Datetime has wrong format. Use one of these formats instead: {format}."
+msgstr "Fecha y hora no válidas. Usa uno de estos formatos: {format}."
+
+msgid "You do not have permission to perform this action."
+msgstr "No tienes permiso para realizar esta acción."
+
+# --- Nombre de usuario (django.contrib.auth); los de contraseña ya vienen neutros
+msgid "Enter a valid username. This value may contain only letters, numbers, and @/./+/-/_ characters."
+msgstr "Ingresa un usuario válido: solo letras, números y los caracteres @/./+/-/_"
