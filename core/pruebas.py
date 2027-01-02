@@ -64,7 +64,8 @@ ENTORNO_FIJO = {
     "OTP_MAX_WHATSAPP_HORA": 2,
     "CHAT_ACTIVO": True,  # apagado por defecto: sus tests siguen corriendo
 }
-LIMITES_FIJOS = {"invitacion": "30/min", "login": "10/min", "credencial": "30/min", "recuperacion": "10/min"}
+LIMITES_FIJOS = {"invitacion": "30/min", "login": "10/min", "credencial": "30/min", "recuperacion": "10/min",
+                 "soporte": "60/hour"}
 HANDLER_CONSOLA = "consola"  # nombre del handler en `LOGGING`
 SIN_SALIDA = logging.CRITICAL + 1
 

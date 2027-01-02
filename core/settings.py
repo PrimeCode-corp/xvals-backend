@@ -324,6 +324,8 @@ REST_FRAMEWORK = {
         'credencial': os.getenv('THROTTLE_CREDENCIAL') or os.getenv('THROTTLE_INVITACION', '30/min'),
         # Recuperación de contraseña (olvidé / validar / restablecer)
         'recuperacion': os.getenv('THROTTLE_RECUPERACION', '10/min'),
+        # Búsqueda de soporte por referencia, por usuario: por hora, para que no se puedan recorrer todas
+        'soporte': os.getenv('THROTTLE_SOPORTE', '60/hour'),
     },
 }
 

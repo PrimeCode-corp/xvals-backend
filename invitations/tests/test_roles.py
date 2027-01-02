@@ -82,7 +82,7 @@ class MatrizTests(BaseRoles):
         """Sin `area` la vista queda cerrada para planner y anfitrión: que sea una decisión, no un olvido."""
         solo_equipo = {"EventosEliminadosView", "RestaurarEventoView", "InvitadosEliminadosView",
                        "RestaurarInvitadosView", "InvitacionWebView", "CredencialEventoView", "RotarCredencialView",
-                       "RevocarCredencialView"}
+                       "RevocarCredencialView", "BuscarReferenciaView"}
         from api.urls import urlpatterns
         for patron in urlpatterns:
             vista = getattr(patron.callback, "cls", None) or patron.callback.view_class

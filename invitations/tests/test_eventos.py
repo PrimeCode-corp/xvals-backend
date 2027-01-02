@@ -337,7 +337,7 @@ class SeparacionDeEventosTests(TestCase):
         import re
         from api.urls import urlpatterns
         fuera = ("invitacion", "respuestas/", "auth", "^auth", "^cuenta", "^usuarios", "salud", "diagnostico", "waba/",
-                 "correo/", "webhook", "eventos/", "tarjeta/")
+                 "correo/", "webhook", "eventos/", "tarjeta/", "soporte/")
         rutas = {re.sub(r"<[^>]+>", "*", str(p.pattern)) for p in urlpatterns
                  if not str(p.pattern).startswith(fuera)}
         cubiertas = {re.sub(r"\{\w\}|/1/", lambda m: "/*/" if m.group() == "/1/" else "*", r[len("/api/"):])

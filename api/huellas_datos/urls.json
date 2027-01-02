@@ -1438,6 +1438,28 @@
    "BearerTokenAuthentication"
   ],
   "metodos": [
+   "POST"
+  ],
+  "name": "soporte-buscar-referencia",
+  "permisos": [
+   "PermisoUsuario",
+   "PermisoPanel"
+  ],
+  "ruta": "api/soporte/buscar-referencia/",
+  "solo_superadmin": false,
+  "solo_usuarios": true,
+  "throttle_scope": "soporte",
+  "throttles": [
+   "ThrottlePorIp"
+  ],
+  "vista": "BuscarReferenciaView"
+ },
+ {
+  "area": null,
+  "autenticacion": [
+   "BearerTokenAuthentication"
+  ],
+  "metodos": [
    "DELETE",
    "GET",
    "POST"

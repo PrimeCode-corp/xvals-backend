@@ -99,6 +99,89 @@
   "ordering": [],
   "unique_together": []
  },
+ "busqueda_soporte": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "usuario_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "usuario",
+    "null": false,
+    "on_delete": "PROTECT",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 9,
+    "nombre": "referencia",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "encontrada",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "encontrada",
+    "null": false,
+    "primary_key": false,
+    "tipo": "BooleanField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "BusquedaSoporte",
+  "ordering": [
+   "-pk"
+  ],
+  "unique_together": []
+ },
  "cliente_api": {
   "base_manager_name": null,
   "campos": [

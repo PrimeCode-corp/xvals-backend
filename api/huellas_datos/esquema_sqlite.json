@@ -66,6 +66,12 @@
   "type": "index"
  },
  {
+  "name": "busqueda_soporte_usuario_id_55f899ff",
+  "sql": "CREATE INDEX \"busqueda_soporte_usuario_id_55f899ff\" ON \"busqueda_soporte\" (\"usuario_id\")",
+  "tabla": "busqueda_soporte",
+  "type": "index"
+ },
+ {
   "name": "codigo_dos_pasos_usuario_id_55f95f73",
   "sql": "CREATE INDEX \"codigo_dos_pasos_usuario_id_55f95f73\" ON \"codigo_dos_pasos\" (\"usuario_id\")",
   "tabla": "codigo_dos_pasos",
@@ -315,6 +321,12 @@
   "name": "bloqueo_login",
   "sql": "CREATE TABLE \"bloqueo_login\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"clave\" varchar(150) NOT NULL, \"fallos\" smallint unsigned NOT NULL CHECK (\"fallos\" >= 0), \"ultimo_fallo\" datetime NULL, \"bloqueado_hasta\" datetime NULL, \"tipo\" varchar(10) NOT NULL, CONSTRAINT \"bloqueo_login_tipo_clave_unico\" UNIQUE (\"tipo\", \"clave\"))",
   "tabla": "bloqueo_login",
+  "type": "table"
+ },
+ {
+  "name": "busqueda_soporte",
+  "sql": "CREATE TABLE \"busqueda_soporte\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"referencia\" varchar(9) NOT NULL, \"encontrada\" bool NOT NULL, \"creado_en\" datetime NOT NULL, \"usuario_id\" integer NOT NULL REFERENCES \"auth_user\" (\"id\") DEFERRABLE INITIALLY DEFERRED)",
+  "tabla": "busqueda_soporte",
   "type": "table"
  },
  {

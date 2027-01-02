@@ -186,6 +186,8 @@ def datos_publicos(invitado: Invitado) -> dict:
     config = configuracion_panel(invitado.evento_id)
     return {
         "codigo": invitado.token,
+        # Para que la diga al pedir ayuda. No abre nada. Con este nombre: `lugar_referencia` es otra cosa
+        "referencia_soporte": invitado.referencia_soporte,
         "evento": evento_publico(invitado.evento),
         "invitado": {
             "nombres": invitado.nombres or None,

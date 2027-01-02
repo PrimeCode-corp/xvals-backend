@@ -27,10 +27,11 @@ def generar_referencia() -> str:
 class ConReferencia:
     """
     `referencia` corta de `Evento` (única entre todos) y de `Invitado` (única en su quinceaños), para nombrarlos en soporte
-    sin dictar un token: "la invitación KX7M-4F2K no abre". La combinada no se guarda: la compone el panel.
-    NO es una credencial: ninguna ruta la acepta para abrir, identificar ni autorizar nada; solo se muestra y se busca dentro
-    del panel, ya autenticado. La pone `save` y no cambia nunca. Null: lo creó la versión anterior del código mientras se
-    desplegaba; la recibe al guardarse de nuevo.
+    sin dictar un token: "la invitación KX7M-4F2K no abre". La combinada no se guarda (`Invitado.referencia_soporte`); el
+    invitado la ve en su invitación.
+    NO es una credencial: ninguna ruta la acepta para abrir ni autorizar nada; solo se muestra y se busca dentro del panel, ya
+    autenticado (en todos los quinceaños, solo el equipo: `soporte_service`). La pone `save` y no cambia nunca. Null: lo
+    creó la versión anterior del código mientras se desplegaba; la recibe al guardarse de nuevo.
     """
 
     def con_mi_referencia(self):
@@ -700,6 +701,12 @@ class Invitado(ConReferencia, models.Model):
         self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
 
     @property
+    def referencia_soporte(self) -> str | None:
+        """La completa, `KX7M-4F2K` (`ConReferencia`). None si falta la suya o la de su quinceaños."""
+        partes = (self.evento.referencia if self.evento else None, self.referencia)
+        return "-".join(partes) if all(partes) else None
+
+    @property
     def saludo(self) -> str:
         """Nombre para "Hola, …": el completo o, si aún no lo completó, uno genérico."""
         return self.nombre_completo or SALUDO_SIN_NOMBRE
@@ -1165,3 +1172,18 @@ class CodigoDosPasos(models.Model):
     class Meta:
         db_table = "codigo_dos_pasos"
         ordering = ["-creado"]
+
+
+class BusquedaSoporte(models.Model):
+    """
+    Quién buscó una referencia en todos los quinceaños (`soporte_service.buscar`), encontrara algo o no. Solo se agregan
+    filas. `usuario` es PROTECT: borrarlo dejaría sin saber quién buscó (un usuario se desactiva, no se borra).
+    """
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    referencia = models.CharField(max_length=2 * LARGO_REFERENCIA + 1)  # ya normalizada: `KX7M` o `KX7M-4F2K`
+    encontrada = models.BooleanField()
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "busqueda_soporte"
+        ordering = ["-pk"]

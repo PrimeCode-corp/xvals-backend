@@ -83,6 +83,7 @@ Evento ─┬── ConfiguracionPanel (1 a 1)     campos y fecha límite de ese
         │             └─< MensajeChat
         └─< Mesa ─< Invitado                (`Invitado.mesa`, opcional: una sola mesa por invitado)
 Evento ─< LoteEnvio ─< Envio
+BusquedaSoporte                            quién buscó una referencia en soporte
 ConfiguracionWABA, ConfiguracionCorreo     filas únicas editadas desde el panel
 SesionPanel, ClienteApi                    autenticación
 ```
@@ -133,6 +134,7 @@ navegador es público.
 | Método y ruta | Qué hace |
 |---|---|
 | `GET /api/invitacion/<token>/` | Nombre, contactos enmascarados, respuesta actual, `datos_registrados`, `canal_otp`, `fecha_limite_respuesta` y `respuestas_cerradas`. 404 si no existe, está anulada o eliminada; 410 si venció. Pasada la fecha límite sigue en 200 (ver "Fecha límite para responder la invitación") |
+| ↳ clave `referencia_soporte` (01/01/2027) | `"KX7M-4F2K"`, o null si falta una de las dos partes: la que el invitado dice al pedir ayuda (ver "Referencia corta"). No viene en los 404 ni en el 410, ni en `GET /api/tarjeta/` |
 | ↳ clave `evento` (29/12/2026) | `{nombre_quinceanera, fecha, hora, zona_horaria, lugar_nombre, lugar_direccion, lugar_maps_url, codigo_vestimenta, nombre_completo_quinceanera, padres, padrinos, lugar_referencia, lugar_referencia_maps_url}` del quinceaños del invitado (las cinco últimas, desde el 31/12/2026). `fecha` es `YYYY-MM-DD` y `hora`, `HH:MM:SS` en la zona del evento. Lo que no esté registrado va en null. No viene en los 404 ni en el 410 |
 | `POST /api/invitacion/<token>/otp/` | Envía un código de 6 dígitos (5 min) por correo; WhatsApp solo de respaldo. Reglas y errores en "Pedir el código". 410 `plazo_vencido` si pasó la fecha límite y el invitado no tiene respuesta vigente. |
 | `POST /api/invitacion/<token>/otp/verificar/` | Valida el código y devuelve el permiso firmado y los datos completos (incluye `pases_extra` y `regalo`, que el GET sin verificar no trae). |
@@ -250,6 +252,7 @@ No cambian: la verificación del código, el permiso de un solo uso y sus 401, `
 | `GET/POST /api/waba/config/`, `POST /api/waba/test/` | Credenciales de Meta (solo usuarios) |
 | `GET/POST/DELETE /api/correo/config/`, `POST /api/correo/test/` | Credenciales de Mailtrap (solo usuarios) |
 | `GET/PATCH/POST /api/configuracion/` | Campos activos y obligatorios, `faltantes`, y los datos del evento para el panel (ver abajo) |
+| `POST /api/soporte/buscar-referencia/` | De una referencia (`KX7M-4F2K`) a su quinceaños e invitado, entre todos; solo superadmin y administrador (ver "Búsqueda de soporte") |
 | `GET /api/status/` | Estado del sistema y estadísticas |
 | `GET /api/salud/` | Healthcheck público: 503 si la base no responde o faltan migraciones (ver "Salud") |
 
@@ -864,19 +867,21 @@ guarda nada (igual cualquier otra acción sobre él, y su respuesta pública, qu
 ### Referencia corta (31/12/2026)
 
 Pedido del dueño: nombrar una invitación en soporte ("la KX7M-4F2K no abre") sin dictar su token. Tienen `referencia` el
-quinceaños (`KX7M`) y el invitado (`4F2K`); la combinada `<evento>-<invitado>` la compone el panel y no se guarda. Código:
+quinceaños (`KX7M`) y el invitado (`4F2K`); la combinada `<evento>-<invitado>` no se guarda (`Invitado.referencia_soporte`). Código:
 `ConReferencia` en `api/models.py`; migración `0047_referencia_corta`.
 
-- **No es una credencial.** Ninguna ruta, pública ni del panel, la acepta para abrir, identificar ni autorizar nada: solo se
-  muestra y se busca dentro del panel, ya autenticado. Una ruta nueva tampoco debe aceptarla: con 4
-  caracteres se adivina probando.
+- **No es una credencial.** Ninguna ruta, pública ni del panel, la acepta para abrir ni autorizar nada: solo se muestra y se
+  busca dentro del panel, ya autenticado. Una ruta nueva tampoco debe aceptarla: con 4 caracteres se adivina probando. La
+  única que busca en todos los quinceaños es la de soporte (abajo), con límite y registro.
 - **Forma:** 4 caracteres en mayúsculas de `23456789BCDFGHJKMNPQRSTVWXYZ` (sin 0/O ni 1/I/L, que se confunden, ni vocales, para
   que no forme palabras). La del quinceaños es única entre todos y la del invitado, dentro de su quinceaños; cuentan los
   eliminados.
 - **En la API:** `referencia: string`, siempre presente en `/api/eventos/` e `/api/invitados/` (lista, detalle y toda acción
   que devuelve al quinceaños o al invitado) y en sus listas de eliminados. Es de solo lectura: si llega en un alta o un
   `PATCH`, se ignora. La del invitado sale también en cada fila de asistencia (`GET /api/asistencia/` y `POST …/ingreso/`) y,
-  como `invitado_referencia`, en `GET /api/envios/`. No sale en la invitación pública ni en los correos.
+  como `invitado_referencia`, en `GET /api/envios/`.
+- **El invitado ve la suya** (pedido del dueño, 01/01/2027): `referencia_soporte`, la completa, en `GET /api/invitacion/<token>/`. No sale
+  en los correos, en WhatsApp ni en `GET /api/tarjeta/`.
 - **Búsqueda:** `?search=` de `/api/invitados/` y de `/api/invitados/exportar/` encuentra la del invitado entera, en mayúsculas o minúsculas.
   Un trozo no: "98" traería a cualquiera que la tenga con esas cifras.
   La combinada tampoco. `/api/eventos/` no tiene búsqueda.
@@ -886,6 +891,37 @@ quinceaños (`KX7M`) y el invitado (`4F2K`); la combinada `<evento>-<invitado>` 
 - La migración se la pone a todos los que ya existen. Sale `""` solo en quien creó la versión anterior del código mientras se
   desplegaba esta; la recibe la próxima vez que se guarde (editarlo en el panel basta). Volver a `0046` las borra, y al
   aplicar otra vez `0047` salen distintas.
+
+#### Búsqueda de soporte (01/01/2027)
+
+Pedido del dueño: el invitado dicta la referencia que ve en su invitación y soporte llega a él sin saber de qué quinceaños es.
+Código: `soporte_service.py`, `invitations/views/soporte.py`; migración `0048_busqueda_soporte`.
+
+`POST /api/soporte/buscar-referencia/ {"referencia": "KX7M-4F2K"}`, sin `?evento=` → 200:
+
+```json
+{"referencia": "KX7M-4F2K",
+ "evento": {"id": 12, "referencia": "KX7M", "nombre_quinceanera": "Amanda Claribel", "fecha": "2027-05-08", "eliminado": false},
+ "invitado": {"id": 40, "referencia": "4F2K", "nombre_completo": "Ana Ruiz Soto", "eliminado": false, "anonimizado": false}}
+```
+
+- Solo superadmin y administrador con su usuario. Los demás roles y cualquier credencial de API → 403; sin Bearer → 401, también
+  con `API_REQUIERE_TOKEN=False`.
+- Coincidencia entera, en mayúsculas o minúsculas; sobran los espacios y el guion puede faltar o ser largo. Solo los 4 caracteres
+  del quinceaños → `invitado: null`. Los 4 del invitado solos no sirven: se repiten entre quinceaños.
+- `fecha` puede ser null. `nombre_completo` es `""` si aún no tiene nombre, y `Invitado anonimizado` si sus datos se retiraron.
+- Los eliminados salen con `eliminado: true`. Si se eliminó el quinceaños, la marca está en `evento`, no en cada invitado.
+- Nunca lleva el token, el enlace, el correo, el celular ni una credencial.
+
+| Código | Cuándo |
+|---|---|
+| 400 `errores.referencia` | No tiene la forma de una referencia entera. No se busca ni se registra, pero gasta el límite |
+| 404 `referencia_no_encontrada` | Nada con esa referencia. Igual si no existe el quinceaños que si no existe el invitado |
+| 429 `demasiadas_solicitudes` | Pasó de `THROTTLE_SOPORTE` (60 por hora **por usuario**). Trae `reintentar_en` y `Retry-After`; deja una línea en el log |
+
+Cada búsqueda deja una fila en `busqueda_soporte` (`BusquedaSoporte`: usuario, referencia, si encontró, cuándo), también la que no
+encuentra nada; si no se puede guardar, no hay respuesta. No hay pantalla ni ruta para leerla: se consulta en la base. Un usuario
+con búsquedas no se puede borrar desde el admin de Django (se desactiva).
 
 ### Anonimizar a los invitados (31/12/2026)
 
@@ -1464,7 +1500,7 @@ Variables principales (todas en `.env.example`):
 | `MAILTRAP_*` | Correo (si el panel no tiene credenciales) |
 | `CATERING_CORREO` | Recibe las alergias de quienes confirman |
 | `EVENTOS_POR_PLANNER` | Quinceaños que puede tener un planner, activos o finalizados (5) |
-| `CORS_*`, `THROTTLE_*` | Orígenes permitidos y límites por IP |
+| `CORS_*`, `THROTTLE_*` | Orígenes permitidos y límites por IP (`THROTTLE_SOPORTE`, por usuario) |
 | `LOG_LEVEL` | Nivel del registro a consola: `DEBUG`, `INFO` (por defecto), `WARNING`, `ERROR`, `CRITICAL` |
 
 ## Entornos

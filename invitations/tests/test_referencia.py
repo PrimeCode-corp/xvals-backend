@@ -12,7 +12,9 @@ from django.utils import timezone
 from openpyxl import load_workbook
 
 from api.models import ALFABETO_REFERENCIA, INTENTOS_REFERENCIA, Envio, Evento, Invitado, generar_referencia
-from invitations.services import anonimizacion_service, eliminados_service, importacion_service
+from invitations.services import (
+    anonimizacion_service, eliminados_service, importacion_service, invitacion_service, mailtrap_service,
+)
 from invitations.serializers import InvitadoSerializer
 from invitations.tests.test_eventos import _evento, _invitado
 from invitations.tests.test_roles import BaseRoles
@@ -235,8 +237,20 @@ class NoEsUnaCredencialTests(BaseReferencia):
                 res = self.pedir(c, metodo, f"/api/{ruta.format(referencia)}?evento={self.evento.pk}", {"canal": "correo"})
                 self.assertEqual(res.status_code, 404, (metodo, ruta))
 
-    def test_la_api_publica_no_la_da(self):
-        res = self.pedir(self.aplicacion(), "get", f"/api/invitacion/{self.ana.token}/")
-        self.assertNotIn("4F2K", res.content.decode())
-        self.assertNotIn("referencia", {k for k in res.json()} | set(res.json().get("evento") or ()))
-        self.assertNotIn(Evento.objects.get(pk=self.evento.pk).referencia, res.content.decode())
+    def test_el_invitado_ve_la_suya_en_su_invitacion(self):
+        """Solo en la respuesta de un invitado (`referencia_soporte`), nunca en la de la tarjeta."""
+        Evento.todos.filter(pk=self.evento.pk).update(referencia="KX7M")
+        ruta = f"/api/invitacion/{self.ana.token}/"
+        res = self.pedir(self.aplicacion(), "get", ruta)
+        self.assertEqual(res.json()["referencia_soporte"], "KX7M-4F2K")
+        self.assertNotIn("referencia", set(res.json()) | set(res.json()["evento"]))
+        self.assertNotIn("KX7M", str(invitacion_service.tarjeta(self.evento.pk)))
+        for modelo, pk in ((Invitado, self.ana.pk), (Evento, self.evento.pk)):
+            modelo.todos.filter(pk=pk).update(referencia=None)
+            self.assertIsNone(self.c_admin.get(ruta).json()["referencia_soporte"])
+            modelo.todos.filter(pk=pk).update(referencia="9XYZ")
+
+    def test_el_correo_de_invitacion_no_la_lleva(self):
+        Evento.todos.filter(pk=self.evento.pk).update(referencia="KX7M")
+        ana = Invitado.objects.select_related("evento").get(pk=self.ana.pk)
+        self.assertNotIn(ana.referencia_soporte, str(mailtrap_service.construir_contenido_invitacion(ana)))

@@ -10,7 +10,7 @@ from api.models import (
     configuracion_panel, separar_nombre_completo,
 )
 from common.services.utilidades import normalizar_telefono_e164
-from invitations.services import acompanantes_service, eventos_service, plazo_service
+from invitations.services import acompanantes_service, eventos_service, plazo_service, soporte_service
 from invitations.services.enlaces import enlace_disponible, enlace_invitacion
 from security.permissions import DUENOS_EDITABLES
 
@@ -307,6 +307,18 @@ class InvitacionWebSerializer(serializers.Serializer):
 class RestaurarEventoSerializer(serializers.Serializer):
     planner_id, anfitrion_id = (serializers.IntegerField(required=False, allow_null=True, min_value=1,
                                                          max_value=eventos_service.MAX_ID) for _ in range(2))
+
+
+class BuscarReferenciaSerializer(serializers.Serializer):
+    """Deja la referencia normalizada (`soporte_service.normalizar`)."""
+    referencia = serializers.CharField(max_length=40, error_messages={
+        clave: soporte_service.MENSAJE_FORMA for clave in ('required', 'null', 'blank', 'invalid', 'max_length')})
+
+    def validate_referencia(self, value):
+        referencia = soporte_service.normalizar(value)
+        if referencia is None:
+            raise serializers.ValidationError(soporte_service.MENSAJE_FORMA)
+        return referencia
 
 
 class TutorSerializer(serializers.ModelSerializer):
