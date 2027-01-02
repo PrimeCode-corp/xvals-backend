@@ -69,6 +69,7 @@ from invitations.views.eventos import (
     RotarCredencialView, SolicitarDesvinculacionView,
 )
 from invitations.views.mesas import AsignarMesaView, MesaDetailView, MesaListCreateView
+from invitations.views.soporte import BuscarReferenciaView
 from invitations.views.publica import (
     InvitacionDatosView,
     InvitacionOtpVerificarView,
@@ -191,6 +192,9 @@ urlpatterns = [
     # Asistencia en la puerta: quién ingresó y con cuántos de sus pases extra
     path('asistencia/', AsistenciaView.as_view(), name='asistencia'),
     path('invitados/<int:pk>/ingreso/', IngresoInvitadoView.as_view(), name='invitado-ingreso'),
+
+    # De la referencia que dicta el invitado a su quinceaños y a él. Solo el equipo
+    path('soporte/buscar-referencia/', BuscarReferenciaView.as_view(), name='soporte-buscar-referencia'),
 
     # Configuración de correo (Mailtrap)
     path('correo/config/', ConfiguracionCorreoView.as_view(), name='correo-config'),

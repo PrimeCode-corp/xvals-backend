@@ -10,7 +10,7 @@ from api.models import (
     configuracion_panel, separar_nombre_completo,
 )
 from common.services.utilidades import normalizar_telefono_e164
-from invitations.services import acompanantes_service, eventos_service, plazo_service
+from invitations.services import acompanantes_service, eventos_service, plazo_service, soporte_service
 from invitations.services.enlaces import enlace_disponible, enlace_invitacion
 from security.permissions import DUENOS_EDITABLES
 
@@ -208,14 +208,18 @@ class EventoSerializer(serializers.ModelSerializer):
     enlace_disponible = serializers.SerializerMethodField()
     permisos = serializers.SerializerMethodField()
     solicitud_desvinculacion = serializers.SerializerMethodField()
+    referencia = serializers.SerializerMethodField()  # para soporte; no es una credencial (`ConReferencia`)
 
     class Meta:
         model = Evento
         fields = ['id', 'nombre_quinceanera', 'fecha', 'hora', 'zona_horaria', 'lugar_nombre', 'lugar_direccion',
-                  'lugar_maps_url', 'codigo_vestimenta', 'estado', 'planner', 'anfitrion', 'planner_id',
+                  'lugar_maps_url', 'codigo_vestimenta', 'nombre_completo_quinceanera', 'padres', 'padrinos',
+                  'lugar_referencia', 'lugar_referencia_maps_url', 'regalo_modo', 'regalo_texto', 'yape_titular',
+                  'yape_numero', 'estado', 'planner', 'anfitrion', 'planner_id',
                   'anfitrion_id', 'total_invitados', 'invitacion_expira_en', 'invitacion_expirada', 'permisos', 'solicitud_desvinculacion',
-                  'uuid_publico', 'formato_enlace', 'invitacion_web', 'enlace_disponible', 'creado_en', 'actualizado_en']
+                  'uuid_publico', 'referencia', 'formato_enlace', 'invitacion_web', 'enlace_disponible', 'creado_en', 'actualizado_en']
         read_only_fields = ['uuid_publico', 'formato_enlace', 'invitacion_web', 'creado_en', 'actualizado_en']
+        extra_kwargs = {'regalo_texto': {'max_length': 1000}, 'yape_numero': {'max_length': 20}}  # llega con +51 o espacios
 
     @staticmethod
     def _persona(usuario):
@@ -232,6 +236,9 @@ class EventoSerializer(serializers.ModelSerializer):
 
     def get_invitacion_expirada(self, obj):
         return plazo_service.ya_paso(plazo_service.expiracion(obj))
+
+    def get_referencia(self, obj):
+        return obj.referencia or ""
 
     def get_enlace_disponible(self, obj):
         return enlace_disponible(obj)
@@ -253,17 +260,34 @@ class EventoSerializer(serializers.ModelSerializer):
         except Exception:  # inexistente, vacía o con una ruta dentro
             raise serializers.ValidationError("Zona horaria no válida. Por ejemplo: America/Lima.")
 
+    def validate_yape_numero(self, value):
+        numero = re.sub(r"^\+?51(?=9\d{8}$)", "", re.sub(r"[\s-]", "", value))
+        if numero and not re.fullmatch(r"9[0-9]{8}", numero):
+            raise serializers.ValidationError("Ingresa un celular de 9 dígitos que empiece en 9.")
+        return numero
+
+    def validate(self, attrs):
+        """Un titular sin número no le sirve al invitado. Solo si se toca el Yape: lo ya guardado no impide editar lo demás."""
+        if {"yape_titular", "yape_numero"} & attrs.keys():
+            titular, numero = (attrs.get(c, getattr(self.instance, c, "")) for c in ("yape_titular", "yape_numero"))
+            if titular and not numero:
+                raise serializers.ValidationError({"yape_numero": "Ingresa el número de Yape del titular."})
+        return attrs
+
 
 class EventoEliminadoSerializer(serializers.ModelSerializer):
     """`GET /api/eventos/eliminados/`. `anfitrion`: el que tenía al eliminarlo."""
     total_invitados = serializers.IntegerField(read_only=True)
-    planner, anfitrion, eliminado_por = (serializers.SerializerMethodField() for _ in range(3))
+    referencia, planner, anfitrion, eliminado_por = (serializers.SerializerMethodField() for _ in range(4))
 
     class Meta:
         model = Evento
-        fields = ['id', 'uuid_publico', 'nombre_quinceanera', 'fecha', 'estado', 'total_invitados', 'planner',
+        fields = ['id', 'uuid_publico', 'referencia', 'nombre_quinceanera', 'fecha', 'estado', 'total_invitados', 'planner',
                   'anfitrion', 'eliminado_en', 'eliminado_por']
         read_only_fields = fields
+
+    def get_referencia(self, obj):
+        return obj.referencia or ""
 
     def get_planner(self, obj):
         return EventoSerializer._persona(obj.planner)
@@ -283,6 +307,18 @@ class InvitacionWebSerializer(serializers.Serializer):
 class RestaurarEventoSerializer(serializers.Serializer):
     planner_id, anfitrion_id = (serializers.IntegerField(required=False, allow_null=True, min_value=1,
                                                          max_value=eventos_service.MAX_ID) for _ in range(2))
+
+
+class BuscarReferenciaSerializer(serializers.Serializer):
+    """Deja la referencia normalizada (`soporte_service.normalizar`)."""
+    referencia = serializers.CharField(max_length=40, error_messages={
+        clave: soporte_service.MENSAJE_FORMA for clave in ('required', 'null', 'blank', 'invalid', 'max_length')})
+
+    def validate_referencia(self, value):
+        referencia = soporte_service.normalizar(value)
+        if referencia is None:
+            raise serializers.ValidationError(soporte_service.MENSAJE_FORMA)
+        return referencia
 
 
 class TutorSerializer(serializers.ModelSerializer):
@@ -383,6 +419,11 @@ class InvitadoSerializer(serializers.ModelSerializer):
     # confirmado) y si `POST …/inscribir/` la aceptaría
     inscripcion_registrada = serializers.SerializerMethodField(read_only=True)
     puede_inscribir = serializers.SerializerMethodField(read_only=True)
+    # Sus datos personales se retiraron (`anonimizacion_service`): no se le pueden volver a cargar
+    anonimizado = serializers.SerializerMethodField(read_only=True)
+    # Para nombrarlo en soporte; no es una credencial (`ConReferencia`). Con un método y no como campo del modelo:
+    # con `evento` al lado, DRF le pondría a `evento` un valor por defecto (null) por la restricción única de los dos
+    referencia = serializers.SerializerMethodField(read_only=True)
     # Mesa donde se sienta: `{id, numero, nombre}` o null. Solo lectura: la cambia `POST /api/mesas/asignar/`
     mesa = serializers.SerializerMethodField(read_only=True)
 
@@ -400,6 +441,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'pases_asignados',
             'pases_totales',
             'token',
+            'referencia',
             'estado',
             'pases_confirmados',
             'consentimiento',
@@ -424,6 +466,7 @@ class InvitadoSerializer(serializers.ModelSerializer):
             'inscripcion_registrada',
             'puede_inscribir',
             'puede_editar_edad',
+            'anonimizado',
             'tutor',
             'activa',
             'vence',
@@ -511,6 +554,12 @@ class InvitadoSerializer(serializers.ModelSerializer):
     def get_puede_inscribir(self, obj):
         from invitations.services.respuestas_service import puede_inscribir
         return puede_inscribir(obj)
+
+    def get_referencia(self, obj):
+        return obj.referencia or ""
+
+    def get_anonimizado(self, obj):
+        return obj.anonimizado_en is not None
 
     def get_puede_editar_edad(self, obj):
         from invitations.services.respuestas_service import puede_editar_edad
@@ -707,6 +756,7 @@ class RespuestaHistorialSerializer(serializers.ModelSerializer):
 
 class EnvioSerializer(serializers.ModelSerializer):
     invitado_nombre = serializers.ReadOnlyField(source='invitado.nombre_completo')
+    invitado_referencia = serializers.SerializerMethodField()
     dudoso = serializers.BooleanField(read_only=True)
 
     class Meta:
@@ -715,6 +765,7 @@ class EnvioSerializer(serializers.ModelSerializer):
             'id',
             'invitado',
             'invitado_nombre',
+            'invitado_referencia',
             'canal',
             'destino',
             'estado',
@@ -727,6 +778,8 @@ class EnvioSerializer(serializers.ModelSerializer):
             'creado_en',
         ]
 
+    def get_invitado_referencia(self, obj):
+        return obj.invitado.referencia or ""
 
 
 class MensajeChatSerializer(serializers.ModelSerializer):

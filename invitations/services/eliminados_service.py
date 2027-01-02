@@ -4,6 +4,7 @@ Los invitados eliminados de un quinceaños: verlos y restaurarlos (pedido del du
 - Eliminar (`Invitado.eliminar`) guarda quién y qué mesa tenía. Restaurar lo devuelve como estaba, pero sin mesa (su sitio
   pudo ocuparse) y con los códigos y permisos de antes anulados: su enlace vuelve a abrir y pide un código nuevo.
 - Si ya hay otro igual (`importacion_service.identidad`) o con el mismo documento, no entra salvo que lo confirmen.
+  Un anonimizado no se compara con nadie: todos comparten el mismo nombre y ningún contacto.
 - No sale ningún correo. `aviso_cancelacion` dice si el invitado cree que su invitación se canceló; si ese aviso aún
   esperaba en un lote, ya no sale. `envios_pendientes`: los otros envíos a medias que lo incluyen; le llegarán si alguien
   los continúa.
@@ -78,6 +79,7 @@ def listar(evento) -> dict:
         "total": len(filas) if len(filas) < MAX_ELIMINADOS else eliminados.count(),
         "invitados": [{
             "id": i.pk,
+            "referencia": i.referencia or "",
             "nombre_completo": config.nombre_visible(i),
             "correo": i.correo,
             "telefono": i.telefono,
@@ -85,6 +87,7 @@ def listar(evento) -> dict:
             "documento": i.documento if con_documento else None,
             "estado": i.estado,
             "activa": i.activa,
+            "anonimizado": i.anonimizado_en is not None,
             "pases_asignados": i.pases_asignados,
             "eliminado_en": i.eliminado_en,
             "eliminado_por": _persona(i.eliminado_por),
@@ -126,12 +129,16 @@ class _Vigentes:
         return identidad(i.nombres, i.ap_paterno, i.ap_materno, i.correo, i.telefono), documento
 
     def agregar(self, invitado) -> None:
+        if invitado.anonimizado_en:
+            return
         datos, documento = self._claves(invitado)
         self.por_datos[datos].append(invitado)
         if documento:
             self.por_documento[documento].append(invitado)
 
     def duplicados(self, invitado) -> list:
+        if invitado.anonimizado_en:
+            return []
         datos, documento = self._claves(invitado)
         iguales = {i.pk: (i, "documento") for i in self.por_documento.get(documento, ())}
         iguales |= {i.pk: (i, "datos") for i in self.por_datos.get(datos, ())}

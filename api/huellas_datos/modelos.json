@@ -99,6 +99,89 @@
   "ordering": [],
   "unique_together": []
  },
+ "busqueda_soporte": {
+  "base_manager_name": null,
+  "campos": [
+   {
+    "columna": "id",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "id",
+    "null": false,
+    "primary_key": true,
+    "tipo": "BigAutoField",
+    "unique": true
+   },
+   {
+    "columna": "usuario_id",
+    "db_default": null,
+    "db_index": true,
+    "default": null,
+    "fk_columna": "id",
+    "fk_tabla": "auth_user",
+    "max_length": null,
+    "nombre": "usuario",
+    "null": false,
+    "on_delete": "PROTECT",
+    "primary_key": false,
+    "related_name": "+",
+    "tipo": "ForeignKey",
+    "unique": false
+   },
+   {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 9,
+    "nombre": "referencia",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "encontrada",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "encontrada",
+    "null": false,
+    "primary_key": false,
+    "tipo": "BooleanField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
+    "auto_now_add": true,
+    "columna": "creado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "creado_en",
+    "null": false,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   }
+  ],
+  "constraints": [],
+  "default_manager": "objects",
+  "indices": [],
+  "m2m": [],
+  "managers": [
+   "objects"
+  ],
+  "modelo": "BusquedaSoporte",
+  "ordering": [
+   "-pk"
+  ],
+  "unique_together": []
+ },
  "cliente_api": {
   "base_manager_name": null,
   "campos": [
@@ -1510,6 +1593,66 @@
     "unique": false
    },
    {
+    "columna": "nombre_completo_quinceanera",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 150,
+    "nombre": "nombre_completo_quinceanera",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "padres",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 500,
+    "nombre": "padres",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "padrinos",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 500,
+    "nombre": "padrinos",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "lugar_referencia",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 255,
+    "nombre": "lugar_referencia",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "lugar_referencia_maps_url",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 500,
+    "nombre": "lugar_referencia_maps_url",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "columna": "regalo_modo",
     "db_default": null,
     "db_index": false,
@@ -1540,6 +1683,18 @@
     "default": null,
     "max_length": 150,
     "nombre": "yape_titular",
+    "null": false,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
+    "columna": "yape_numero",
+    "db_default": "''",
+    "db_index": false,
+    "default": "''",
+    "max_length": 9,
+    "nombre": "yape_numero",
     "null": false,
     "primary_key": false,
     "tipo": "CharField",
@@ -1579,6 +1734,18 @@
     "null": false,
     "primary_key": false,
     "tipo": "UUIDField",
+    "unique": true
+   },
+   {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 4,
+    "nombre": "referencia",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
     "unique": true
    },
    {
@@ -1886,6 +2053,18 @@
     "unique": true
    },
    {
+    "columna": "referencia",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": 4,
+    "nombre": "referencia",
+    "null": true,
+    "primary_key": false,
+    "tipo": "CharField",
+    "unique": false
+   },
+   {
     "columna": "estado",
     "db_default": null,
     "db_index": false,
@@ -2185,6 +2364,20 @@
    },
    {
     "auto_now": false,
+    "auto_now_add": false,
+    "columna": "anonimizado_en",
+    "db_default": null,
+    "db_index": false,
+    "default": null,
+    "max_length": null,
+    "nombre": "anonimizado_en",
+    "null": true,
+    "primary_key": false,
+    "tipo": "DateTimeField",
+    "unique": false
+   },
+   {
+    "auto_now": false,
     "auto_now_add": true,
     "columna": "creado_en",
     "db_default": null,
@@ -2212,7 +2405,16 @@
     "unique": false
    }
   ],
-  "constraints": [],
+  "constraints": [
+   {
+    "fields": [
+     "evento",
+     "referencia"
+    ],
+    "name": "invitado_referencia_unica_por_evento",
+    "tipo": "UniqueConstraint"
+   }
+  ],
   "default_manager": "objects",
   "indices": [],
   "m2m": [],

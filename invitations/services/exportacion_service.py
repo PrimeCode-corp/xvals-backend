@@ -143,6 +143,8 @@ CATALOGO = (
     _importable("pases_asignados", "PASES EXTRA", "Pases extra", lambda i, c: i.pases_asignados or 0),
     Columna("tipo_documento", "TIPO DE DOCUMENTO", "Tipo de documento", DATOS,
             lambda i, c: i.get_tipo_doc_display() if i.documento else "", activa=lambda c: c.activo("dni")),
+    # La que se dicta en soporte; al importar se ignora: cada alta genera la suya
+    Columna("referencia", "REFERENCIA", "Referencia", DATOS, lambda i, c: i.referencia_soporte or ""),
     # Número de la mesa donde se sienta (vacío sin mesa). No es del formato de importación
     Columna("mesa", "MESA", "Mesa", DATOS, lambda i, c: i.mesa.numero if i.mesa_id else None, preseleccionada=True),
     Columna("estado", "ESTADO", "Estado", RESPUESTA, lambda i, c: i.get_estado_display(), preseleccionada=True),

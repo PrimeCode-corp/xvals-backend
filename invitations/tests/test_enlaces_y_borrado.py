@@ -202,7 +202,7 @@ class BorradoLogicoTests(BaseRoles):
         _usuario_con_rol("sa", "superadmin")
         _usuario_con_rol("cli", "cliente")
         fila = self.c_admin.get(f"{URL}eliminados/").data[0]
-        self.assertEqual(set(fila), {"id", "uuid_publico", "nombre_quinceanera", "fecha", "estado", "total_invitados",
+        self.assertEqual(set(fila), {"id", "uuid_publico", "referencia", "nombre_quinceanera", "fecha", "estado", "total_invitados",
                                      "planner", "anfitrion", "eliminado_en", "eliminado_por"})
         self.assertEqual((fila["total_invitados"], fila["planner"]["id"], fila["anfitrion"]["id"], fila["eliminado_por"]["id"]),
                          (1, str(self.planner.pk), str(self.anfitrion.pk), str(self.planner.pk)))

@@ -26,7 +26,8 @@ class BaseCredencial(BaseRoles):
         super().setUp()
         self.evento = _evento("e", planner=self.planner, anfitrion=self.anfitrion, formato_enlace=FormatoEnlace.UUID,
                               fecha=date(2099, 5, 1), hora=time(20), lugar_nombre="Casa Lía",
-                              lugar_direccion="Av. Secreta 123", lugar_maps_url="https://maps.example/x")
+                              lugar_direccion="Av. Secreta 123", lugar_maps_url="https://maps.example/x",
+                              padres="Rosa Paz", yape_numero="987654321", regalo_texto="Sobres")
         self.otro = _evento("otro", formato_enlace=FormatoEnlace.UUID)
         self.inv, self.de_otro = _invitado(self.evento, "Ana"), _invitado(self.otro, "Eva")
         self.ruta = f"{URL}{self.evento.pk}/"

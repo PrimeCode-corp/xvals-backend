@@ -3,7 +3,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.db.models import Q
 from django.db.models.functions import UUID4, Lower
 from django.utils import timezone
@@ -11,6 +11,53 @@ from django.utils import timezone
 def generar_token() -> str:
     """Genera un token seguro para el enlace único del invitado (RF-024)."""
     return secrets.token_urlsafe(16)
+
+
+# Sin 0/O ni 1/I/L, que se confunden al dictarla, ni vocales, para que no forme palabras: 28^4 = 614 656
+ALFABETO_REFERENCIA = "23456789BCDFGHJKMNPQRSTVWXYZ"
+LARGO_REFERENCIA = 4
+INTENTOS_REFERENCIA = 10
+
+
+def generar_referencia() -> str:
+    """Una referencia al azar. No es un secreto: quien la sabe no puede hacer nada con ella."""
+    return "".join(secrets.choice(ALFABETO_REFERENCIA) for _ in range(LARGO_REFERENCIA))
+
+
+class ConReferencia:
+    """
+    `referencia` corta de `Evento` (única entre todos) y de `Invitado` (única en su quinceaños), para nombrarlos en soporte
+    sin dictar un token: "la invitación KX7M-4F2K no abre". La combinada no se guarda (`Invitado.referencia_soporte`); el
+    invitado la ve en su invitación.
+    NO es una credencial: ninguna ruta la acepta para abrir ni autorizar nada; solo se muestra y se busca dentro del panel, ya
+    autenticado (en todos los quinceaños, solo el equipo: `soporte_service`). La pone `save` y no cambia nunca. Null: lo
+    creó la versión anterior del código mientras se desplegaba; la recibe al guardarse de nuevo.
+    """
+
+    def con_mi_referencia(self):
+        """Los que no pueden tener la misma, eliminados incluidos."""
+        raise NotImplementedError
+
+    def save(self, **kwargs):
+        """
+        Si la referencia nueva choca con otra, prueba de nuevo: decide la restricción única de la base, así que vale también
+        entre dos altas simultáneas. `bulk_create` no pasa por aquí.
+        """
+        solo = kwargs.get("update_fields")
+        if self.referencia or (solo is not None and not solo):  # ya tiene, o no se guarda nada
+            return super().save(**kwargs)
+        if solo:
+            kwargs["update_fields"] = {*solo, "referencia"}
+        for quedan in reversed(range(INTENTOS_REFERENCIA)):
+            self.referencia = generar_referencia()
+            try:
+                with transaction.atomic():
+                    return super().save(**kwargs)
+            except IntegrityError:
+                repetida = self.con_mi_referencia().exists()
+                self.referencia = None
+                if not repetida or not quedan:
+                    raise
 
 TELEFONO_E164 = r"^\+[1-9][0-9]{7,14}$"
 DNI_PERU = r"^[0-9]{8}$"
@@ -293,6 +340,8 @@ class ConfiguracionPanel(models.Model):
 
     def contacto_faltante(self, invitado) -> list:
         """Correo y/o celular que le faltan a un invitado registrado antes de que los dos fueran obligatorios."""
+        if invitado.anonimizado_en:
+            return []
         return [c for c in self.CAMPOS_CONTACTO if self._vacio(invitado, c)]
 
     def datos_opcionales(self, invitado) -> list:
@@ -320,14 +369,15 @@ class ConfiguracionPanel(models.Model):
 
     # Aviso "Faltan datos" del PANEL (y bloqueo, incompletos, conteos, "pedir datos"), una sola definición:
     # - quien no asistirá, el cancelado y quien aún no responde (pendiente: todo lo vacío se le pide al confirmar): nunca;
+    # - el anonimizado: nunca, sus datos se quitaron a propósito;
     # - confirmado: cualquier obligatorio vacío (p. ej. un dato que se volvió obligatorio después).
     # La invitación pública no usa esta exención: al pendiente le pide la lista real.
     ESTADOS_SIN_AVISO = (EstadoInvitado.RECHAZADO, EstadoInvitado.PENDIENTE, EstadoInvitado.CANCELADO)
-    Q_SIN_AVISO = models.Q(estado__in=ESTADOS_SIN_AVISO)
+    Q_SIN_AVISO = models.Q(estado__in=ESTADOS_SIN_AVISO) | models.Q(anonimizado_en__isnull=False)
 
     @staticmethod
     def sin_aviso(invitado) -> bool:
-        return invitado.estado in ConfiguracionPanel.ESTADOS_SIN_AVISO
+        return invitado.estado in ConfiguracionPanel.ESTADOS_SIN_AVISO or invitado.anonimizado_en is not None
 
     def datos_faltantes_panel(self, invitado) -> list:
         """Lo que el panel avisa como faltante (`datos_faltantes` del serializer de invitados)."""
@@ -408,7 +458,7 @@ class EventoVigenteManager(models.Manager):
         return super().get_queryset().filter(eliminado_en=None)
 
 
-class Evento(models.Model):
+class Evento(ConReferencia, models.Model):
     """
     Un quinceaños (RF-012, RF-023). Quién lo ve lo decide solo `eventos_service.eventos_visibles`.
     `planner`: quien lo organiza; vacío si lo lleva su anfitrión o el equipo de XVals. `anfitrion`: la familia; a lo
@@ -430,13 +480,23 @@ class Evento(models.Model):
     lugar_direccion = models.CharField(max_length=255, blank=True)
     lugar_maps_url = models.URLField(max_length=500, blank=True)
     codigo_vestimenta = models.CharField(max_length=150, blank=True, default="Elegante")
+    # Contenido adicional de la tarjeta. `db_default`: durante el despliegue el código anterior inserta sin estas columnas
+    nombre_completo_quinceanera = models.CharField(max_length=150, blank=True, default="", db_default="")
+    padres = models.CharField(max_length=500, blank=True, default="", db_default="")
+    padrinos = models.CharField(max_length=500, blank=True, default="", db_default="")
+    lugar_referencia = models.CharField(max_length=255, blank=True, default="", db_default="")
+    lugar_referencia_maps_url = models.URLField(max_length=500, blank=True, default="", db_default="")
+    # Regalo: el invitado lo ve solo tras verificar su código (`invitacion_service.regalo_publico`)
     regalo_modo = models.CharField(max_length=12, choices=RegaloModo.choices, default=RegaloModo.OPCIONAL)
     regalo_texto = models.TextField(blank=True)
     yape_titular = models.CharField(max_length=150, blank=True)
+    yape_numero = models.CharField(max_length=9, blank=True, default="", db_default="")  # celular del Perú, sin +51
     plantilla_diseno = models.CharField(max_length=80, default="librito")
     es_prueba = models.BooleanField(default=False)
     # Va en los enlaces de los invitados y nunca cambia. Es público: el secreto sigue siendo el token del invitado
     uuid_publico = models.UUIDField(unique=True, editable=False, default=uuid.uuid4, db_default=UUID4())
+    # Única entre todos, eliminados incluidos. No es una credencial (`ConReferencia`)
+    referencia = models.CharField(max_length=LARGO_REFERENCIA, unique=True, null=True, blank=True, editable=False)
     formato_enlace = models.CharField(max_length=8, choices=FormatoEnlace.choices, default=FormatoEnlace.TOKEN,
                                       db_default=FormatoEnlace.TOKEN)
     # Si su enlace abre lo dice `enlaces.enlace_disponible`: los de formato `token` tienen su sitio aparte
@@ -460,6 +520,9 @@ class Evento(models.Model):
         db_table = "evento"
         ordering = ["fecha"]
         base_manager_name = "todos"  # `invitado.evento` funciona aunque esté eliminado
+
+    def con_mi_referencia(self):
+        return Evento.todos.filter(referencia=self.referencia)
 
     def __str__(self):
         return f"XV {self.nombre_quinceanera}"
@@ -538,7 +601,7 @@ class InvitadoActivoManager(models.Manager):
             eliminado_por_aplicacion=aplicacion, mesa_al_eliminar=models.Subquery(mesa), mesa=None)
 
 
-class Invitado(models.Model):
+class Invitado(ConReferencia, models.Model):
     """Participante / Invitado a la fiesta (RF-013, RF-014, RF-024)."""
     evento = models.ForeignKey(Evento, on_delete=models.CASCADE, related_name="invitados", null=True, blank=True)
     # Puede quedar vacío al registrar: el invitado lo completa al confirmar; ver `saludo`
@@ -553,6 +616,8 @@ class Invitado(models.Model):
     )
 
     token = models.CharField(max_length=43, unique=True, default=generar_token, editable=False)
+    # Única en su quinceaños. No es una credencial (`ConReferencia`)
+    referencia = models.CharField(max_length=LARGO_REFERENCIA, null=True, blank=True, editable=False)
 
     estado = models.CharField(max_length=12, choices=EstadoInvitado.choices, default=EstadoInvitado.PENDIENTE)
     pases_confirmados = models.PositiveSmallIntegerField(default=0)
@@ -600,6 +665,8 @@ class Invitado(models.Model):
     eliminado_por_aplicacion = models.BooleanField(default=False, db_default=False)
     # El número de la mesa que tenía: informativo, al restaurarlo vuelve sin mesa
     mesa_al_eliminar = models.PositiveSmallIntegerField(null=True, blank=True)
+    # Sus datos personales se quitaron (`anonimizacion_service`): su enlace ya no abre y no le falta ningún dato
+    anonimizado_en = models.DateTimeField(null=True, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -612,6 +679,10 @@ class Invitado(models.Model):
         db_table = "invitado"
         ordering = ["-creado_en"]
         base_manager_name = "todos"  # relaciones (respuesta.invitado, envio.invitado) siguen funcionando
+        constraints = [models.UniqueConstraint(fields=["evento", "referencia"], name="invitado_referencia_unica_por_evento")]
+
+    def con_mi_referencia(self):
+        return Invitado.todos.filter(evento=self.evento_id, referencia=self.referencia)
 
     def eliminar(self, usuario=None, aplicacion: bool = False):
         """Borrado lógico: el registro y su historial (envíos, respuestas) se conservan. Deja libre su asiento."""
@@ -628,6 +699,12 @@ class Invitado(models.Model):
     @nombre_completo.setter
     def nombre_completo(self, valor: str):
         self.nombres, self.ap_paterno, self.ap_materno = separar_nombre_completo(valor)
+
+    @property
+    def referencia_soporte(self) -> str | None:
+        """La completa, `KX7M-4F2K` (`ConReferencia`). None si falta la suya o la de su quinceaños."""
+        partes = (self.evento.referencia if self.evento else None, self.referencia)
+        return "-".join(partes) if all(partes) else None
 
     @property
     def saludo(self) -> str:
@@ -1095,3 +1172,18 @@ class CodigoDosPasos(models.Model):
     class Meta:
         db_table = "codigo_dos_pasos"
         ordering = ["-creado"]
+
+
+class BusquedaSoporte(models.Model):
+    """
+    Quién buscó una referencia en todos los quinceaños (`soporte_service.buscar`), encontrara algo o no. Solo se agregan
+    filas. `usuario` es PROTECT: borrarlo dejaría sin saber quién buscó (un usuario se desactiva, no se borra).
+    """
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    referencia = models.CharField(max_length=2 * LARGO_REFERENCIA + 1)  # ya normalizada: `KX7M` o `KX7M-4F2K`
+    encontrada = models.BooleanField()
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "busqueda_soporte"
+        ordering = ["-pk"]

@@ -27,6 +27,7 @@ from api.models import (
 )
 from invitations.serializers import InvitadoSerializer
 from invitations.services import invitacion_service, respuestas_service
+from invitations.services.anonimizacion_service import CLAVES_PERSONALES, exigir_con_datos
 from invitations.services.respuestas_service import (
     MENSAJE_CANCELADO, MENSAJE_YA_INSCRITO, RespuestasError, _bloquear,
 )
@@ -57,10 +58,11 @@ def inscribir(invitado: Invitado, datos: dict, usuario=None, ip=None, user_agent
     """
     Devuelve `(invitado, confirmacion)`. `confirmacion`: `{"canal", "enviada", "error"}` o None si no se intentó
     (sin `avisar`, sin correo o invitación anulada: su enlace no abre). 409 `cancelado` (hay que
-    reactivarla antes) o `ya_inscrito`. `usuario`: el del panel, o None si llama un cliente de la API.
+    reactivarla antes), `ya_inscrito` o `invitado_anonimizado`. `usuario`: el del panel, o None si llama un cliente de la API.
     """
     with transaction.atomic():
         invitado = _bloquear(invitado)
+        exigir_con_datos(invitado)
         if invitado.estado == EstadoInvitado.CANCELADO:
             raise RespuestasError(409, {"motivo": "cancelado", "error": MENSAJE_CANCELADO})
         if respuestas_service.ya_inscrito(invitado):
@@ -124,8 +126,12 @@ def editar(invitados, pk: int, datos, usuario=None, ip=None) -> Invitado:
     400 con los errores por campo; 409 `sin_inscripcion`: "marcar como confirmado" la exige (el panel envía `estado`
     en cada edición). Una edad distinta de la guardada se corrige (`corregir_edad`) con el estado que el invitado tiene
     guardado, antes de aplicar lo demás (un `estado` en la misma edición es el cambio manual de siempre y queda encima).
+    409 `invitado_anonimizado` si trae alguna de `CLAVES_PERSONALES`, aunque sea con el mismo valor: se rechaza entera.
     """
-    serializer = InvitadoSerializer(get_object_or_404(invitados.select_for_update(), pk=pk), data=datos, partial=True)
+    invitado = get_object_or_404(invitados.select_for_update(), pk=pk)
+    if hasattr(datos, "keys") and CLAVES_PERSONALES & set(datos):
+        exigir_con_datos(invitado)
+    serializer = InvitadoSerializer(invitado, data=datos, partial=True)
     if not serializer.is_valid():
         raise RespuestasError(400, serializer.errors)
     edad = serializer.validated_data.pop("edad", None)

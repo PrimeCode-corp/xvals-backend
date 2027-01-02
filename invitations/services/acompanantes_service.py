@@ -11,6 +11,7 @@ from datetime import date
 from django.db import transaction
 
 from api.models import EstadoInvitado, Invitado, Pase
+from invitations.services.anonimizacion_service import exigir_con_datos
 from invitations.services.respuestas_service import MENSAJE_CANCELADO
 
 MAX_NOMBRE = Pase._meta.get_field("nombre_completo").max_length
@@ -86,10 +87,13 @@ def reemplazar(invitado: Invitado, lista: list) -> Invitado:
     """
     `lista`: los acompañantes que quedan, ya validados (`AcompananteSerializer`). Con `id` se edita; sin él se crea;
     los que no vienen se quitan. Todo o nada: 409 `cancelado` | `acompanante_no_encontrado` | `ingreso_registrado` |
-    `excede_pases`; 400 con los errores por fila.
+    `excede_pases`; 400 con los errores por fila. En un anonimizado, solo quitar o dejar pases sin datos: con cualquier
+    dato en una fila, 409 `invitado_anonimizado`.
     """
     # El mismo bloqueo que el registro de ingreso: nadie entra por la puerta mientras se reemplaza la lista
     invitado = Invitado.objects.select_for_update().get(pk=invitado.pk)
+    if any(set(fila) - {"id"} for fila in lista):
+        exigir_con_datos(invitado)
     if invitado.estado == EstadoInvitado.CANCELADO:
         raise AcompanantesError(409, {"motivo": "cancelado", "error": MENSAJE_CANCELADO})
     pases = {p.pk: p for p in invitado.pases.filter(es_titular=False, numero__gt=1).order_by("numero", "pk")}

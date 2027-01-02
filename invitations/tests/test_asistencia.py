@@ -3,6 +3,7 @@ from django.core.cache import cache
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from api.models import EstadoInvitado, Evento, Invitado, Mesa, Pase
@@ -11,7 +12,7 @@ from security.services import auth_service
 from invitations.pruebas import config_de_prueba
 
 URL = "/api/asistencia/"
-CLAVES_FILA = {"id", "nombre_completo", "telefono", "estado", "puede_ingresar", "pases_extra", "mesa", "ingreso_en",
+CLAVES_FILA = {"id", "referencia", "nombre_completo", "telefono", "estado", "anonimizado", "puede_ingresar", "pases_extra", "mesa", "ingreso_en",
                "extras_ingresados"}
 
 
@@ -60,8 +61,8 @@ class ListaAsistenciaTests(BaseAsistencia):
         fila = self.fila(ana)
         self.assertEqual(set(fila), CLAVES_FILA)
         self.assertEqual(fila, {
-            "id": ana.pk, "nombre_completo": "Ana Ruiz", "telefono": ana.telefono, "estado": "confirmado",
-            "puede_ingresar": True, "pases_extra": 2, "mesa": {"id": mesa.pk, "numero": 7, "nombre": "Familia"},
+            "id": ana.pk, "referencia": ana.referencia, "nombre_completo": "Ana Ruiz", "telefono": ana.telefono, "estado": "confirmado",
+            "anonimizado": False, "puede_ingresar": True, "pases_extra": 2, "mesa": {"id": mesa.pk, "numero": 7, "nombre": "Familia"},
             "ingreso_en": None, "extras_ingresados": 0})
 
     def test_lista_por_nombre_con_todos_los_estados_y_sin_eliminados(self):
@@ -186,6 +187,17 @@ class RegistrarIngresoTests(BaseAsistencia):
             self.assertEqual((res.status_code, res.data["motivo"]), (409, motivo), estado)
             self.assertTrue(res.data["error"])
             self.assertEqual(self.pases(invitado), [], estado)
+
+    def test_a_un_anonimizado_no_se_le_aconseja_inscribirlo(self):
+        inscribir = " Inscríbelo desde Participantes para registrar su ingreso."
+        for estado, motivo, que_pasa, consejo in (
+                (EstadoInvitado.PENDIENTE, "no_confirmado", "Este invitado aún no confirmó su asistencia.", inscribir),
+                (EstadoInvitado.RECHAZADO, "no_confirmado", "Este invitado respondió que no asistirá.", inscribir),
+                (EstadoInvitado.CANCELADO, "cancelado", "La invitación de este invitado está cancelada.",
+                 " Reactívala para registrar su ingreso.")):
+            for campos, texto in (({}, que_pasa + consejo), ({"anonimizado_en": timezone.now()}, que_pasa)):
+                res = self.ingreso(self.invitado(estado=estado, **campos))
+                self.assertEqual((res.status_code, res.data), (409, {"motivo": motivo, "error": texto}))
 
     def test_invitado_inexistente_o_eliminado(self):
         eliminada = self.invitado()

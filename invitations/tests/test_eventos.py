@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from api.models import (
     ConfiguracionPanel, Envio, EstadoEnvio, Evento, Invitado, LoteEnvio, Mesa, configuracion_panel,
 )
-from invitations.services import eventos_service
+from invitations.services import eventos_service, invitacion_service
 from invitations.services.eventos_service import APLICACION, EventoError, eventos_visibles, resolver_evento
 from security.pruebas import _cliente_http, _usuario_con_rol
 from security.services import auth_service
@@ -120,7 +120,9 @@ class CupoTests(TestCase):
 class EventosApiTests(TestCase):
     CLAVES = {"id", "nombre_quinceanera", "fecha", "hora", "zona_horaria", "lugar_nombre", "lugar_direccion",
               "lugar_maps_url", "codigo_vestimenta", "estado", "planner", "anfitrion", "total_invitados",
-              "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico",
+              "nombre_completo_quinceanera", "padres", "padrinos", "lugar_referencia", "lugar_referencia_maps_url",
+              "regalo_modo", "regalo_texto", "yape_titular", "yape_numero",
+              "invitacion_expira_en", "invitacion_expirada", "permisos", "solicitud_desvinculacion", "uuid_publico", "referencia",
               "formato_enlace", "invitacion_web", "enlace_disponible", "creado_en", "actualizado_en"}
 
     def setUp(self):
@@ -163,6 +165,56 @@ class EventosApiTests(TestCase):
             self.assertEqual((res.status_code, set(res.data), set(res.data["errores"])),
                              (400, {"error", "errores"}, {campo}), datos)
         self.assertEqual(Evento.objects.count(), 0)
+
+    CONTENIDO = {"nombre_completo_quinceanera": "Lucía María Ríos Paz", "padres": "Rosa Paz\nJuan Ríos",
+                 "padrinos": "Eva Soto", "lugar_referencia": "Frente al parque", "regalo_modo": "obligatorio",
+                 "lugar_referencia_maps_url": "https://maps.app.goo.gl/ref", "regalo_texto": "Lluvia de sobres",
+                 "yape_titular": "Rosa Paz", "yape_numero": "987654321"}
+
+    def test_contenido_de_la_tarjeta(self):
+        res = self.c.post(URL, {"nombre_quinceanera": "Lucía"}, format="json")
+        self.assertEqual({c: res.data[c] for c in self.CONTENIDO}, {**dict.fromkeys(self.CONTENIDO, ""), "regalo_modo": "opcional"})
+        ruta = f"{URL}{res.data['id']}/"
+        res = self.c.patch(ruta, {**self.CONTENIDO, "yape_numero": " +51 987-654 321"}, format="json")
+        self.assertEqual((res.status_code, {c: res.data[c] for c in self.CONTENIDO}), (200, self.CONTENIDO))
+        with self.assertLogs("invitations.services.eventos_service", "INFO") as log:
+            res = self.c.patch(ruta, {"yape_titular": "", "yape_numero": "", "padres": ""}, format="json")
+        self.assertEqual((res.data["yape_numero"], res.data["padres"], res.data["padrinos"]), ("", "", "Eva Soto"))
+        self.assertNotIn("987654321", str(log.output))
+
+    def test_contenido_no_valido(self):
+        evento = _evento("e")
+        for campo, valor, error in (
+                ("lugar_referencia_maps_url", "frente al parque", None), ("lugar_referencia_maps_url", "javascript:alert(1)", None),
+                ("lugar_referencia", "a" * 256, None), ("padres", "a" * 501, None), ("padrinos", "a" * 501, None),
+                ("nombre_completo_quinceanera", "a" * 151, None), ("regalo_modo", "otro", None), ("regalo_texto", "a" * 1001, None),
+                ("yape_numero", "12345678", None), ("yape_numero", "887654321", None), ("yape_numero", "+1 987654321", None),
+                ("yape_numero", "٩٨٧٦٥٤٣٢١", None), ("yape_titular", "Rosa Paz", "yape_numero"), ("padres", None, None)):
+            res = self.c.patch(f"{URL}{evento.pk}/", {campo: valor}, format="json")
+            self.assertEqual((res.status_code, set(res.data.get("errores", ()))), (400, {error or campo}), (campo, valor))
+        for campo in ("lugar_maps_url", "lugar_referencia_maps_url"):
+            res = self.c.patch(f"{URL}{evento.pk}/", {campo: "frente al parque"}, format="json")
+            self.assertEqual((res.status_code, res.json()), (400, {
+                "error": "Revisa los datos del quinceaños.", "errores": {campo: ["Ingresa una URL válida."]}}))
+        # Un titular guardado de antes, sin número, no impide editar lo demás
+        Evento.objects.filter(pk=evento.pk).update(yape_titular="Rosa Paz")
+        self.assertEqual(self.c.patch(f"{URL}{evento.pk}/", {"padres": "Rosa"}, format="json").status_code, 200)
+
+    def test_quien_edita_el_contenido(self):
+        planner, familia, sola = (_usuario_con_rol(n, r) for n, r in (("p", "planner"), ("f", "anfitrion"), ("s", "anfitrion")))
+        _usuario_con_rol("ajeno", "planner"), _usuario_con_rol("sa", "superadmin"), _usuario_con_rol("cli", "cliente")
+        con, sin = _evento("con", planner=planner, anfitrion=familia), _evento("sin", anfitrion=sola)
+        for quien, c, evento, esperado in (
+                ("superadmin", _cliente_http("sa")[0], con, 200), ("administrador", self.c, con, 200),
+                ("planner", _cliente_http("p")[0], con, 200), ("planner ajeno", _cliente_http("ajeno")[0], con, 404),
+                ("anfitrion con planner", _cliente_http("f")[0], con, 403), ("anfitrion sin planner", _cliente_http("s")[0], sin, 200),
+                ("cliente", _cliente_http("cli")[0], con, 403), ("app panel", self.aplicacion("panel"), con, 200),
+                ("app invitacion", self.aplicacion("invitacion"), con, 403), ("sin bearer", APIClient(), con, 401)):
+            Evento.objects.update(padres="", yape_numero="")
+            res = c.patch(f"{URL}{evento.pk}/", {"padres": "Rosa", "yape_numero": "987654321"}, format="json")
+            evento.refresh_from_db()
+            self.assertEqual((res.status_code, evento.padres, evento.yape_numero),
+                             (esperado, *(("Rosa", "987654321") if esperado == 200 else ("", ""))), quien)
 
     def test_planner_y_anfitrion_son_de_solo_lectura(self):
         """Se cambian con `planner_id` y `anfitrion_id` (`test_roles`)."""
@@ -285,7 +337,7 @@ class SeparacionDeEventosTests(TestCase):
         import re
         from api.urls import urlpatterns
         fuera = ("invitacion", "respuestas/", "auth", "^auth", "^cuenta", "^usuarios", "salud", "diagnostico", "waba/",
-                 "correo/", "webhook", "eventos/", "tarjeta/")
+                 "correo/", "webhook", "eventos/", "tarjeta/", "soporte/")
         rutas = {re.sub(r"<[^>]+>", "*", str(p.pattern)) for p in urlpatterns
                  if not str(p.pattern).startswith(fuera)}
         cubiertas = {re.sub(r"\{\w\}|/1/", lambda m: "/*/" if m.group() == "/1/" else "*", r[len("/api/"):])
@@ -435,6 +487,9 @@ class EventoEnInvitacionPublicaTests(TestCase):
         completo = _evento("completo", nombre_quinceanera="Lucía Ríos", fecha=date(2027, 3, 20), hora=time(20, 0),
                            lugar_nombre="Casa Blanca", lugar_direccion="Jr. Lima 123", codigo_vestimenta="Formal",
                            lugar_maps_url="https://maps.app.goo.gl/x", yape_titular="Titular Reservado",
+                           yape_numero="987654321", regalo_texto="Sobre Reservado", padres="Rosa Paz", padrinos="Inés Soto",
+                           nombre_completo_quinceanera="Lucía María Ríos Paz", lugar_referencia="Frente al parque",
+                           lugar_referencia_maps_url="https://maps.app.goo.gl/ref",
                            planner=planner, anfitrion=anfitrion)
         minimo = _evento("minimo", nombre_quinceanera="Bea", codigo_vestimenta="")
         with override_settings(API_REQUIERE_TOKEN=False):
@@ -442,12 +497,49 @@ class EventoEnInvitacionPublicaTests(TestCase):
         self.assertEqual(uno["evento"], {
             "nombre_quinceanera": "Lucía Ríos", "fecha": "2027-03-20", "hora": "20:00:00",
             "zona_horaria": "America/Lima", "lugar_nombre": "Casa Blanca", "lugar_direccion": "Jr. Lima 123",
-            "lugar_maps_url": "https://maps.app.goo.gl/x", "codigo_vestimenta": "Formal"})
+            "lugar_maps_url": "https://maps.app.goo.gl/x", "codigo_vestimenta": "Formal",
+            "nombre_completo_quinceanera": "Lucía María Ríos Paz", "padres": "Rosa Paz", "padrinos": "Inés Soto",
+            "lugar_referencia": "Frente al parque", "lugar_referencia_maps_url": "https://maps.app.goo.gl/ref"})
         self.assertEqual(otro["evento"], {
             "nombre_quinceanera": "Bea", "fecha": None, "hora": None, "zona_horaria": "America/Lima",
-            "lugar_nombre": None, "lugar_direccion": None, "lugar_maps_url": None, "codigo_vestimenta": None})
-        for privado in ("organiza", "familia", "Titular Reservado", "planner", "anfitrion", "Bea", "Eva"):
+            "lugar_nombre": None, "lugar_direccion": None, "lugar_maps_url": None, "codigo_vestimenta": None,
+            "nombre_completo_quinceanera": None, "padres": None, "padrinos": None, "lugar_referencia": None,
+            "lugar_referencia_maps_url": None})
+        for privado in ("organiza", "familia", "Titular Reservado", "987654321", "Sobre Reservado", "regalo", "planner", "anfitrion", "Bea", "Eva"):
             self.assertNotIn(privado, str(uno))
+
+
+class RegaloTests(TestCase):
+    """`regalo`: solo tras verificar el código, y null si nadie lo configuró."""
+
+    def test_cuando_hay_regalo(self):
+        yape = {"yape_titular": "Rosa Paz", "yape_numero": "987654321"}
+        sin_yape = {"yape_titular": None, "yape_numero": None}
+        for campos, esperado in (
+                ({}, None), ({"regalo_modo": "obligatorio"}, None), ({"yape_titular": "Rosa Paz"}, None), ({"regalo_texto": "  "}, None),
+                ({"regalo_modo": "ninguno", "regalo_texto": "Sobres", **yape}, None),
+                ({"regalo_texto": "Sobres", "yape_titular": "Rosa Paz"}, {"modo": "opcional", "texto": "Sobres", **sin_yape}),
+                (yape, {"modo": "opcional", "texto": None, **yape}),
+                ({"regalo_modo": "obligatorio", "regalo_texto": "Sobres", "yape_numero": "987654321"},
+                 {"modo": "obligatorio", "texto": "Sobres", "yape_titular": None, "yape_numero": "987654321"})):
+            self.assertEqual(invitacion_service.regalo_publico(Evento(**campos)), esperado, campos)
+        self.assertIsNone(invitacion_service.regalo_publico(None))
+
+    @override_settings(API_REQUIERE_TOKEN=False)
+    def test_solo_tras_verificar(self):
+        cache.clear()
+        inv = _invitado(_evento("e", regalo_texto="Sobres"), "Ana")
+        c, ruta = APIClient(), f"/api/invitacion/{inv.token}/"
+        self.assertNotIn("regalo", c.get(ruta).data)
+        with patch.object(invitacion_service, "enviar_correo_simple", return_value={"success": True}), \
+                patch.object(invitacion_service.secrets, "randbelow", return_value=123456):
+            self.assertNotIn("regalo", c.post(f"{ruta}otp/", {}, format="json").data)
+            self.assertNotIn("regalo", c.post(f"{ruta}otp/verificar/", {"canal": "correo", "otp": "000000"}, format="json").data)
+            res = c.post(f"{ruta}otp/verificar/", {"canal": "correo", "otp": "123456"}, format="json")
+        esperado = {"modo": "opcional", "texto": "Sobres", "yape_titular": None, "yape_numero": None}
+        self.assertEqual((res.status_code, res.data["regalo"]), (200, esperado))
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['token']}")
+        self.assertEqual(c.post(f"{ruta}datos/", {"nombres": "Ana", "dni": "45678912"}, format="json").data["regalo"], esperado)
 
 
 class MigracionDatosPorEventoTests(TestCase):

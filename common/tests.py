@@ -7,6 +7,7 @@ de otras apps (login, roles); se moverán con ellas.
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -15,11 +16,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.conf import settings as django_settings
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.cache import caches
 from django.core.cache.backends.filebased import FileBasedCache
+from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import TestCase, override_settings
+from django.utils.translation import gettext
+from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
 from common.pruebas import (
@@ -30,6 +36,7 @@ from common.services.ip_cliente import ip_del_cliente, par_inmediato
 from core.registro import FormatoConsola, enmascarar, enmascarar_tokens
 from common.throttling import ip_de_meta
 from core import settings as modulo_settings
+from core.locale import compilar
 
 
 class ProteccionBdProduccionTests(TestCase):
@@ -443,3 +450,35 @@ class RegistroConsolaTests(TestCase):
         self.assertIn(" ERROR django.request: Internal Server Error: /api/salud/", linea)
         self.assertIn("Traceback (most recent call last)", linea)
         self.assertIn("RuntimeError: fallo inesperado", linea)
+
+
+class TextosEnTuteoTests(TestCase):
+    """`core/locale/es`: los textos por defecto de Django y DRF que llegan a las personas tutean."""
+
+    def test_catalogo_compilado_y_vigente(self):
+        textos = compilar.leer()
+        self.assertEqual(compilar.MO.read_bytes(), compilar.compilar(textos), "Falta: python core/locale/compilar.py")
+        textos.pop("")
+        for original, texto in textos.items():
+            self.assertEqual(gettext(original), texto)
+            self.assertEqual(set(re.findall(r"{\w+}", original)), set(re.findall(r"{\w+}", texto)), original)
+
+    def test_mensajes_de_drf_y_de_usuario(self):
+        """Contra las clases reales: falla si una versión nueva de Django o DRF cambia el texto original."""
+        for campo, valor, texto in (
+                (serializers.URLField(), "x", "Ingresa una URL válida."),
+                (serializers.EmailField(), "x", "Ingresa un correo electrónico válido."),
+                (serializers.IntegerField(), "x", "Ingresa un número entero válido."),
+                (serializers.IntegerField(max_value=5), 6, "Ingresa un valor menor o igual a 5."),
+                (serializers.IntegerField(min_value=1), 0, "Ingresa un valor mayor o igual a 1."),
+                (serializers.CharField(max_length=3), "abcd", "Este campo admite hasta 3 caracteres."),
+                (serializers.DateField(), "x", "Fecha no válida. Usa uno de estos formatos: YYYY-MM-DD."),
+                (serializers.TimeField(), "x", "Hora no válida. Usa uno de estos formatos: hh:mm[:ss[.uuuuuu]]."),
+                (serializers.DateTimeField(), "x", "Fecha y hora no válidas. Usa uno de estos formatos: ")):
+            with self.assertRaises(serializers.ValidationError) as e:
+                campo.run_validation(valor)
+            self.assertTrue(str(e.exception.detail[0]).startswith(texto), e.exception.detail)
+        self.assertEqual(str(PermissionDenied().detail), "No tienes permiso para realizar esta acción.")
+        with self.assertRaises(ValidationError) as e:
+            UnicodeUsernameValidator()("a b")
+        self.assertEqual(e.exception.messages, ["Ingresa un usuario válido: solo letras, números y los caracteres @/./+/-/_"])
